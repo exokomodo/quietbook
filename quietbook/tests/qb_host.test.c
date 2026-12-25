@@ -13,20 +13,21 @@ typedef QbHost* HostPtr;
 static char g_root[512];
 
 static HostPtr host_make(bool kiosk) {
-    QbHostConfig cfg    = qb_host_config_default();
-    cfg.headless        = true;
-    cfg.kiosk           = kiosk;
-    cfg.initial_room    = "logic";
-    cfg.data_dir        = g_root;
-    cfg.usb_pack_dir    = g_root;
-    char       err[256] = {};
-    QbHost*    host     = nullptr;
-    const bool ok       = qb_host_create(&host, &cfg, err, sizeof(err)) &&
-                          km_cartridge_load_cstr(host->ui_cart,
-                                                 "(import (scheme base) (quietbook host))"
-                                                 "(define (result key) (cdr (assq key (qb/sandbox-result))))",
-                                                 err,
-                                                 sizeof(err));
+    QbHostConfig cfg = qb_host_config_default();
+    cfg.headless     = true;
+    cfg.kiosk        = kiosk;
+    cfg.initial_room = "logic";
+    cfg.data_dir     = g_root;
+    cfg.usb_pack_dir = g_root;
+    char    err[256] = {};
+    QbHost* host     = nullptr;
+
+    const bool ok = qb_host_create(&host, &cfg, err, sizeof(err)) &&
+                    km_cartridge_load_cstr(host->ui_cart,
+                                           "(import (scheme base) (quietbook host))"
+                                           "(define (result key) (cdr (assq key (qb/sandbox-result))))",
+                                           err,
+                                           sizeof(err));
     SUMMA_TEST_ASSERT_MSG(ok, err);
     return host;
 }
@@ -248,10 +249,11 @@ static size_t active_voices(const QbHost* host) {
 
 /* Without a window nothing reaches a speaker, but the mixer shows what would play. */
 static void test_sound_when_not_headless(void) {
-    QbHostConfig cfg    = qb_host_config_default();
-    cfg.data_dir        = g_root;
-    char       err[256] = {};
-    QbHost*    host     = nullptr;
+    QbHostConfig cfg = qb_host_config_default();
+    cfg.data_dir     = g_root;
+    char    err[256] = {};
+    QbHost* host     = nullptr;
+
     const bool ok = qb_host_create(&host, &cfg, err, sizeof(err)) &&
                     km_cartridge_load_cstr(host->ui_cart, "(import (scheme base) (quietbook host))", err, sizeof(err));
     SUMMA_TEST_ASSERT_MSG(ok, err);

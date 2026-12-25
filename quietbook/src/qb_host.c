@@ -249,17 +249,18 @@ NATIVE(host_print_pdf) {
     QbHost* const host = userdata;
     if (argc != 5u || !strings(argc, argv, 4u))
         return fail(err, err_cap, "qb/print-pdf! expects (profile filename title text print-after?)");
-    char       cause[512] = {};
-    const bool ok         = qb_storage_export_pdf_text(host->storage,
-                                                       argv[0].as.string,
-                                                       argv[1].as.string,
-                                                       argv[2].as.string,
-                                                       argv[3].as.string,
-                                                       nullptr,
-                                                       0u,
-                                                       truthy(&argv[4]),
-                                                       cause,
-                                                       sizeof(cause));
+    char cause[512] = {};
+
+    const bool ok = qb_storage_export_pdf_text(host->storage,
+                                               argv[0].as.string,
+                                               argv[1].as.string,
+                                               argv[2].as.string,
+                                               argv[3].as.string,
+                                               nullptr,
+                                               0u,
+                                               truthy(&argv[4]),
+                                               cause,
+                                               sizeof(cause));
     if (!ok)
         fprintf(stderr, "quietbook: %s\n", cause);
     *out = km_host_bool(ok);
