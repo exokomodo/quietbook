@@ -1,0 +1,408 @@
+;;; (quietbook shell) — the seven rooms, the room switcher, the Parent Menu, Littles Mode, and USB packs.
+;;;
+;;; Rooms read the keyboard and mouse by themselves. To keep input away from the room under a menu, the shell runs it
+;;; with the input that its update takes from tests: no keys and no clicks. So its music and auto-save go on.
+(define-library (quietbook shell)
+  (export shell-init shell-update! shell-draw shell-room-state shell-pack-words)
+  (import (scheme base) (scheme cxr) (scheme read) (scheme write)
+          (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook profiles)
+          (quietbook room-art) (quietbook room-music) (quietbook room-play) (quietbook room-blocks)
+          (quietbook room-scheme) (quietbook room-logic) (quietbook room-write))
+  (begin
+    ;;; Rooms
+
+    (define-record-type <room>
+      (make-room name title color update! draw summary quiet)
+      room?
+      (name room-name)
+      (title room-title)
+      (color room-color)
+      (update! room-update!)
+      (draw room-draw)
+      (summary room-summary)
+      (quiet room-quiet)) ; the input arguments of `update!` when nothing is pressed
+
+    (define no-typing '(() () 0 ""))
+
+    ;; In the order of their number keys.
+    (define rooms
+      (list
+       (make-room 'art "Art" 'accent-terracotta
+                  room-art-update! room-art-draw room-art-state-summary no-typing)
+       (make-room 'music "Music" 'accent-ochre
+                  room-music-update! room-music-draw room-music-state-summary '(()))
+       (make-room 'play "Play" 'accent-sage
+                  room-play-update! room-play-draw room-play-state-summary no-typing)
+       (make-room 'blocks "Blocks" 'accent-sky
+                  room-blocks-update! room-blocks-draw room-blocks-state-summary '(() 0 #f))
+       (make-room 'scheme "Scheme" 'accent-plum
+                  room-scheme-update! room-scheme-draw room-scheme-state-summary no-typing)
+       (make-room 'logic "Logic" 'accent-teal
+                  room-logic-update! room-logic-draw room-logic-state-summary '(() 0 (0 0 0 0 #f #f 0)))
+       (make-room 'write "Write" 'muted-ink
+                  room-write-update! room-write-draw room-write-state-summary no-typing)))
+
+    ;; The place of a room in `rooms`.
+    (define (room-index name)
+      (let loop ((rest rooms) (i 0))
+        (if (eq? (room-name (car rest)) name) i (loop (cdr rest) (+ i 1)))))
+
+    ;;; State
+
+    ;; `states` is an alist from room name to state, and `desks` one from slug to the (art . scheme) states of each kid
+    ;; seen since the start, because those two rooms save their work for one kid.
+    ;; `selected` is a place in `rooms` while the switcher is open, and #f while it is closed.
+    ;; `release` is a key that the room must not see until it is let go, or #f.
+    ;; `blocks-seq` counts the programs that had run when the kid left Blocks.
+    (define-record-type <shell>
+      (make-shell profiles sticky states desks room selected release switcher-held? menu-held? blocks-seq
+                  new-name message scroll)
+      shell?
+      (profiles profiles)
+      (sticky sticky)
+      (states states)
+      (desks desks set-desks!)
+      (room room set-room!)
+      (selected selected set-selected!)
+      (release release set-release!)
+      (switcher-held? switcher-held? set-switcher-held!)
+      (menu-held? menu-held? set-menu-held!)
+      (blocks-seq blocks-seq set-blocks-seq!)
+      (new-name new-name set-new-name!)
+      (message message set-message!)
+      (scroll scroll set-scroll!))
+
+    (define (shell-room-state s name) (cdr (assq name (states s))))
+    (define (set-state! s name state) (set-cdr! (assq name (states s)) state))
+    (define (menu-open? s) (profiles-parent-menu-open? (profiles s)))
+    (define (littles? s) (profiles-littles? (profiles s)))
+
+    (define (shell-init)
+      (let* ((config (qb/config))
+             (flag (lambda (key) (cdr (assq key config))))
+             (wanted (string->symbol (flag 'initial-room)))
+             (p (profiles-load!)))
+        (qb-apply-ui-theme!)
+        (when (flag 'littles?)
+          (profiles-set-littles! p #t)
+          (profiles-set-littles-room! p (if (eq? wanted 'art) 'art 'music)))
+        (let* ((slug (profiles-active-slug p))
+               (desk (cons (room-art-init slug) (room-scheme-init slug)))
+               (s (make-shell p (make-sticky-input)
+                              (list (cons 'art (car desk))
+                                    (cons 'music (room-music-init))
+                                    (cons 'play (room-play-init))
+                                    (cons 'blocks (room-blocks-init))
+                                    (cons 'scheme (cdr desk))
+                                    (cons 'logic (room-logic-init))
+                                    (cons 'write (room-write-init slug)))
+                              (list (cons slug desk))
+                              (if (profiles-littles? p) (profiles-littles-room p) wanted)
+                              #f #f #f #f 0 "" "" 0)))
+          (keep-music-dark! s)
+          (load-pack! s)
+          s)))
+
+    ;;; Moving between rooms
+
+    (define (programs-run) (cdr (assq 'seq (qb/sandbox-result))))
+
+    (define (enter! s name)
+      (unless (eq? name (room s))
+        (case (room s)
+          ((blocks) (set-blocks-seq! s (programs-run)))
+          ((write) (room-write-flush! (shell-room-state s 'write)))) ; if this fails, it tries again on the next visit
+        (set-room! s name)
+        ;; Blocks shows what the sandbox did last. If that was a program from Scheme, press R to run the blocks again.
+        (when (and (eq? name 'blocks) (not (= (blocks-seq s) (programs-run))))
+          (room-blocks-update! (shell-room-state s 'blocks) 0 (sticky s) '(114) 0 #f))))
+
+    (define (graduate! s)
+      (let ((code (room-blocks-take-graduate-code! (shell-room-state s 'blocks))))
+        (when code
+          (room-scheme-load-code! (shell-room-state s 'scheme) "From Blocks" code)
+          (set-release! s 101) ; e
+          (enter! s 'scheme))))
+
+    ;; While the Parent Menu has No-Screen Music on, Tab cannot leave it.
+    (define (keep-music-dark! s)
+      (when (profiles-no-screen? (profiles s))
+        (room-music-set-no-screen! (shell-room-state s 'music) #t)))
+
+    (define (music-dark? s)
+      (and (eq? (room s) 'music)
+           (cdr (assq 'no-screen? (room-music-state-summary (shell-room-state s 'music))))))
+
+    ;;; The room switcher
+
+    (define columns 4)
+    (define (tile-count s) (if (profiles-write-enabled? (profiles s)) 7 6))
+
+    (define (open-switcher! s)
+      (let ((here (room-index (room s)))) (set-selected! s (if (< here (tile-count s)) here 0))))
+
+    (define (choose! s i)
+      (set-selected! s #f)
+      (enter! s (room-name (list-ref rooms i))))
+
+    (define (tile-side) (min 200 (/ (- (km/width) 32) (+ columns 0.5)) (/ (- (km/height) 32) 3)))
+
+    ;; Returns (x y side) for a tile.
+    (define (tile-place i)
+      (let* ((side (tile-side)) (step (* 1.1 side)))
+        (list (+ (/ (- (km/width) (- (* columns step) (* 0.1 side))) 2) (* step (modulo i columns)))
+              (+ (/ (km/height) 2) (* -0.8 side) (* step (quotient i columns)))
+              side)))
+
+    (define (clicked-tile s)
+      (and (km/mouse-pressed? 0)
+           (let loop ((i 0))
+             (and (< i (tile-count s))
+                  (let ((x (- (km/mouse-x) (car (tile-place i))))
+                        (y (- (km/mouse-y) (cadr (tile-place i)))))
+                    (if (and (<= 0 x (tile-side)) (<= 0 y (tile-side))) i (loop (+ i 1))))))))
+
+    (define (pressed-number s)
+      (let loop ((i 0))
+        (and (< i (tile-count s)) (if (km/key-pressed? (+ 49 i)) i (loop (+ i 1))))))
+
+    (define (use-switcher! s)
+      (define (move! step)
+        (let ((to (+ (selected s) step)))
+          (when (< -1 to (tile-count s)) (set-selected! s to))))
+      (when (km/key-pressed? key-left) (move! -1))
+      (when (km/key-pressed? key-right) (move! 1))
+      (when (km/key-pressed? key-up) (move! (- columns)))
+      (when (km/key-pressed? key-down) (move! columns))
+      (let ((number (pressed-number s)) (tile (clicked-tile s)))
+        (cond (number (set-release! s (+ 49 number)) (choose! s number))
+              (tile (choose! s tile))
+              ((km/key-pressed? key-enter) (set-release! s key-enter) (choose! s (selected s))))))
+
+    ;;; USB packs
+
+    (define (word? value) (or (symbol? value) (and (string? value) (not (string=? value "")))))
+    (define max-words 500)
+
+    ;; The family words in a pack, as the (word picture) entries that Play takes, or #f if it cannot be read. A pack is
+    ;; a list of entries, or a list with one section (words entry ...). An entry is (word picture) or a bare word.
+    (define (shell-pack-words text)
+      (let ((pack (guard (e (#t #f)) (read (open-input-string text)))))
+        (and (list? pack)
+             (let* ((section (let find ((rest pack))
+                               (cond ((null? rest) #f)
+                                     ((and (pair? (car rest)) (eq? (caar rest) 'words)) (cdar rest))
+                                     (else (find (cdr rest))))))
+                    (entries (or section pack)))
+               (let loop ((rest entries) (kept '()) (n 0))
+                 (if (or (not (pair? rest)) (= n max-words))
+                     (reverse kept)
+                     (let ((entry (car rest)))
+                       (if (word? (if (pair? entry) (car entry) entry))
+                           (loop (cdr rest) (cons entry kept) (+ n 1))
+                           (loop (cdr rest) kept n)))))))))
+
+    ;; Returns what to tell the grown-up.
+    (define (load-pack! s)
+      (let* ((text (qb/load-usb-pack)) (words (and text (shell-pack-words text))))
+        (cond ((not text) "No USB pack found")
+              ((not words) "Could not read the USB pack")
+              (else
+               (room-play-merge-custom-words! (shell-room-state s 'play) words)
+               (let ((n (length words)))
+                 (string-append "Added " (number->string n) (if (= n 1) " family word" " family words")))))))
+
+    ;;; The Parent Menu
+
+    (define max-name 24)
+
+    (define (set-menu! s open?)
+      (set-selected! s #f)
+      (set-new-name! s "")
+      (set-message! s "")
+      (profiles-set-parent-menu-open! (profiles s) open?))
+
+    (define (save-settings! s)
+      (unless (profiles-save! (profiles s)) (set-message! s "Could not save the settings")))
+
+    (define (switch-kid! s slug)
+      (if (room-write-set-profile! (shell-room-state s 'write) slug)
+          (let ((desk (or (assoc slug (desks s))
+                          (cons slug (cons (room-art-init slug) (room-scheme-init slug))))))
+            (unless (memq desk (desks s)) (set-desks! s (cons desk (desks s))))
+            (set-state! s 'art (cadr desk))
+            (set-state! s 'scheme (cddr desk))
+            (profiles-switch! (profiles s) slug)
+            (set-message! s (string-append "Hello, " (profiles-active-name (profiles s))))
+            (save-settings! s))
+          (set-message! s "Could not save the story, so nothing changed")))
+
+    (define (add-kid! s)
+      (let ((slug (profiles-add! (profiles s) (new-name s))))
+        (if slug
+            (begin (set-new-name! s "") (switch-kid! s slug))
+            (set-message! s "Type a name first"))))
+
+    (define unsaved-story "Could not save the story. Quit again to leave without it.")
+
+    (define (quit! s)
+      (if (or (room-write-flush! (shell-room-state s 'write)) (equal? (message s) unsaved-story))
+          (qb/request-quit! #t)
+          (set-message! s unsaved-story)))
+
+    ;; A checkbox that calls `set!` and saves when it changes.
+    (define (setting s id label value set!)
+      (let ((now (km/ui-checkbox id label value)))
+        (unless (eq? now value)
+          (set! now)
+          (save-settings! s))))
+
+    (define (draw-kids s)
+      (km/ui-row 100 1)
+      (km/ui-begin-scroll "kids" 100 (scroll s))
+      (km/ui-row 32 3)
+      (for-each
+       (lambda (kid)
+         (if (string=? (car kid) (profiles-active-slug (profiles s)))
+             (let ((c (qb-palette-color 'accent-sage)))
+               (km/ui-swatch (string-append "kid-" (car kid)) (cdr kid) (car c) (cadr c) (caddr c) #t))
+             (when (km/ui-button (string-append "kid-" (car kid)) (cdr kid)) (switch-kid! s (car kid)))))
+       (profiles-list (profiles s)))
+      (set-scroll! s (km/ui-end-scroll)))
+
+    (define (draw-menu s)
+      (let* ((p (profiles s))
+             (w (min 760 (- (km/width) 16)))
+             (h (min 470 (- (km/height) 16))))
+        (km/ui-push-theme! '((font-scale . 2) (padding . 20) (spacing . 10) (header-height . 40)))
+        (km/ui-begin-panel "Parent Menu" (/ (- (km/width) w) 2) (/ (- (km/height) h) 2) w h)
+        (km/ui-row 20 1)
+        (km/ui-label "Who is using QuietBook?")
+        (draw-kids s)
+        (km/ui-row 32 3)
+        (km/ui-label "New name:")
+        (let ((typed (km/ui-text-input "new-name" (new-name s))))
+          (set-new-name! s (string-copy typed 0 (min max-name (string-length typed)))))
+        (when (or (km/ui-button "add-kid" "Add")
+                  (and (km/key-pressed? key-enter) (not (string=? (new-name s) ""))))
+          (add-kid! s))
+        (km/ui-row 32 2)
+        (setting s "littles" "Littles Mode, locked to" (profiles-littles? p)
+                 (lambda (on?)
+                   (profiles-set-littles! p on?)
+                   (when on? (enter! s (profiles-littles-room p)))))
+        (let* ((names '(art music))
+               (old (if (eq? (profiles-littles-room p) 'art) 0 1))
+               (now (km/ui-tabs "littles-room" '("Art" "Music") old)))
+          (unless (= now old)
+            (profiles-set-littles-room! p (list-ref names now))
+            (when (littles? s) (enter! s (list-ref names now)))
+            (save-settings! s)))
+        (setting s "no-screen" "No-Screen Music" (profiles-no-screen? p)
+                 (lambda (on?)
+                   (profiles-set-no-screen! p on?)
+                   (room-music-set-no-screen! (shell-room-state s 'music) on?)))
+        (setting s "write-room" "Write Room" (profiles-write-enabled? p)
+                 (lambda (on?)
+                   (profiles-set-write-enabled! p on?)
+                   (when (and (not on?) (eq? (room s) 'write)) (enter! s 'art))))
+        (km/ui-row 36 1)
+        (when (km/ui-button "reload-pack" "Reload USB Pack") (set-message! s (load-pack! s)))
+        (km/ui-row 24 1)
+        (km/ui-label (message s))
+        (km/ui-row 40 2)
+        (when (km/ui-button "close-menu" "Close Menu") (set-menu! s #f))
+        (when (km/ui-button "quit" "Quit QuietBook") (quit! s))
+        (km/ui-end-panel)
+        (km/ui-pop-theme!)))
+
+    ;;; One frame
+
+    (define (menu-keys? pressed?)
+      (or (pressed? key-f10)
+          (and (= (km/mods) (+ mod-ctrl mod-shift)) (pressed? 112)))) ; p
+
+    (define (switcher-key-down?) (or (km/key-down? key-escape) (km/key-down? 96) (km/key-down? 126)))
+
+    ;; Opens, uses, and closes the menus. Komodo reports a key held with Ctrl or Alt as pressed again and again, so a key
+    ;; that was already down last time does not count.
+    (define (use-menus! s)
+      (let ((menu-key? (and (not (menu-held? s)) (menu-keys? km/key-pressed?)))
+            (switcher-key? (and (not (switcher-held? s)) (switcher-key-pressed?))))
+        (set-menu-held! s (or (km/key-down? key-f10) (km/key-down? 112)))
+        (set-switcher-held! s (switcher-key-down?))
+        (cond (menu-key?
+               (set-release! s 112)
+               (set-menu! s (not (menu-open? s))))
+              ;; ` can be part of a name, so only Esc closes this one.
+              ((menu-open? s) (when (and switcher-key? (km/key-pressed? key-escape)) (set-menu! s #f)))
+              ((littles? s) #f)
+              ((selected s) (if switcher-key? (set-selected! s #f) (use-switcher! s)))
+              (switcher-key? (open-switcher! s)))))
+
+    (define (summary-text summary)
+      (if (string? summary)
+          summary
+          (let ((out (open-output-string)))
+            (write summary out)
+            (get-output-string out))))
+
+    (define (publish! s)
+      (let ((r (list-ref rooms (room-index (room s)))) (p (profiles s)))
+        (km/set-state! "room" (symbol->string (room s)))
+        (km/set-state! "profile" (profiles-active-slug p))
+        (km/set-state! "littles" (profiles-littles? p))
+        (km/set-state! "write-enabled" (profiles-write-enabled? p))
+        (km/set-state! "frame" (km/frame))
+        (km/set-state! "room-summary" (summary-text ((room-summary r) (shell-room-state s (room s)))))))
+
+    (define (shell-update! s dt)
+      (sticky-input-update! (sticky s))
+      (let ((covered? (or (menu-open? s) (selected s))))
+        (use-menus! s)
+        (when (and (release s) (not (km/key-down? (release s)))
+                   (not (km/key-pressed? (release s))))
+          (set-release! s #f))
+        (let* ((r (list-ref rooms (room-index (room s))))
+               (quiet? (or covered? (menu-open? s) (selected s) (release s))))
+          (apply (room-update! r) (shell-room-state s (room s)) dt (sticky s) (if quiet? (room-quiet r) '()))))
+      (keep-music-dark! s)
+      (when (eq? (room s) 'blocks) (graduate! s))
+      (publish! s))
+
+    ;;; Drawing
+
+    (define (draw-centered text x y scale color)
+      (apply km/text text (- x (/ (* scale (- (* 6 (string-length text)) 1)) 2)) y scale color))
+
+    (define (dim-room) (apply km/rect 0 0 (km/width) (km/height) '(246 241 231 215)))
+
+    (define (draw-tile s i)
+      (let* ((r (list-ref rooms i))
+             (place (tile-place i))
+             (x (car place))
+             (y (cadr place))
+             (side (list-ref place 2))
+             (middle (+ x (/ side 2)))
+             (chosen? (= i (selected s))))
+        (apply km/rect x y side side (qb-palette-color 'panel-bg))
+        (apply km/rect x y side (* 0.08 side) (qb-palette-color (room-color r)))
+        (apply km/rect-lines x y side side (if chosen? 4 1) (qb-palette-color (if chosen? 'ink 'panel-border)))
+        (draw-centered (number->string (+ i 1)) middle (+ y (* 0.24 side)) (/ side 22) (qb-palette-color (room-color r)))
+        (draw-centered (room-title r) middle (+ y (* 0.72 side)) (/ side 60) (qb-palette-color 'ink))))
+
+    (define (draw-switcher s)
+      (dim-room)
+      (draw-centered "Where to?" (/ (km/width) 2) (- (cadr (tile-place 0)) (* 0.4 (tile-side))) (/ (tile-side) 45)
+                     (qb-palette-color 'ink))
+      (let loop ((i 0))
+        (when (< i (tile-count s))
+          (draw-tile s i)
+          (loop (+ i 1)))))
+
+    (define (shell-draw s)
+      ((room-draw (list-ref rooms (room-index (room s)))) (shell-room-state s (room s)))
+      (when (and (sticky-shift-armed? (sticky s)) (not (music-dark? s)))
+        (qb-draw-pill (- (km/width) 100) 100 84 28 "SHIFT" (qb-palette-color 'accent-teal) (qb-palette-color 'canvas-bg)))
+      (cond ((menu-open? s) (dim-room) (draw-menu s))
+            ((selected s) (draw-switcher s))))))

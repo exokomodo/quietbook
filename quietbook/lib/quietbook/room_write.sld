@@ -1,7 +1,7 @@
 ;;; (quietbook room-write) — a quiet page for stories. It saves itself, and Time Travel goes back through the drafts.
 (define-library (quietbook room-write)
   (export room-write-init room-write-update! room-write-draw room-write-state-summary room-write-set-profile!
-          room-write-save! room-write-text room-write-cursor room-write-status room-write-view
+          room-write-save! room-write-flush! room-write-text room-write-cursor room-write-status room-write-view
           write-wrap-text write-count-words)
   (import (scheme base) (scheme char) (scheme inexact)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history))
@@ -272,10 +272,13 @@
             (say! st "Could not save"))
         ok?))
 
+    ;; Saves only what is not saved yet. Returns #f if that did not work.
+    (define (room-write-flush! st) (or (not (dirty? st)) (room-write-save! st)))
+
     ;; Saves the old story and opens the new kid's. Returns #f, and stays, if the old one cannot be saved.
     (define (room-write-set-profile! st profile-slug)
       (or (string=? profile-slug (profile st))
-          (and (or (not (dirty? st)) (room-write-save! st))
+          (and (room-write-flush! st)
                (begin (open! st profile-slug) #t))))
 
     (define (print! st)
