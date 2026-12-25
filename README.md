@@ -1,0 +1,40 @@
+# QuietBook
+
+**QuietBook** is a free, open-source (MIT-0), 100% clean-room, calm, strictly offline, keyboard-first computer environment for kids (ages 3–10+). It boots an old laptop, desktop, or Raspberry Pi straight into open-ended creative rooms with no desktop clutter, no browser, no Wi-Fi, no telemetry, no AI chatbots, and no gamified streaks.
+
+QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github.com/exokomodo/summa)** (Komodo SDL3 GPU engine, R7RS `summa/scheme`, `simplogic` digital logic simulator, `summa/sfx`, `summa/color`, `summa/fuzzy`, `summa/expr`, `summa/pdf`, `summa/dron`, and `summa/path`) and packaged as an air-gapped **NixOS** kiosk flake (`iso`, `rpi-sd`, `vm`).
+
+## Rooms
+
+1. **Art** — Key-color painting with perceptual OKLab chord mixing (`summa/color`), canvas typing with Sticky Shift, simple turtle commands, step-by-step Time Travel rewind, and printable PDF export.
+2. **Music** — Harmonious pentatonic/major keyboard, procedural instruments and drums (`summa/sfx`), 4-bar DJ looper, letter/phonics mode (offline TTS), and screen-dark No-Screen Music mode.
+3. **Play** — Forgiving word/picture explorer (`summa/fuzzy` + procedural vector illustrations + offline TTS) and forgiving visual math/patterns (`summa/expr` + countable dots/abacus).
+4. **Blocks** — Color-coded visual block programming language that compiles cleanly to readable R7RS Scheme with live output canvas, live Scheme code view, and one-key graduation into the Scheme Studio.
+5. **Scheme** — Calm R7RS Scheme coding studio (`summa/scheme`) with multi-line editor, live REPL, curated starter scripts, and sandboxed turtle/music/logic output canvas.
+6. **Logic** — Interactive digital logic gate simulator powered directly by `summa`'s `simplogic` kernel, presets (Light Switch, Half Adder, SR Latch, Oscillator, MUX 4:1, Decoder 2:4, 16-Bit Computer), keyboard switch control, and live waveform traces.
+7. **Write** *(optional, toggled in Parent Menu)* — Distraction-free plain-text notebook for stories and school writing with auto-save and PDF export.
+
+## Architecture
+
+- **Host & Build**: C23 host (`quietbook/`) compiled with Bazel 9 (`-std=c2x -Wall -Wextra -Wpedantic -Werror`), linking `third_party/summa` via `local_path_override`.
+- **UI & Rooms**: R7RS Scheme cartridge and libraries (`quietbook/cartridges/quietbook/main.scm`, `quietbook/lib/quietbook/*.sld`) running on Komodo SDL3 GPU.
+- **Sandboxed Kid Code**: Dedicated isolated `KmCartridge*` running kid Scheme programs between frames (zero VM re-entrancy) with bounded turtle, audio, and `simplogic` gate bridge primitives.
+- **Air-Gapped Appliance OS**: NixOS flake (`flake.nix`, `nix/quietbook-pkg.nix`, `nixos/modules/airgap.nix`, `nixos/modules/quietbook.nix`, `nixos/images/{iso,rpi,vm}.nix`) launching `greetd` → `cage` → `quietbook --kiosk` with networking kernel modules blacklisted.
+
+## Development Workflow
+
+```sh
+# Clone with summa submodule
+git clone --recurse-submodules https://github.com/exokomodo/quietbook.git
+cd quietbook
+
+# Build and test with Bazel
+bazel build --config=asan //...
+bazel test --config=asan //...
+bazel test --config=release //...
+make check
+```
+
+## License
+
+Code in this repository is licensed under [MIT No Attribution (MIT-0)](LICENSE) (`Copyright 2026 ExoKomodo`).

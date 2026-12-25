@@ -1,0 +1,6 @@
+bazel-*
+result
+result-*
+.direnv
+.DS_Store
+dist/
