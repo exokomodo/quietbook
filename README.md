@@ -33,6 +33,11 @@ bazel build --config=asan //...
 bazel test --config=asan //...
 bazel test --config=release //...
 make check
+
+# Run it in a window, or build the release tarball (bin/ and share/quietbook/)
+make run
+make dist
+bazel run //:quietbook -- --help
 ```
 
 ## License

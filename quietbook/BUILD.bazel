@@ -1,5 +1,5 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
-load("//:defs.bzl", "QUIETBOOK_COPTS")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+load("//:defs.bzl", "QUIETBOOK_COPTS", "quietbook_dist_tree")
 
 # Package layout (see AGENTS.md):
 #   main.c, include/quietbook/, src/   C23 host
@@ -83,4 +83,79 @@ cc_library(
         "@summa//komodo:scheme",
         "@summa//simplogic:kernel",
     ],
+)
+
+cc_library(
+    name = "qb_host",
+    srcs = ["src/qb_host.c"],
+    hdrs = ["include/quietbook/qb_host.h"],
+    copts = QUIETBOOK_COPTS,
+    defines = ["SUMMA_SCHEME_THREADSAFE"],
+    includes = ["include"],
+    visibility = ["//quietbook:__subpackages__"],
+    deps = [
+        ":qb_sandbox",
+        ":qb_sfx",
+        ":qb_storage",
+        ":qb_summa_impl",
+        ":qb_tts",
+        "@summa//:summa",
+        "@summa//komodo:core",
+        "@summa//komodo:scheme",
+        "@summa//simplogic:simplogic_canvas",
+    ],
+)
+
+cc_binary(
+    name = "quietbook",
+    srcs = ["main.c"],
+    copts = QUIETBOOK_COPTS,
+    # @summa exports no filegroup of its .sld files, but its simplogic binary carries them as runfiles.
+    data = [
+        ":scheme_srcs",
+        "@summa//simplogic:simplogic",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":qb_host",
+        "@sdl3//:sdl3",
+        "@summa//:summa",
+        "@summa//komodo:core",
+        "@summa//komodo:scheme",
+        "@summa//komodo:sdl3",
+    ],
+)
+
+# bin/quietbook and share/quietbook/, laid out as Nix installs them.
+quietbook_dist_tree(
+    name = "quietbook_dist",
+    binary = ":quietbook",
+    scheme_srcs = [":scheme_srcs"],
+    simplogic = "@summa//simplogic:simplogic",
+    visibility = ["//visibility:public"],
+)
+
+# The same tree with fixed order, owners, modes, and times, so equal inputs give equal bytes.
+genrule(
+    name = "quietbook_tarball",
+    srcs = [":quietbook_dist"],
+    outs = ["quietbook-dist.tar.gz"],
+    cmd = """
+set -euo pipefail
+export COPYFILE_DISABLE=1 LC_ALL=C TZ=UTC
+stage=$$(mktemp -d)
+trap 'rm -rf "$$stage"' EXIT
+cp -RL $(execpath :quietbook_dist)/. "$$stage/tree"
+find "$$stage/tree" -type d -exec chmod 755 {} +
+find "$$stage/tree" -type f -exec chmod 644 {} +
+chmod 755 "$$stage/tree/bin/quietbook"
+find "$$stage/tree" -exec touch -t 198001010000 {} +
+(cd "$$stage/tree" && find bin share | sort) > "$$stage/files"
+case "$$(tar --version)" in
+  *GNU*) owner="--owner=0 --group=0 --numeric-owner" ;;
+  *) owner="--uid 0 --gid 0 --numeric-owner" ;;
+esac
+tar -c -f - --format ustar $$owner --no-recursion -C "$$stage/tree" -T "$$stage/files" | gzip -n -9 > $@
+""",
+    visibility = ["//visibility:public"],
 )

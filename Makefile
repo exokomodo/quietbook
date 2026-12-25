@@ -18,7 +18,7 @@ test: ## Run all tests
 	bazel test --config=$(CONFIG) //...
 
 .PHONY: run
-run: ## Run QuietBook (needs //quietbook:quietbook, which has not landed yet)
+run: ## Run QuietBook in a window
 	bazel run --config=$(CONFIG) //quietbook:quietbook
 
 .PHONY: format
@@ -30,7 +30,7 @@ check: ## Check C formatting
 	$(C_FILES) | xargs -0 sh -c '[ $$# -eq 0 ] || clang-format --dry-run --Werror "$$@"' sh
 
 .PHONY: dist
-dist: ## Build the release tarball (needs //quietbook:quietbook_tarball)
+dist: ## Build the release tarball
 	bazel build --config=release //quietbook:quietbook_tarball
 
 .PHONY: nix-iso
