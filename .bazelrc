@@ -1,0 +1,13 @@
+test --test_output=errors
+
+# Treat external headers (@summa, @sdl3) as system headers so first-party -Werror stays strict.
+build --features=external_include_paths
+
+# Debug plus AddressSanitizer and UndefinedBehaviorSanitizer.
+# -O1, not -O0: ASan frames at -O0 overflow the stack in deep Scheme recursion.
+build:asan -c dbg --copt=-O1
+build:asan --features=asan --features=ubsan
+
+build:release -c opt
+
+build --disk_cache=~/.cache/bazel-disk

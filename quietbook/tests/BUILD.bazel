@@ -1,0 +1,29 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("//:defs.bzl", "QUIETBOOK_COPTS", "quietbook_scheme_test")
+
+cc_test(
+    name = "sanity_test",
+    srcs = ["sanity.test.c"],
+    copts = QUIETBOOK_COPTS,
+    defines = ["SUMMA_SCHEME_THREADSAFE"],
+    deps = [
+        "@summa//:summa",
+        "@summa//komodo:core",
+        "@summa//komodo:scheme",
+        "@summa//simplogic:kernel",
+    ],
+)
+
+# Every test_*.scm here becomes a test. These need //quietbook:quietbook; with no such files, there are no targets.
+[
+    quietbook_scheme_test(
+        name = src.removesuffix(".scm"),
+        srcs = ["//quietbook:scheme_srcs"],
+        entry = src,
+        lib_paths = ["../lib"],
+    )
+    for src in glob(
+        ["test_*.scm"],
+        allow_empty = True,
+    )
+]

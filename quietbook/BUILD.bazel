@@ -1,0 +1,16 @@
+# Package layout (see AGENTS.md):
+#   main.c, include/quietbook/, src/   C23 host
+#   lib/quietbook/*.sld                R7RS libraries
+#   cartridges/quietbook/main.scm      cartridge entrypoint
+
+filegroup(
+    name = "scheme_srcs",
+    srcs = glob(
+        [
+            "cartridges/**/*.scm",
+            "lib/**/*.sld",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//visibility:public"],
+)
