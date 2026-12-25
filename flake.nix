@@ -39,6 +39,23 @@
         };
       });
 
+      # Import `default` for the whole appliance, then set services.quietbook.enable = true.
+      nixosModules = {
+        airgap = import ./nixos/modules/airgap.nix;
+        quietbook = import ./nixos/modules/quietbook.nix;
+        default.imports = [
+          self.nixosModules.airgap
+          self.nixosModules.quietbook
+        ];
+      };
+
+      checks = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (system: {
+        modules = import ./nixos/tests/modules.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          modules = [ self.nixosModules.default ];
+        };
+      });
+
       devShells = forAllSystems (
         pkgs:
         let
