@@ -48,6 +48,18 @@ make dist
 bazel run //:quietbook -- --help
 ```
 
+### Nix
+
+The flake needs Nix 2.27 or later, because it includes the summa submodule.
+
+```sh
+nix run .                      # build QuietBook from source and run it
+nix develop                    # a shell with Bazel, clang-format, and QEMU
+nix/update-bazel-vendor.sh     # after changing Bazel dependencies or flake.lock
+```
+
+To package a tarball that Bazel already built, call `lib.mkQuietbookPackage { inherit pkgs; distTarball = ./quietbook-dist.tar.gz; }`.
+
 ## License
 
 Code in this repository is licensed under [MIT No Attribution (MIT-0)](LICENSE) (`Copyright 2026 ExoKomodo`).
