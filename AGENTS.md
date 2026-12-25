@@ -78,6 +78,8 @@ flake.nix                     # Nix flake exports
 - `quietbook/BUILD.bazel` globs `lib/**/*.sld` and `cartridges/**/*.scm`.
 - `quietbook/tests/BUILD.bazel` auto-discovers `test_*.scm` via `glob(["test_*.scm"])` so independent room PRs do not conflict on `BUILD.bazel`.
 
+- A `define-library` body sees only its imports. Libraries get the `km/*` natives from `(quietbook komodo)` and the `simplogic/*` canvas natives from `(simplogic canvas)`.
+
 ### Uniform Room Contract
 Every room library (`quietbook/lib/quietbook/room_<name>.sld`) must export:
 - `(room-<name>-init)` (or with explicit config/context args documented in the library) — returns initial room state.

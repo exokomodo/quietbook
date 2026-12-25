@@ -68,6 +68,19 @@ static void test_libraries_are_registered(void) {
     }
 }
 
+/* A library body sees only what it imports, so rooms need the drawing and input natives as libraries. */
+static void test_natives_are_importable_from_libraries(void) {
+    WITH_HOST(host, false) {
+        expect(host,
+               "(begin (define-library (test room) (export size canvas?)"
+               "  (import (scheme base) (quietbook komodo) (simplogic canvas))"
+               "  (begin (define (size) (list (km/width) (km/height)))"
+               "         (define (canvas?) (procedure? simplogic/draw-canvas!))))"
+               "  (import (test room)) (list (size) (canvas?)))",
+               "((1280 800) #t)");
+    }
+}
+
 static void test_config(void) {
     WITH_HOST(host, true) {
         expect(host,
@@ -292,6 +305,7 @@ int main(int argc, char** argv) {
     }
     summa_test_begin("qb_host", argc, argv);
     SUMMA_TEST_RUN(test_libraries_are_registered);
+    SUMMA_TEST_RUN(test_natives_are_importable_from_libraries);
     SUMMA_TEST_RUN(test_config);
     SUMMA_TEST_RUN(test_bad_configs_fail);
     SUMMA_TEST_RUN(test_programs_wait_for_the_drain);

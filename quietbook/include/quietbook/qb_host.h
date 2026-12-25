@@ -5,7 +5,8 @@
  * quietbook/qb_host.h — everything behind the QuietBook cartridge: engine, sandbox, sound, speech, and files.
  *
  * The cartridge can import (summa color), (summa fuzzy), (summa expr), (summa pdf), (summa path), and
- * (quietbook host), and it has the simplogic/ canvas natives. (quietbook host) exports:
+ * (quietbook host), and it has the km/ and simplogic/ natives. A define-library body cannot see those two, so
+ * libraries import them from (quietbook komodo) and (simplogic canvas). (quietbook host) exports:
  *
  *   (qb/text-input)                                 text typed this frame
  *   (qb/config)                                     alist: headless? kiosk? littles? initial-room data-dir
