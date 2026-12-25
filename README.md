@@ -14,6 +14,14 @@ QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github
 6. **Logic** — Interactive digital logic gate simulator powered directly by `summa`'s `simplogic` kernel, presets (Light Switch, Half Adder, SR Latch, Oscillator, MUX 4:1, Decoder 2:4, 16-Bit Computer), keyboard switch control, and live waveform traces.
 7. **Write** *(optional, toggled in Parent Menu)* — Distraction-free plain-text notebook for stories and school writing with auto-save and PDF export.
 
+`Esc` or `~` opens the room switcher. `F10` or `Ctrl+Shift+P` opens the Parent Menu, which has kid profiles, Littles Mode (locked to Art or Music), No-Screen Music, the Write room setting, and USB packs.
+
+A USB pack is a file named `quietbook-pack.dron` that adds family words to Play, each with the name of a picture that Play can draw:
+
+```scheme
+((words ("Grandma" "flower") ("Rex" "dog")))
+```
+
 ## Architecture
 
 - **Host & Build**: C23 host (`quietbook/`) compiled with Bazel 9 (`-std=c2x -Wall -Wextra -Wpedantic -Werror`), linking `third_party/summa` via `local_path_override`.

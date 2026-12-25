@@ -49,14 +49,54 @@ cc_test(
     ],
 )
 
-quietbook_smoke_test(
-    name = "smoke_boot",
-    expected_dron_substrings = [
-        ":room \"art\"",
-        ":littles #f",
-        ":profile \"explorer\"",
+cc_test(
+    name = "qb_shell_test",
+    srcs = ["qb_shell.test.c"],
+    copts = QUIETBOOK_COPTS,
+    # simplogic carries its .sld files as runfiles; see //quietbook:quietbook.
+    data = [
+        "//quietbook:scheme_srcs",
+        "@summa//simplogic:simplogic",
     ],
-    room = "art",
+    deps = [
+        "//quietbook:qb_host",
+        "@summa//:summa",
+        "@summa//komodo:core",
+        "@summa//komodo:scheme",
+    ],
+)
+
+[
+    quietbook_smoke_test(
+        name = "smoke_" + room,
+        expected_dron_substrings = [
+            ":room \"{}\"".format(room),
+            ":littles #f",
+            ":profile \"explorer\"",
+        ],
+        frames = 15,
+        room = room,
+    )
+    for room in [
+        "art",
+        "music",
+        "play",
+        "blocks",
+        "scheme",
+        "logic",
+        "write",
+    ]
+]
+
+quietbook_smoke_test(
+    name = "smoke_littles",
+    expected_dron_substrings = [
+        ":room \"music\"",
+        ":littles #t",
+    ],
+    frames = 15,
+    littles = True,
+    room = "music",
 )
 
 # Every test_*.scm here becomes a test. Sandbox programs run between frames, so one frame is not enough

@@ -1,0 +1,466 @@
+/* Drives the real cartridge with real key, mouse, and text input, one frame at a time. */
+#define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE /* macOS hides mkdtemp in strict POSIX mode */
+#define SUMMA_TEST_IMPLEMENTATION
+#include <quietbook/qb_host.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <summa/test/test.h>
+#include <unistd.h>
+
+typedef QbHost* HostPtr;
+
+static char g_root[512];     /* a new one for each test */
+static char g_runfiles[512]; /* holds _main/ */
+
+static void add_library_path(QbHost* host, const char* path) {
+    char full[1024];
+    snprintf(full, sizeof(full), "%s/%s", g_runfiles, path);
+    if (access(full, R_OK) == 0)
+        (void)km_cartridge_add_library_path(host->ui_cart, full);
+}
+
+static HostPtr shell_make(const char* room, bool littles) {
+    QbHostConfig cfg = qb_host_config_default();
+    cfg.headless     = true;
+    cfg.kiosk        = true;
+    cfg.littles      = littles;
+    cfg.initial_room = room;
+    cfg.data_dir     = g_root;
+    cfg.usb_pack_dir = g_root;
+    char    err[512] = {};
+    char    path[1024];
+    QbHost* host = nullptr;
+    SUMMA_TEST_ASSERT_MSG(qb_host_create(&host, &cfg, err, sizeof(err)), err);
+    add_library_path(host, "_main/quietbook/lib");
+    add_library_path(host, "summa+/simplogic/lib");
+    add_library_path(host, "_main/third_party/summa/simplogic/lib");
+    snprintf(path, sizeof(path), "%s/_main/quietbook/cartridges/quietbook/main.scm", g_runfiles);
+    SUMMA_TEST_ASSERT_MSG(km_cartridge_load_file(host->ui_cart, path, err, sizeof(err)), err);
+    return host;
+}
+
+#define WITH_SHELL(name, room, littles) \
+    SUMMA_TEST_SCOPED_VALUE(HostPtr, name, shell_make(room, littles), qb_host_destroy)
+
+static void new_data_dir(void) {
+    const char* const tmp = getenv("TEST_TMPDIR");
+    snprintf(g_root, sizeof(g_root), "%.400s/qb_shell.XXXXXX", tmp ? tmp : "/tmp");
+    SUMMA_TEST_ASSERT(mkdtemp(g_root) != nullptr);
+}
+
+/* ── Input ───────────────────────────────────────────────────────────────── */
+
+static void frame(QbHost* host) {
+    char err[512] = {};
+    SUMMA_TEST_ASSERT_MSG(km_cartridge_step(host->ui_cart, 1.0f / 60.0f, false, err, sizeof(err)), err);
+    qb_host_drain_sandbox(host);
+}
+
+static void key_down(QbHost* host, int key) {
+    host->engine.input.keys_pressed[key] = true;
+    host->engine.input.keys_down[key]    = true;
+}
+
+static void text(QbHost* host, const char* typed) {
+    KmInputState* const in = &host->engine.input;
+    snprintf(in->text_input, sizeof(in->text_input), "%s", typed);
+    in->text_len = strlen(in->text_input);
+}
+
+/* A printable key also types itself, as SDL reports it. */
+static void press(QbHost* host, int key) {
+    const char typed[2] = {(char)key, '\0'};
+    key_down(host, key);
+    if (key >= 32 && key < 127)
+        text(host, typed);
+    frame(host);
+    host->engine.input.keys_down[key] = false;
+    frame(host);
+}
+
+static void click(QbHost* host, float x, float y) {
+    KmInputState* const in           = &host->engine.input;
+    in->mouse_x                      = x;
+    in->mouse_y                      = y;
+    in->mouse_pressed[KM_MOUSE_LEFT] = true;
+    in->mouse_down[KM_MOUSE_LEFT]    = true;
+    frame(host);
+    in->mouse_released[KM_MOUSE_LEFT] = true;
+    in->mouse_down[KM_MOUSE_LEFT]     = false;
+    frame(host);
+    frame(host);
+}
+
+/* The last thing drawn that says exactly this, or null. The menus are drawn last. */
+static const KmDrawCmd* find_text(const QbHost* host, const char* label) {
+    const KmDrawList* const dl = &host->engine.draw;
+    for (size_t i = dl->count; i > 0u; --i) {
+        const KmDrawCmd* const cmd = &dl->cmds[i - 1u];
+        if (cmd->kind == KM_CMD_TEXT && cmd->as.text.len == strlen(label) &&
+            memcmp(dl->str_buf + cmd->as.text.offset, label, cmd->as.text.len) == 0)
+            return cmd;
+    }
+    return nullptr;
+}
+
+static bool shows(const QbHost* host, const char* label) {
+    return find_text(host, label) != nullptr;
+}
+
+static void click_left_of(QbHost* host, const char* label, float distance) {
+    const KmDrawCmd* const cmd = find_text(host, label);
+    SUMMA_TEST_ASSERT_MSG(cmd != nullptr, label);
+    if (cmd)
+        click(host, cmd->as.text.x + 2.0f - distance, cmd->as.text.y + 2.0f);
+}
+
+static void click_text(QbHost* host, const char* label) {
+    click_left_of(host, label, 0.0f);
+}
+
+/* ── What the shell reports ──────────────────────────────────────────────── */
+
+static bool state_has(const QbHost* host, const char* want) {
+    char* const dron  = km_engine_snapshot_dron(&host->engine, true, nullptr);
+    const bool  found = dron && strstr(dron, want);
+    if (!found)
+        fprintf(stderr, "wanted %s in %s\n", want, dron ? dron : "nothing");
+    free(dron);
+    return found;
+}
+
+#define IN_ROOM(host, name) SUMMA_TEST_ASSERT(state_has(host, ":room \"" name "\""))
+#define SUMMARY(host, part) SUMMA_TEST_ASSERT(state_has(host, part))
+#define SWITCHER(host) shows(host, "Where to?")
+#define MENU(host) shows(host, "Parent Menu")
+
+/* ── Tests ───────────────────────────────────────────────────────────────── */
+
+static void test_switcher(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        frame(host);
+        IN_ROOM(host, "art");
+        SUMMARY(host, ":profile \"explorer\"");
+        SUMMARY(host, ":littles #f");
+        SUMMARY(host, ":write-enabled #f");
+        SUMMARY(host, "marks=0");
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host) && shows(host, "Logic") && !shows(host, "Write"));
+        press(host, 'q'); /* must not paint */
+        press(host, '7'); /* no such tile */
+        SUMMARY(host, "marks=0");
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+        IN_ROOM(host, "art");
+        press(host, 'q');
+        SUMMARY(host, "marks=1");
+
+        press(host, '`');
+        SUMMA_TEST_ASSERT(SWITCHER(host));
+        press(host, '3');
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+        IN_ROOM(host, "play");
+        SUMMARY(host, "kind=empty"); /* the 3 was not typed */
+
+        press(host, KM_KEY_ESCAPE); /* arrows start at this room */
+        press(host, KM_KEY_RIGHT);
+        press(host, KM_KEY_RIGHT);
+        press(host, KM_KEY_ENTER);
+        IN_ROOM(host, "scheme");
+        press(host, KM_KEY_ESCAPE);
+        press(host, KM_KEY_UP);
+        press(host, KM_KEY_ENTER);
+        IN_ROOM(host, "art");
+        SUMMARY(host, "marks=1");
+
+        press(host, '`');
+        click_text(host, "Logic");
+        IN_ROOM(host, "logic");
+    }
+}
+
+/* Keys repeat while they are held. Neither the repeats nor the letters they type may reach the new room. */
+static void test_held_keys_stay_out_of_the_new_room(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        press(host, KM_KEY_ESCAPE);
+        key_down(host, '3');
+        text(host, "3");
+        frame(host);
+        IN_ROOM(host, "play");
+        for (int i = 0; i < 3; ++i) {
+            text(host, "3");
+            frame(host);
+        }
+        SUMMARY(host, "kind=empty");
+        host->engine.input.keys_down['3'] = false;
+        frame(host);
+        press(host, '3');
+        SUMMARY(host, "kind=math");
+
+        host->engine.input.mods = KM_MOD_CTRL | KM_MOD_SHIFT;
+        for (int i = 0; i < 4; ++i) {
+            key_down(host, 'p');
+            frame(host);
+            SUMMA_TEST_ASSERT(MENU(host));
+        }
+        host->engine.input.mods           = 0u;
+        host->engine.input.keys_down['p'] = false;
+        frame(host);
+    }
+}
+
+static void test_blocks_graduate(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        IN_ROOM(host, "blocks");
+        key_down(host, 'e');
+        text(host, "e");
+        frame(host);
+        IN_ROOM(host, "scheme");
+        SUMMARY(host, "starter=From Blocks");
+        text(host, "e"); /* still held */
+        frame(host);
+        char out[256] = {};
+        SUMMA_TEST_ASSERT(km_cartridge_eval(host->ui_cart,
+                                            "(begin (import (quietbook room-scheme) (quietbook room-blocks))"
+                                            "  (equal? (room-scheme-code (shell-room-state shell 'scheme))"
+                                            "          (room-blocks-code (shell-room-state shell 'blocks))))",
+                                            out,
+                                            sizeof(out),
+                                            nullptr,
+                                            0u));
+        SUMMA_TEST_ASSERT_MSG(strcmp(out, "#t") == 0, out);
+        host->engine.input.keys_down['e'] = false;
+        frame(host);
+        SUMMARY(host, "last-ok=#t");
+    }
+}
+
+/* The two rooms share one sandbox, so Blocks runs again if Scheme used it. */
+static void test_blocks_reruns_after_scheme(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        frame(host);
+        const uint64_t first = host->eval_seq;
+        press(host, KM_KEY_ESCAPE);
+        press(host, '1');
+        press(host, KM_KEY_ESCAPE);
+        press(host, '4');
+        SUMMA_TEST_ASSERT(host->eval_seq == first);
+        press(host, KM_KEY_ESCAPE);
+        press(host, '5');
+        press(host, KM_KEY_F5);
+        SUMMA_TEST_ASSERT(host->eval_seq == first + 1u);
+        press(host, KM_KEY_ESCAPE);
+        press(host, '4');
+        SUMMA_TEST_ASSERT(host->eval_seq == first + 2u);
+    }
+}
+
+static void test_littles(void) {
+    new_data_dir();
+    WITH_SHELL(host, "logic", true) {
+        frame(host);
+        IN_ROOM(host, "music");
+        SUMMARY(host, ":littles #t");
+        press(host, KM_KEY_ESCAPE);
+        press(host, '`');
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(MENU(host));
+        click_text(host, "Art");
+        IN_ROOM(host, "art");
+        click_text(host, "No-Screen Music");
+        click_text(host, "Music");
+        IN_ROOM(host, "music");
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(!MENU(host));
+        SUMMARY(host, "no-screen? . #t");
+        press(host, KM_KEY_TAB); /* a kid cannot turn the screen back on */
+        SUMMARY(host, "no-screen? . #t");
+        SUMMA_TEST_ASSERT(!shows(host, "Music"));
+
+        press(host, KM_KEY_F10);
+        click_text(host, "No-Screen Music");
+        click_text(host, "Littles Mode, locked to");
+        press(host, KM_KEY_ESCAPE);
+        SUMMARY(host, ":littles #f");
+        SUMMARY(host, "no-screen? . #f");
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host));
+    }
+    WITH_SHELL(host, "art", true) {
+        frame(host);
+        IN_ROOM(host, "art");
+    }
+}
+
+static void test_littles_is_remembered(void) {
+    new_data_dir();
+    WITH_SHELL(host, "logic", false) {
+        press(host, KM_KEY_F10);
+        click_text(host, "Music"); /* choosing the room does not lock it yet */
+        IN_ROOM(host, "logic");
+        click_text(host, "Littles Mode, locked to");
+        IN_ROOM(host, "music");
+    }
+    WITH_SHELL(host, "logic", false) {
+        frame(host);
+        SUMMARY(host, ":littles #t");
+        IN_ROOM(host, "music");
+    }
+}
+
+static void test_write_room_setting(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        press(host, 'q');
+        press(host, KM_KEY_F10);
+        press(host, 'q'); /* must not paint */
+        SUMMARY(host, "marks=1");
+        click_text(host, "Write Room");
+        SUMMARY(host, ":write-enabled #t");
+        press(host, KM_KEY_F10);
+        press(host, KM_KEY_ESCAPE);
+        press(host, '7');
+        IN_ROOM(host, "write");
+        press(host, KM_KEY_F10);
+        click_text(host, "Write Room");
+        SUMMARY(host, ":write-enabled #f");
+        IN_ROOM(host, "art");
+    }
+}
+
+static void test_kids(void) {
+    new_data_dir();
+    WITH_SHELL(host, "write", false) {
+        press(host, 'h');
+        press(host, 'i');
+        SUMMARY(host, "chars=2 dirty=#t");
+        press(host, KM_KEY_F10);
+        press(host, KM_KEY_ENTER);
+        SUMMARY(host, ":profile \"explorer\""); /* no name yet */
+        click_left_of(host, "Add", 200.0f);     /* the name box */
+        text(host, "Ada `1`");
+        frame(host);
+        press(host, KM_KEY_ENTER);
+        SUMMARY(host, ":profile \"ada-1\"");
+        SUMMARY(host, "chars=0"); /* a new notebook */
+        click_text(host, "Explorer");
+        SUMMARY(host, ":profile \"explorer\"");
+        SUMMARY(host, "chars=2 dirty=#f"); /* saved when the kid changed */
+        click_text(host, "Ada `1`");
+    }
+    WITH_SHELL(host, "art", false) {
+        frame(host);
+        SUMMARY(host, ":profile \"ada-1\"");
+
+        /* A painting is saved under the kid's name, so it must not follow a change of kid. */
+        press(host, 'q');
+        press(host, KM_KEY_F10);
+        click_text(host, "Explorer");
+        SUMMARY(host, "marks=0");
+        click_text(host, "Ada `1`");
+        SUMMARY(host, "marks=1");
+    }
+}
+
+static void write_pack(const char* content) {
+    char path[600];
+    snprintf(path, sizeof(path), "%s/quietbook-pack.dron", g_root);
+    FILE* const f = fopen(path, "wb");
+    SUMMA_TEST_ASSERT(f && fputs(content, f) >= 0 && fclose(f) == 0);
+}
+
+static void test_usb_pack(void) {
+    new_data_dir();
+    WITH_SHELL(host, "play", false) {
+        press(host, KM_KEY_F10);
+        click_text(host, "Reload USB Pack");
+        SUMMA_TEST_ASSERT(shows(host, "No USB pack found"));
+        write_pack("((words (\"Grandma\" \"flower\") (\"Rex\" \"dog\") 7))");
+        click_text(host, "Reload USB Pack");
+        SUMMA_TEST_ASSERT(shows(host, "Added 2 family words"));
+        SUMMARY(host, "custom=2");
+        write_pack("((words (");
+        click_text(host, "Reload USB Pack");
+        SUMMA_TEST_ASSERT(shows(host, "Could not read the USB pack"));
+        SUMMARY(host, "custom=2");
+    }
+    write_pack("((\"Momo\" \"cat\"))");
+    WITH_SHELL(host, "play", false) {
+        frame(host);
+        SUMMARY(host, "custom=1");
+    }
+}
+
+static void test_sticky_shift_badge(void) {
+    new_data_dir();
+    WITH_SHELL(host, "play", false) {
+        frame(host);
+        SUMMA_TEST_ASSERT(!shows(host, "SHIFT"));
+        host->engine.input.mods = KM_MOD_SHIFT;
+        frame(host);
+        host->engine.input.mods = 0u;
+        frame(host);
+        SUMMA_TEST_ASSERT(shows(host, "SHIFT"));
+        press(host, 'a');
+        SUMMA_TEST_ASSERT(!shows(host, "SHIFT"));
+        SUMMARY(host, "input=\\\"A\\\"");
+    }
+}
+
+static void test_quit_saves_the_story(void) {
+    new_data_dir();
+    WITH_SHELL(host, "write", false) {
+        press(host, 'h');
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(!host->engine.quit_requested);
+        click_text(host, "Quit QuietBook");
+        SUMMA_TEST_ASSERT(host->engine.quit_requested);
+    }
+    WITH_SHELL(host, "write", false) {
+        frame(host);
+        SUMMARY(host, "chars=1");
+    }
+}
+
+static void test_menu_closes(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        press(host, KM_KEY_ESCAPE);
+        press(host, KM_KEY_F10); /* replaces the switcher */
+        SUMMA_TEST_ASSERT(MENU(host) && !SWITCHER(host));
+        click_text(host, "Close Menu");
+        SUMMA_TEST_ASSERT(!MENU(host) && !SWITCHER(host));
+        SUMMARY(host, "marks=0");
+    }
+}
+
+int main(int argc, char** argv) {
+    const char* const runfiles = getenv("TEST_SRCDIR");
+    snprintf(g_runfiles, sizeof(g_runfiles), "%s", runfiles ? runfiles : ".");
+    summa_test_begin("qb_shell", argc, argv);
+    SUMMA_TEST_RUN(test_switcher);
+    SUMMA_TEST_RUN(test_held_keys_stay_out_of_the_new_room);
+    SUMMA_TEST_RUN(test_blocks_graduate);
+    SUMMA_TEST_RUN(test_blocks_reruns_after_scheme);
+    SUMMA_TEST_RUN(test_littles);
+    SUMMA_TEST_RUN(test_littles_is_remembered);
+    SUMMA_TEST_RUN(test_write_room_setting);
+    SUMMA_TEST_RUN(test_kids);
+    SUMMA_TEST_RUN(test_usb_pack);
+    SUMMA_TEST_RUN(test_sticky_shift_badge);
+    SUMMA_TEST_RUN(test_quit_saves_the_story);
+    SUMMA_TEST_RUN(test_menu_closes);
+    return summa_test_end();
+}
