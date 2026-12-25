@@ -1,3 +1,6 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//:defs.bzl", "QUIETBOOK_COPTS")
+
 # Package layout (see AGENTS.md):
 #   main.c, include/quietbook/, src/   C23 host
 #   lib/quietbook/*.sld                R7RS libraries
@@ -13,4 +16,54 @@ filegroup(
         allow_empty = True,
     ),
     visibility = ["//visibility:public"],
+)
+
+# The only target that compiles the summa libraries @summa does not compile itself (see AGENTS.md).
+cc_library(
+    name = "qb_summa_impl",
+    srcs = ["src/qb_summa_impl.c"],
+    copts = QUIETBOOK_COPTS,
+    defines = ["SUMMA_SCHEME_THREADSAFE"],
+    visibility = ["//quietbook:__subpackages__"],
+    deps = [
+        "@summa//:summa",
+        "@summa//komodo:core",
+        "@summa//komodo:scheme",
+    ],
+)
+
+cc_library(
+    name = "qb_sfx",
+    srcs = ["src/qb_sfx.c"],
+    hdrs = ["include/quietbook/qb_sfx.h"],
+    copts = QUIETBOOK_COPTS,
+    includes = ["include"],
+    visibility = ["//quietbook:__subpackages__"],
+    deps = [
+        "@summa//:summa",
+        "@summa//komodo:core",
+        "@summa//sfx:kernel",
+    ],
+)
+
+cc_library(
+    name = "qb_tts",
+    srcs = ["src/qb_tts.c"],
+    hdrs = ["include/quietbook/qb_tts.h"],
+    copts = QUIETBOOK_COPTS,
+    includes = ["include"],
+    visibility = ["//quietbook:__subpackages__"],
+)
+
+cc_library(
+    name = "qb_storage",
+    srcs = ["src/qb_storage.c"],
+    hdrs = ["include/quietbook/qb_storage.h"],
+    copts = QUIETBOOK_COPTS,
+    includes = ["include"],
+    visibility = ["//quietbook:__subpackages__"],
+    deps = [
+        ":qb_summa_impl",
+        "@summa//:summa",
+    ],
 )
