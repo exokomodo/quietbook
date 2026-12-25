@@ -1,0 +1,3 @@
+[submodule "third_party/summa"]
+	path = third_party/summa
+	url = https://github.com/exokomodo/summa.git
