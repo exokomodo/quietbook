@@ -27,6 +27,16 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "qb_sandbox_test",
+    srcs = ["qb_sandbox.test.c"],
+    copts = QUIETBOOK_COPTS,
+    deps = [
+        "//quietbook:qb_sandbox",
+        "@summa//:summa",
+    ],
+)
+
 # Every test_*.scm here becomes a test. These need //quietbook:quietbook; with no such files, there are no targets.
 [
     quietbook_scheme_test(

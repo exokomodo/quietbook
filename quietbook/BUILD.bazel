@@ -67,3 +67,20 @@ cc_library(
         "@summa//:summa",
     ],
 )
+
+cc_library(
+    name = "qb_sandbox",
+    srcs = ["src/qb_sandbox.c"],
+    hdrs = ["include/quietbook/qb_sandbox.h"],
+    copts = QUIETBOOK_COPTS,
+    defines = ["SUMMA_SCHEME_THREADSAFE"],
+    includes = ["include"],
+    visibility = ["//quietbook:__subpackages__"],
+    deps = [
+        ":qb_summa_impl",
+        "@summa//:summa",
+        "@summa//komodo:core",
+        "@summa//komodo:scheme",
+        "@summa//simplogic:kernel",
+    ],
+)
