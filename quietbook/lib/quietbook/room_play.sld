@@ -289,11 +289,19 @@
                       (let ((rows (car items)) (columns (list-ref items 2)))
                         (and (integer? rows) (integer? columns) (> rows 0) (> columns 0) (cons rows columns)))))))
 
+    ;; Summa's `expr-eval` reports an error with a message whose memory is already gone, so never let it fail:
+    ;; no dividing by zero, and no text long enough to pass 1e308, the largest double.
+    (define (answerable? text items)
+      (and (<= (string-length text) 300)
+           (let loop ((items items))
+             (or (null? (cdr items))
+                 (and (not (and (eq? (car items) '/) (zero? (cadr items)))) (loop (cdr items)))))))
+
     ;; #f for a sum with no answer, such as 1 / 0.
     (define (evaluate-math text vocab)
       (let* ((math (play-normalize-math text vocab))
              (expr (and math (field 'expr math)))
-             (value (and expr (expr-valid? expr) (guard (e (#t #f)) (expr-eval expr)))))
+             (value (and expr (answerable? text (field 'items math)) (expr-valid? expr) (expr-eval expr))))
         (and value
              `((kind . math) (value . ,(if (and (not (huge? value)) (integer? value)) (exact value) value)) ,@math))))
 

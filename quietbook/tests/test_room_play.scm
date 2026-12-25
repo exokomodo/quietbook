@@ -56,7 +56,11 @@
 (check "mixed nouns" (fields '(value icon) "2 cats + 3 dogs") '(5 #f))
 (check "same nouns" (fields '(value icon) "2 cats + 3 cats") '(5 cat))
 (check "no grid for a sum" (field 'grid (look "2 + 3")) #f)
-(check "divide by zero" (kind "10 / 0") 'sentence)
+(check "divide by zero" (map kind '("10 / 0" "1 / 0.0" "1 / -0" "0 / 0" "2 + 1 / 0 + 3" "0 / 5"))
+       '(sentence sentence sentence sentence sentence math))
+(check "too big for a double"
+       (kind (let loop ((n 30) (text "1")) (if (= n 0) text (loop (- n 1) (string-append text " * 999999999999999")))))
+       'sentence)
 (check "not math" (map kind '("i have 2 dogs" "2 3" "1.2.3 + 1" "(2 + 3" "2 ^ 3" "+" "plus" "1,000 + 1" "2 dogs 3"))
        '(sentence sentence sentence sentence sentence sentence sentence sentence sentence))
 (check "big" (kind "999999999999999 * 999999999999999") 'math)
