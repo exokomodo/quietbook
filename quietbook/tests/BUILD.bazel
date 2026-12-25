@@ -59,12 +59,14 @@ quietbook_smoke_test(
     room = "art",
 )
 
-# Every test_*.scm here becomes a test.
+# Every test_*.scm here becomes a test. Sandbox programs run between frames, so one frame is not enough
+# to see their results.
 [
     quietbook_scheme_test(
         name = src.removesuffix(".scm"),
         srcs = ["//quietbook:scheme_srcs"],
         entry = src,
+        frames = 10,
         lib_paths = ["../lib"],
     )
     for src in glob(
