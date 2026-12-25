@@ -64,7 +64,7 @@ quietbook/
   src/                        # C23 implementations + qb_summa_impl.c
   cartridges/quietbook/
     main.scm                  # Cartridge entrypoint
-  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, blocks_compiler, room_*, shell)
+  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, blocks-compiler, room-*, shell)
   tests/
     BUILD.bazel               # Auto-discovers test_*.scm via glob(["test_*.scm"])
     *.test.c                  # C23 unit tests
@@ -76,12 +76,13 @@ flake.nix                     # Nix flake exports
 ```
 
 - `quietbook/BUILD.bazel` globs `lib/**/*.sld` and `cartridges/**/*.scm`.
+- A library's file name must match its import name exactly: `(quietbook room-art)` loads only from `quietbook/room-art.sld`.
 - `quietbook/tests/BUILD.bazel` auto-discovers `test_*.scm` via `glob(["test_*.scm"])` so independent room PRs do not conflict on `BUILD.bazel`.
 
 - A `define-library` body sees only its imports. Libraries get the `km/*` natives from `(quietbook komodo)` and the `simplogic/*` canvas natives from `(simplogic canvas)`.
 
 ### Uniform Room Contract
-Every room library (`quietbook/lib/quietbook/room_<name>.sld`) must export:
+Every room library (`quietbook/lib/quietbook/room-<name>.sld`) must export:
 - `(room-<name>-init)` (or with explicit config/context args documented in the library) — returns initial room state.
 - `(room-<name>-update! state dt)` — updates room state for one frame using Komodo input & `(quietbook input)`/`(quietbook host)`.
 - `(room-<name>-draw state)` — draws the room via Komodo draw primitives (or `simplogic/draw-canvas!` for Logic).
