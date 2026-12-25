@@ -287,6 +287,60 @@ NATIVE(host_request_quit) {
     return true;
 }
 
+/* A library body cannot see the cartridge's global natives, so the ones named with a prefix are copied into a library.
+ * KmSchemeRegisterFn has no userdata, so the source environment is passed through here while registering. */
+static thread_local SummaSchemeEnvironment g_natives_source;
+
+static bool copy_natives(SummaSchemeEnvironment to, const char* prefix) {
+    for (size_t i = 0u; i < g_natives_source->bindings.length; ++i) {
+        const SummaSchemeBinding* const b = &g_natives_source->bindings.value[i];
+        if (strncmp(b->name->value, prefix, strlen(prefix)) != 0 || b->value.type != SummaSchemeProcedureType)
+            continue;
+        const SummaSchemeProcedure proc = b->value.value.procedure;
+        if (summa_scheme_environment_define_native(to, b->name->value, proc->native, proc->native_userdata).had)
+            return false;
+    }
+    return true;
+}
+
+static bool copy_komodo_natives(SummaSchemeEnvironment to) {
+    return copy_natives(to, "km/");
+}
+
+static bool copy_canvas_natives(SummaSchemeEnvironment to) {
+    return copy_natives(to, "simplogic/");
+}
+
+static SummaSchemeError capture_globals(const SummaSchemeEnvironment     env,
+                                        [[maybe_unused]] const SummaList args,
+                                        void*                            userdata,
+                                        SummaSchemeValue*                out) {
+    SummaSchemeEnvironment globals = env;
+    while (globals->parent)
+        globals = globals->parent;
+    *(SummaSchemeEnvironment*)userdata = globals;
+    *out                               = summa_make_scheme_boolean(true);
+    return summa_success();
+}
+
+static bool register_native_libraries(QbHost* host) {
+    static const char* const komodo[] = {"quietbook", "komodo"};
+    static const char* const canvas[] = {"simplogic", "canvas"};
+
+    /* Komodo keeps the cartridge's environment private, but hands it to any native it calls. */
+    SummaSchemeValue capture =
+        summa_make_scheme_native(summa_scheme_symbol_intern("capture"), capture_globals, &g_natives_source);
+    const KmHostBinding binding = {.name = "capture", .value = {.kind = KM_HOST_PROC, .as.proc = &capture}};
+    char                out[8]  = {};
+    const bool          ok =
+        km_cartridge_eval_with_bindings(host->ui_cart, &binding, 1u, "(capture)", out, sizeof(out), nullptr, 0u) &&
+        g_natives_source && km_cartridge_register_binding(host->ui_cart, komodo, 2u, copy_komodo_natives, false) &&
+        km_cartridge_register_binding(host->ui_cart, canvas, 2u, copy_canvas_natives, false);
+    g_natives_source = nullptr;
+    summa_scheme_value_free(&capture);
+    return ok;
+}
+
 static bool register_libraries(QbHost* host) {
     static const struct {
         const char*        name[2];
@@ -322,7 +376,7 @@ static bool register_libraries(QbHost* host) {
         {"qb/load-usb-pack", host_load_usb_pack, host},
         {"qb/request-quit!", host_request_quit, host},
     };
-    return simplogic_canvas_register(host->ui_cart, host->logic_canvas) &&
+    return simplogic_canvas_register(host->ui_cart, host->logic_canvas) && register_native_libraries(host) &&
            km_cartridge_register_library(host->ui_cart, name, 2u, entries, sizeof(entries) / sizeof(entries[0]));
 }
 
