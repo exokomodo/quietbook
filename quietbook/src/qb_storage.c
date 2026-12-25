@@ -220,8 +220,8 @@ bool qb_storage_save(QbStorage*  st,
         return fail(err, err_cap, "That is too big to save (the limit is %zu bytes)", MAX_FILE_BYTES);
     SummaPathBuffer dir  = {};
     SummaPathBuffer file = {};
-    const bool      ok   = resolve(st, profile, filename, &dir, &file, err, err_cap) &&
-                           write_atomic(&dir, file.data, data, len, err, err_cap);
+    bool            ok   = resolve(st, profile, filename, &dir, &file, err, err_cap);
+    ok                   = ok && write_atomic(&dir, file.data, data, len, err, err_cap);
     summa_path_buffer_free(&dir);
     summa_path_buffer_free(&file);
     return ok;
@@ -241,8 +241,8 @@ bool qb_storage_load(QbStorage*  st,
     int             cause = 0;
     SummaPathBuffer dir   = {};
     SummaPathBuffer file  = {};
-    const bool      ok    = resolve(st, profile, filename, &dir, &file, err, err_cap) &&
-                            read_regular(file.data, MAX_FILE_BYTES, out_data, out_len, &cause, err, err_cap);
+    bool            ok    = resolve(st, profile, filename, &dir, &file, err, err_cap);
+    ok                    = ok && read_regular(file.data, MAX_FILE_BYTES, out_data, out_len, &cause, err, err_cap);
     summa_path_buffer_free(&dir);
     summa_path_buffer_free(&file);
     return ok;
@@ -501,10 +501,11 @@ bool qb_storage_export_pdf_art(QbStorage*     st,
     const double scale   = scale_w < scale_h ? scale_w : scale_h;
     const double draw_w  = (double)w * scale;
     const double draw_h  = (double)h * scale;
-    ok = (ok &&
-          summa_pdf_draw_image(&doc, image, (PAGE_W - draw_w) / 2.0, y - draw_h, draw_w, draw_h) == SUMMA_PDF_OK) ||
-         fail(err, err_cap, "Cannot lay out the PDF");
-    ok = ok && save_pdf(st, &doc, profile, filename, out_path, out_path_cap, print_after, err, err_cap);
+    ok = ok && summa_pdf_draw_image(&doc, image, (PAGE_W - draw_w) / 2.0, y - draw_h, draw_w, draw_h) == SUMMA_PDF_OK;
+    if (ok)
+        ok = save_pdf(st, &doc, profile, filename, out_path, out_path_cap, print_after, err, err_cap);
+    else
+        fail(err, err_cap, "Cannot lay out the PDF");
     summa_pdf_free(&doc);
     return ok;
 }
