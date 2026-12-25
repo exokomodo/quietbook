@@ -1,1 +1,12 @@
-# Public aliases (//:quietbook, //:quietbook_dist, //:quietbook_tarball) go here once their targets exist.
+[
+    alias(
+        name = name,
+        actual = "//quietbook:" + name,
+        visibility = ["//visibility:public"],
+    )
+    for name in [
+        "quietbook",
+        "quietbook_dist",
+        "quietbook_tarball",
+    ]
+]

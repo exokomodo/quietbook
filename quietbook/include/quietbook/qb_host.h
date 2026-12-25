@@ -1,0 +1,89 @@
+#ifndef QUIETBOOK_QB_HOST_H
+#define QUIETBOOK_QB_HOST_H
+
+/*
+ * quietbook/qb_host.h — everything behind the QuietBook cartridge: engine, sandbox, sound, speech, and files.
+ *
+ * The cartridge can import (summa color), (summa fuzzy), (summa expr), (summa pdf), (summa path), and
+ * (quietbook host), and it has the simplogic/ canvas natives. (quietbook host) exports:
+ *
+ *   (qb/text-input)                                 text typed this frame
+ *   (qb/config)                                     alist: headless? kiosk? littles? initial-room data-dir
+ * usb-pack-dir (qb/speak! text)                                #f if there is nothing to say (qb/sfx-note! instrument
+ * midi-note seconds volume) (qb/sfx-drum! drum volume) (qb/sandbox-run! source [reset-first?])         queues a
+ * program; #f if QB_HOST_MAX_PROGRAMS are waiting. With reset-first?, it replaces the ones waiting.
+ *   (qb/sandbox-reset!)                             queues a reset and drops waiting programs
+ *   (qb/sandbox-result)                             alist about the last program: seq ok? pending? result stdout
+ *                                                   stderr error truncated-draw? truncated-audio? turtle-x turtle-y
+ *                                                   turtle-heading pen-down?
+ *   (qb/sandbox-turtle-ops)                         list of (kind x0 y0 x1 y1 radius thickness r g b a),
+ *                                                   where kind is line, dot, or circle
+ *   (qb/sandbox-logic-state)                        list of (id kind x y value)
+ *   (qb/storage-save! profile filename content)     #f on failure
+ *   (qb/storage-load profile filename)              #f if missing or not allowed
+ *   (qb/storage-list profile)                       filenames in byte order
+ *   (qb/print-pdf! profile filename title text print-after?)   #f on failure
+ *   (qb/load-usb-pack)                              DRON text, or #f with no pack
+ *   (qb/request-quit! [from-parent-menu?])          in kiosk mode, #f and no effect unless from-parent-menu? is true
+ *
+ * Wrong argument types raise an error. Everything else that goes wrong returns #f, so it cannot stop the UI.
+ */
+
+#include <komodo/km_cartridge.h>
+#include <komodo/km_engine.h>
+#include <quietbook/qb_sandbox.h>
+#include <quietbook/qb_sfx.h>
+#include <quietbook/qb_storage.h>
+#include <quietbook/qb_tts.h>
+#include <simplogic/simplogic_canvas.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+    QB_HOST_MAX_PROGRAMS = 8
+};
+
+typedef struct {
+    uint32_t    width, height;
+    uint64_t    seed;
+    bool        headless; /* no sound, speech, or printing */
+    bool        kiosk;
+    bool        littles;
+    const char* initial_room; /* art, music, play, blocks, scheme, logic, or write; null means art */
+    const char* data_dir;     /* null means $QUIETBOOK_DATA_DIR_STATE, then $HOME/.local/share/quietbook */
+    const char* usb_pack_dir; /* null means $QUIETBOOK_USB_PACK_DIR, then /run/quietbook-usb */
+} QbHostConfig;
+
+typedef struct {
+    QbHostConfig            cfg; /* with every default filled in; the host owns the strings */
+    KmEngine                engine;
+    KmCartridge*            ui_cart;
+    SimplogicCanvasContext* logic_canvas;
+    QbSandbox*              sandbox;
+    QbSfx*                  sfx;
+    QbTts*                  tts;
+    QbStorage*              storage;
+
+    char*    programs[QB_HOST_MAX_PROGRAMS]; /* waiting, oldest first */
+    size_t   program_count;
+    bool     reset_pending;   /* happens before the first waiting program */
+    uint64_t eval_seq;        /* programs run so far */
+    bool     truncated_audio; /* the last program made more sounds than fit */
+} QbHost;
+
+/* 1280x800, seed 1, everything else off or null. */
+QbHostConfig qb_host_config_default(void);
+
+/* On failure `*out` is null and `err` says why. The caller then adds library paths and loads a cartridge
+ * into `ui_cart`. */
+bool qb_host_create(QbHost** out, const QbHostConfig* cfg, char* err, size_t err_cap);
+void qb_host_destroy(QbHost* host);
+
+/* Runs a queued reset and at most one queued program, plays its sounds, and collects finished speech. Call once
+ * per frame, only after km_cartridge_step has returned. */
+void qb_host_drain_sandbox(QbHost* host);
+/* The same thing, named for tests. */
+void qb_host_drain_now_for_test(QbHost* host);
+
+#endif /* QUIETBOOK_QB_HOST_H */

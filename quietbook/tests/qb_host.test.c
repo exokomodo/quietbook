@@ -1,0 +1,306 @@
+#define _POSIX_C_SOURCE 200809L
+#define _DARWIN_C_SOURCE /* macOS hides mkdtemp in strict POSIX mode */
+#define SUMMA_TEST_IMPLEMENTATION
+#include <quietbook/qb_host.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <summa/test/test.h>
+#include <unistd.h>
+
+typedef QbHost* HostPtr;
+
+static char g_root[512];
+
+static HostPtr host_make(bool kiosk) {
+    QbHostConfig cfg    = qb_host_config_default();
+    cfg.headless        = true;
+    cfg.kiosk           = kiosk;
+    cfg.initial_room    = "logic";
+    cfg.data_dir        = g_root;
+    cfg.usb_pack_dir    = g_root;
+    char       err[256] = {};
+    QbHost*    host     = nullptr;
+    const bool ok       = qb_host_create(&host, &cfg, err, sizeof(err)) &&
+                          km_cartridge_load_cstr(host->ui_cart,
+                                                 "(import (scheme base) (quietbook host))"
+                                                 "(define (result key) (cdr (assq key (qb/sandbox-result))))",
+                                                 err,
+                                                 sizeof(err));
+    SUMMA_TEST_ASSERT_MSG(ok, err);
+    return host;
+}
+
+#define WITH_HOST(name, kiosk) SUMMA_TEST_SCOPED_VALUE(HostPtr, name, host_make(kiosk), qb_host_destroy)
+
+/* Evaluates in the UI cartridge and compares the printed result. */
+static void expect(QbHost* host, const char* expr, const char* want) {
+    char out[2048] = {};
+    char err[256]  = {};
+    char msg[2600];
+    (void)km_cartridge_eval(host->ui_cart, expr, out, sizeof(out), err, sizeof(err));
+    snprintf(msg, sizeof(msg), "%.200s => %.1000s %.200s, not %.1000s", expr, out, err, want);
+    SUMMA_TEST_ASSERT_MSG(strcmp(out, want) == 0, msg);
+}
+
+static void expect_error(QbHost* host, const char* expr) {
+    char out[256] = {};
+    char err[256] = {};
+    SUMMA_TEST_ASSERT_MSG(!km_cartridge_eval(host->ui_cart, expr, out, sizeof(out), err, sizeof(err)), expr);
+    SUMMA_TEST_ASSERT(err[0] != '\0');
+}
+
+static void step(QbHost* host) {
+    char err[256] = {};
+    SUMMA_TEST_ASSERT_MSG(km_cartridge_step(host->ui_cart, 1.0f / 60.0f, false, err, sizeof(err)), err);
+}
+
+static void test_libraries_are_registered(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(begin (import (summa color)) (procedure? color-mix))", "#t");
+        expect(host, "(begin (import (summa fuzzy)) (procedure? fuzzy-rank))", "#t");
+        expect(host, "(begin (import (summa expr)) (procedure? expr-eval))", "#t");
+        expect(host, "(begin (import (summa pdf)) (procedure? pdf-render))", "#t");
+        expect(host, "(begin (import (summa path)) (procedure? path-join-safe))", "#t");
+        expect(host, "(and (procedure? simplogic/draw-canvas!) (procedure? simplogic/draw-waveform!))", "#t");
+        expect(host, "(fuzzy-levenshtein \"dino\" \"dno\")", "1");
+    }
+}
+
+static void test_config(void) {
+    WITH_HOST(host, true) {
+        expect(host,
+               "(map (lambda (k) (cdr (assq k (qb/config)))) '(headless? kiosk? littles? initial-room))",
+               "(#t #t #f \"logic\")");
+        expect(host, "(string? (cdr (assq 'data-dir (qb/config))))", "#t");
+        expect(host, "(string? (cdr (assq 'usb-pack-dir (qb/config))))", "#t");
+    }
+}
+
+static void test_bad_configs_fail(void) {
+    char         err[256] = {};
+    QbHost*      host     = nullptr;
+    QbHostConfig cfg      = qb_host_config_default();
+    cfg.data_dir          = g_root;
+    cfg.headless          = true;
+    cfg.initial_room      = "attic";
+    SUMMA_TEST_ASSERT(!qb_host_create(&host, &cfg, err, sizeof(err)));
+    SUMMA_TEST_ASSERT(host == nullptr);
+    SUMMA_TEST_ASSERT_MSG(strstr(err, "attic") && strstr(err, "music"), err);
+
+    cfg.initial_room = nullptr;
+    cfg.width        = 0u;
+    SUMMA_TEST_ASSERT(!qb_host_create(&host, &cfg, err, sizeof(err)));
+    SUMMA_TEST_ASSERT(host == nullptr);
+    qb_host_destroy(nullptr);
+}
+
+static void test_programs_wait_for_the_drain(void) {
+    WITH_HOST(host, false) {
+        char err[256] = {};
+        SUMMA_TEST_ASSERT(km_cartridge_load_cstr(host->ui_cart,
+                                                 "(define queued #f)"
+                                                 "(define (km-update dt)"
+                                                 "  (if (not queued) (set! queued (qb/sandbox-run! \"(+ 40 2)\"))))",
+                                                 err,
+                                                 sizeof(err)));
+        step(host);
+        expect(host, "queued", "#t");
+        expect(host, "(map result '(seq pending? result))", "(0 #t \"\")");
+
+        qb_host_drain_sandbox(host);
+        expect(host, "(map result '(seq pending? ok? result error))", "(1 #f #t \"42\" \"\")");
+
+        step(host);
+        qb_host_drain_now_for_test(host);
+        expect(host, "(result 'seq)", "1");
+    }
+}
+
+static void test_programs_run_in_order(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(begin (qb/sandbox-run! \"(define a 1)\") (qb/sandbox-run! \"(+ a 1)\"))", "#t");
+        qb_host_drain_sandbox(host);
+        expect(host, "(map result '(seq pending?))", "(1 #t)");
+        qb_host_drain_sandbox(host);
+        expect(host, "(map result '(seq pending? result))", "(2 #f \"2\")");
+
+        /* A fresh run replaces what is waiting and forgets `a`. */
+        expect(host, "(begin (qb/sandbox-run! \"(define a 5)\") (qb/sandbox-run! \"a\" #t))", "#t");
+        qb_host_drain_sandbox(host);
+        expect(host, "(map result '(seq pending? ok?))", "(3 #f #f)");
+        expect(host, "(> (string-length (result 'error)) 0)", "#t");
+
+        /* A full queue says no, and destroying the host frees what is left. */
+        for (int i = 0; i < QB_HOST_MAX_PROGRAMS; ++i)
+            expect(host, "(qb/sandbox-run! \"1\")", "#t");
+        expect(host, "(qb/sandbox-run! \"1\")", "#f");
+        expect(host, "(qb/sandbox-run! \"2\" #t)", "#t");
+        expect_error(host, "(qb/sandbox-run!)");
+        expect_error(host, "(qb/sandbox-run! 5)");
+    }
+}
+
+static void test_drawing_gates_and_reset(void) {
+    WITH_HOST(host, false) {
+        expect(host,
+               "(qb/sandbox-run! \"(fd 10) (dot 4) (circle 5) (gate-add 'input 1 2) (say \\\"hi\\\") (display 7)\")",
+               "#t");
+        qb_host_drain_sandbox(host);
+        expect(host, "(map result '(ok? stdout error))", "(#t \"7\" \"\")");
+        expect(host, "(map car (qb/sandbox-turtle-ops))", "(line dot circle)");
+        expect(host, "(map length (qb/sandbox-turtle-ops))", "(11 11 11)");
+        expect(host, "(symbol? (car (car (qb/sandbox-turtle-ops))))", "#t");
+        expect(host, "(map length (qb/sandbox-logic-state))", "(5)");
+        expect(host, "(boolean? (list-ref (car (qb/sandbox-logic-state)) 4))", "#t");
+        size_t audio = 1u;
+        (void)qb_sandbox_audio_ops(host->sandbox, &audio);
+        SUMMA_TEST_ASSERT(audio == 0u);
+
+        expect(host, "(begin (qb/sandbox-reset!) (length (qb/sandbox-turtle-ops)))", "3");
+        qb_host_drain_sandbox(host);
+        expect(host, "(append (qb/sandbox-turtle-ops) (qb/sandbox-logic-state))", "()");
+        expect(host, "(map result '(seq turtle-x turtle-y pen-down?))", "(1 0.0 0.0 #t)");
+    }
+}
+
+/* The sounds are thrown away after each program, but the note that some were dropped must survive. */
+static void test_dropped_sounds_are_reported(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(qb/sandbox-run! \"(do ((i 0 (+ i 1))) ((= i 65)) (note 60))\")", "#t");
+        qb_host_drain_sandbox(host);
+        expect(host, "(map result '(ok? truncated-audio? truncated-draw?))", "(#t #t #f)");
+        expect(host, "(qb/sandbox-run! \"(note 60)\")", "#t");
+        qb_host_drain_sandbox(host);
+        expect(host, "(result 'truncated-audio?)", "#f");
+    }
+}
+
+static void test_kid_exit_does_not_end_the_ui(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(qb/sandbox-run! \"(exit 3)\")", "#t");
+        qb_host_drain_sandbox(host);
+        step(host);
+        SUMMA_TEST_ASSERT(!km_cartridge_exit_requested(host->ui_cart, nullptr));
+        SUMMA_TEST_ASSERT(!host->engine.quit_requested);
+    }
+}
+
+static void test_storage(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(qb/storage-list \"sam\")", "()");
+        expect(host, "(qb/storage-load \"sam\" \"story.txt\")", "#f");
+        expect(host, "(qb/storage-save! \"sam\" \"story.txt\" \"Once upon\\na time\")", "#t");
+        expect(host, "(string=? (qb/storage-load \"sam\" \"story.txt\") \"Once upon\\na time\")", "#t");
+        expect(host, "(qb/print-pdf! \"sam\" \"story.pdf\" \"Story\" \"Once\" #t)", "#t");
+        expect(host, "(qb/storage-list \"sam\")", "(\"story.pdf\" \"story.txt\")");
+
+        expect(host, "(qb/storage-save! \"sam\" \"../evil\" \"x\")", "#f");
+        expect(host, "(qb/storage-save! \"../evil\" \"story.txt\" \"x\")", "#f");
+        expect(host, "(qb/storage-load \"sam\" \"../evil\")", "#f");
+        expect(host, "(qb/storage-load \"../evil\" \"story.txt\")", "#f");
+        expect(host, "(qb/storage-list \"../evil\")", "()");
+        expect(host, "(qb/print-pdf! \"sam\" \"../evil.pdf\" \"Story\" \"Once\" #f)", "#f");
+        expect_error(host, "(qb/storage-save! \"sam\" \"story.txt\" 5)");
+    }
+}
+
+static void test_usb_pack(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(qb/load-usb-pack)", "#f");
+        char path[600];
+        snprintf(path, sizeof(path), "%s/quietbook-pack.dron", g_root);
+        FILE* const f = fopen(path, "wb");
+        SUMMA_TEST_ASSERT_NOT_NULL(f);
+        if (f) {
+            fputs("{:words []}", f);
+            fclose(f);
+        }
+        expect(host, "(qb/load-usb-pack)", "\"{:words []}\"");
+        unlink(path);
+    }
+}
+
+static void test_input_sound_and_speech(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(qb/text-input)", "\"\"");
+        km_engine_inject_text(&host->engine, "hi");
+        expect(host, "(qb/text-input)", "\"hi\"");
+
+        /* Headless: accepted, but silent. */
+        expect(host, "(qb/speak! \"hello\")", "#t");
+        expect(host, "(qb/sfx-note! \"bell\" 60 0.5 0.5)", "#t");
+        expect(host, "(qb/sfx-drum! 'kick 1)", "#t");
+        for (size_t i = 0u; i < KM_AUDIO_MAX_VOICES; ++i)
+            SUMMA_TEST_ASSERT(!host->engine.audio.voices[i].active);
+        expect_error(host, "(qb/speak! 5)");
+        expect_error(host, "(qb/sfx-note! \"bell\" \"loud\" 0.5 0.5)");
+        expect_error(host, "(qb/sfx-drum! \"kick\")");
+    }
+}
+
+static size_t active_voices(const QbHost* host) {
+    size_t n = 0u;
+    for (size_t i = 0u; i < KM_AUDIO_MAX_VOICES; ++i)
+        n += host->engine.audio.voices[i].active ? 1u : 0u;
+    return n;
+}
+
+/* Without a window nothing reaches a speaker, but the mixer shows what would play. */
+static void test_sound_when_not_headless(void) {
+    QbHostConfig cfg    = qb_host_config_default();
+    cfg.data_dir        = g_root;
+    char       err[256] = {};
+    QbHost*    host     = nullptr;
+    const bool ok = qb_host_create(&host, &cfg, err, sizeof(err)) &&
+                    km_cartridge_load_cstr(host->ui_cart, "(import (scheme base) (quietbook host))", err, sizeof(err));
+    SUMMA_TEST_ASSERT_MSG(ok, err);
+    if (ok) {
+        expect(host, "(qb/sfx-note! \"bell\" 1e300 0.5 0.5)", "#t");
+        SUMMA_TEST_ASSERT(active_voices(host) == 1u);
+        expect(host, "(qb/sandbox-run! \"(note 'C4 1) (drum 'kick)\")", "#t");
+        SUMMA_TEST_ASSERT(active_voices(host) == 1u);
+        qb_host_drain_sandbox(host);
+        SUMMA_TEST_ASSERT(active_voices(host) == 3u);
+        qb_host_drain_sandbox(host);
+        SUMMA_TEST_ASSERT(active_voices(host) == 3u);
+    }
+    qb_host_destroy(host);
+}
+
+static void test_quit(void) {
+    WITH_HOST(open, false) {
+        expect(open, "(qb/request-quit!)", "#t");
+        SUMMA_TEST_ASSERT(open->engine.quit_requested);
+    }
+    WITH_HOST(kiosk, true) {
+        expect(kiosk, "(qb/request-quit!)", "#f");
+        SUMMA_TEST_ASSERT(!kiosk->engine.quit_requested);
+        expect(kiosk, "(qb/request-quit! #t)", "#t");
+        SUMMA_TEST_ASSERT(kiosk->engine.quit_requested);
+    }
+}
+
+int main(int argc, char** argv) {
+    const char* const tmp = getenv("TEST_TMPDIR");
+    snprintf(g_root, sizeof(g_root), "%.400s/qb_host.XXXXXX", tmp ? tmp : "/tmp");
+    if (!mkdtemp(g_root)) {
+        perror("mkdtemp");
+        return 1;
+    }
+    summa_test_begin("qb_host", argc, argv);
+    SUMMA_TEST_RUN(test_libraries_are_registered);
+    SUMMA_TEST_RUN(test_config);
+    SUMMA_TEST_RUN(test_bad_configs_fail);
+    SUMMA_TEST_RUN(test_programs_wait_for_the_drain);
+    SUMMA_TEST_RUN(test_programs_run_in_order);
+    SUMMA_TEST_RUN(test_drawing_gates_and_reset);
+    SUMMA_TEST_RUN(test_dropped_sounds_are_reported);
+    SUMMA_TEST_RUN(test_kid_exit_does_not_end_the_ui);
+    SUMMA_TEST_RUN(test_storage);
+    SUMMA_TEST_RUN(test_usb_pack);
+    SUMMA_TEST_RUN(test_input_sound_and_speech);
+    SUMMA_TEST_RUN(test_sound_when_not_headless);
+    SUMMA_TEST_RUN(test_quit);
+    return summa_test_end();
+}

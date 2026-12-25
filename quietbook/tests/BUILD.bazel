@@ -1,5 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_test")
-load("//:defs.bzl", "QUIETBOOK_COPTS", "quietbook_scheme_test")
+load("//:defs.bzl", "QUIETBOOK_COPTS", "quietbook_scheme_test", "quietbook_smoke_test")
 
 cc_test(
     name = "sanity_test",
@@ -37,7 +37,29 @@ cc_test(
     ],
 )
 
-# Every test_*.scm here becomes a test. These need //quietbook:quietbook; with no such files, there are no targets.
+cc_test(
+    name = "qb_host_test",
+    srcs = ["qb_host.test.c"],
+    copts = QUIETBOOK_COPTS,
+    deps = [
+        "//quietbook:qb_host",
+        "@summa//:summa",
+        "@summa//komodo:core",
+        "@summa//komodo:scheme",
+    ],
+)
+
+quietbook_smoke_test(
+    name = "smoke_boot",
+    expected_dron_substrings = [
+        ":room \"art\"",
+        ":littles #f",
+        ":profile \"explorer\"",
+    ],
+    room = "art",
+)
+
+# Every test_*.scm here becomes a test.
 [
     quietbook_scheme_test(
         name = src.removesuffix(".scm"),

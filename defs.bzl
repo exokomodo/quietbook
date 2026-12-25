@@ -1,4 +1,4 @@
-"""Shared C flags and headless test rules for QuietBook."""
+"""Shared C flags, headless test rules, and the distribution tree for QuietBook."""
 
 QUIETBOOK_COPTS = [
     "-std=c2x",
@@ -118,5 +118,47 @@ quietbook_smoke_test = rule(
             allow_single_file = [".dron"],
             doc = "Recorded inputs; its seed overrides `seed`.",
         ),
+    },
+)
+
+def _quietbook_dist_tree_impl(ctx):
+    share = "share/quietbook/"
+    files = {"bin/quietbook": ctx.executable.binary}
+    for f in ctx.files.scheme_srcs:
+        files[share + f.short_path.removeprefix(ctx.label.package + "/")] = f
+    for f in ctx.attr.simplogic[DefaultInfo].default_runfiles.files.to_list():
+        if f.extension == "sld":
+            files[share + "simplogic/lib/" + f.short_path.partition("/simplogic/lib/")[2]] = f
+
+    out = ctx.actions.declare_directory(ctx.label.name)
+    args = ctx.actions.args()
+    args.add(out.path)
+    for path, f in files.items():
+        args.add(path)
+        args.add(f)
+    ctx.actions.run_shell(
+        inputs = files.values(),
+        outputs = [out],
+        arguments = [args],
+        mnemonic = "QuietbookDist",
+        command = """set -eu
+out="$1"
+shift
+while [ $# -gt 0 ]; do
+  mkdir -p "$out/$(dirname "$1")"
+  cp -L "$2" "$out/$1"
+  shift 2
+done
+""",
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+quietbook_dist_tree = rule(
+    doc = "Copies QuietBook into bin/ and share/quietbook/. A rule because a genrule cannot declare a directory.",
+    implementation = _quietbook_dist_tree_impl,
+    attrs = {
+        "binary": attr.label(mandatory = True, executable = True, cfg = "target"),
+        "scheme_srcs": attr.label_list(allow_files = True, doc = "This package's lib/ and cartridges/ files."),
+        "simplogic": attr.label(mandatory = True, doc = "A target with simplogic's .sld files in its runfiles."),
     },
 )
