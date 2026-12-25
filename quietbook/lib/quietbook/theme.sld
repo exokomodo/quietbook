@@ -1,16 +1,16 @@
 ;;; (quietbook theme) — the calm paper palette, key colors, OKLab mixing, and small shared drawings.
 ;;; A color is a list (r g b a) of integers from 0 to 255, ready for the km/ drawing natives.
 (define-library (quietbook theme)
-  (export qb-palette-color qb-key->color qb-mix-colors qb-apply-ui-theme! qb-draw-pill qb-draw-room-header)
+  (export qb-hex->color qb-palette-color qb-key->color qb-mix-colors qb-apply-ui-theme! qb-draw-pill qb-draw-room-header)
   (import (scheme base) (scheme char) (quietbook komodo) (summa color))
   (begin
     ;; (summa color) uses 0 to 1 for every part, alpha included.
     (define (color->unit color) (map (lambda (n) (/ n 255.0)) color))
     (define (unit->color unit) (map (lambda (n) (exact (round (* n 255)))) unit))
-    (define (hex->color hex) (unit->color (color-parse hex)))
+    (define (qb-hex->color hex) (unit->color (color-parse hex)))
 
     (define palette
-      (map (lambda (entry) (cons (car entry) (hex->color (cdr entry))))
+      (map (lambda (entry) (cons (car entry) (qb-hex->color (cdr entry))))
            '((canvas-bg . "#f6f1e7")
              (panel-bg . "#ebe3d5")
              (panel-border . "#d6cbb8")
@@ -29,7 +29,7 @@
 
     (define key-colors
       (apply append
-             (map (lambda (row) (map (lambda (ch hex) (cons ch (hex->color hex))) (string->list (car row)) (cdr row)))
+             (map (lambda (row) (map (lambda (ch hex) (cons ch (qb-hex->color hex))) (string->list (car row)) (cdr row)))
                   '(("1234567890" ; warm grays into slate
                      "#cfc6b8" "#beb4a6" "#ada396" "#9c9388" "#8c847b" "#7d7871" "#6f6e6c" "#626668" "#565e64" "#4a555e")
                     ("qwertyuiop" ; reds, terracotta, and rose
