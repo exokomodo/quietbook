@@ -14,6 +14,19 @@ cc_test(
     ],
 )
 
+cc_test(
+    name = "qb_core_test",
+    srcs = ["qb_core.test.c"],
+    copts = QUIETBOOK_COPTS,
+    deps = [
+        "//quietbook:qb_sfx",
+        "//quietbook:qb_storage",
+        "//quietbook:qb_tts",
+        "@summa//:summa",
+        "@summa//komodo:core",
+    ],
+)
+
 # Every test_*.scm here becomes a test. These need //quietbook:quietbook; with no such files, there are no targets.
 [
     quietbook_scheme_test(
