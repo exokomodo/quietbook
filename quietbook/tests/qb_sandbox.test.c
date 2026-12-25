@@ -1,0 +1,365 @@
+#define _POSIX_C_SOURCE 200809L
+#define SUMMA_TEST_IMPLEMENTATION
+#include <math.h>
+#include <quietbook/qb_sandbox.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <summa/test/test.h>
+#include <unistd.h>
+
+typedef QbSandbox* SandboxPtr;
+
+static SandboxPtr sandbox_make(void) {
+    QbSandbox* sb = nullptr;
+    SUMMA_TEST_ASSERT(qb_sandbox_create(&sb));
+    return sb;
+}
+
+/* Evaluates `source`, requires success, and checks the printed result unless `want` is null. */
+static void expect(QbSandbox* sb, const char* source, const char* want) {
+    const bool ok = qb_sandbox_eval(sb, source, false);
+    if (!ok)
+        fprintf(stderr, "%s\n  -> %s\n", source, qb_sandbox_status(sb)->error_text);
+    SUMMA_TEST_ASSERT_MSG(ok, source);
+    SUMMA_TEST_ASSERT(qb_sandbox_status(sb)->ok == ok);
+    SUMMA_TEST_ASSERT_EQ_STR("", qb_sandbox_status(sb)->error_text);
+    if (want)
+        SUMMA_TEST_ASSERT_EQ_STR(want, qb_sandbox_status(sb)->result);
+}
+
+/* Evaluates `source` and requires an error mentioning `needle`, then checks that the sandbox still works. */
+static void expect_error(QbSandbox* sb, const char* source, const char* needle) {
+    SUMMA_TEST_ASSERT_MSG(!qb_sandbox_eval(sb, source, false), source);
+    const QbSandboxStatus* const status = qb_sandbox_status(sb);
+    SUMMA_TEST_ASSERT(!status->ok);
+    SUMMA_TEST_ASSERT(status->error_text[0] != '\0');
+    if (!strstr(status->error_text, needle))
+        fprintf(stderr, "%s\n  -> %s\n", source, status->error_text);
+    SUMMA_TEST_ASSERT_MSG(strstr(status->error_text, needle) != nullptr, source);
+    expect(sb, "(+ 2 3)", "5");
+}
+
+static size_t turtle_count(const QbSandbox* sb) {
+    size_t n = 0u;
+    (void)qb_sandbox_turtle_ops(sb, &n);
+    return n;
+}
+
+static size_t audio_count(const QbSandbox* sb) {
+    size_t n = 0u;
+    (void)qb_sandbox_audio_ops(sb, &n);
+    return n;
+}
+
+static size_t gate_count(const QbSandbox* sb) {
+    size_t n = 0u;
+    (void)qb_sandbox_logic_gates(sb, &n);
+    return n;
+}
+
+static bool near(double a, double b) {
+    return fabs(a - b) < 1e-3;
+}
+
+static void test_scheme_programs(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb, "(define (fact n) (if (< n 2) 1 (* n (fact (- n 1))))) (fact 6)", "720");
+        expect(sb, "(fact 5)", "120"); /* definitions last until a reset */
+        expect(sb, "", nullptr);
+        expect(sb, "; only a comment\n", nullptr);
+        expect(sb, "(import (scheme base) (scheme write))\n(display \"hi\") (+ 40 2)", "42");
+        SUMMA_TEST_ASSERT_EQ_STR("hi", qb_sandbox_status(sb)->stdout_text);
+        expect(sb, "(write 'oops (current-error-port))", nullptr);
+        SUMMA_TEST_ASSERT_EQ_STR("", qb_sandbox_status(sb)->stdout_text);
+        SUMMA_TEST_ASSERT_EQ_STR("oops", qb_sandbox_status(sb)->stderr_text);
+        expect(sb, "(exit 3) (car '())", nullptr); /* exit only ends the kid's program */
+        expect(sb, "(+ 1 1)", "2");
+    }
+}
+
+static void test_turtle(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        const QbSandboxStatus* const st = qb_sandbox_status(sb);
+        SUMMA_TEST_ASSERT(near(st->turtle_heading_deg, -90.0) && st->pen_down);
+
+        expect(sb, "(define side 50) (repeat 4 (lambda () (fd side) (rt 90)))", nullptr);
+        size_t                  n   = 0u;
+        const QbTurtleOp* const ops = qb_sandbox_turtle_ops(sb, &n);
+        SUMMA_TEST_ASSERT(n == 4u);
+        for (size_t i = 0u; i < n; ++i)
+            SUMMA_TEST_ASSERT(ops[i].kind == QB_TURTLE_LINE && ops[i].a == 255u && ops[i].thickness > 0.0f);
+        /* Up first, then right: clockwise on a screen whose y grows downward. */
+        SUMMA_TEST_ASSERT(near(ops[0].x1, 0.0) && near(ops[0].y1, -50.0));
+        SUMMA_TEST_ASSERT(near(ops[1].x1, 50.0) && near(ops[1].y1, -50.0));
+        SUMMA_TEST_ASSERT(near(st->turtle_x, 0.0) && near(st->turtle_y, 0.0));
+        SUMMA_TEST_ASSERT(near(st->turtle_heading_deg, -90.0));
+
+        /* The drawing grows across runs until it is cleared. */
+        expect(sb, "(pu) (goto 10 20) (pen-down) (goto 30 40) (dot 5) (circle 7)", nullptr);
+        SUMMA_TEST_ASSERT(turtle_count(sb) == 7u);
+        SUMMA_TEST_ASSERT(ops[4].kind == QB_TURTLE_LINE && near(ops[4].x0, 10.0) && near(ops[4].y1, 40.0));
+        SUMMA_TEST_ASSERT(ops[5].kind == QB_TURTLE_DOT && near(ops[5].x0, 30.0) && near(ops[5].radius, 5.0));
+        SUMMA_TEST_ASSERT(ops[6].kind == QB_TURTLE_CIRCLE && near(ops[6].y0, 40.0) && near(ops[6].radius, 7.0));
+
+        expect(sb, "(clear)", nullptr);
+        SUMMA_TEST_ASSERT(turtle_count(sb) == 0u);
+        expect(sb, "(pen-up) (home) (forward 99999) (left 45)", nullptr);
+        SUMMA_TEST_ASSERT(turtle_count(sb) == 0u && near(st->turtle_y, -2000.0));
+        SUMMA_TEST_ASSERT(near(st->turtle_heading_deg, -135.0) && !st->pen_down);
+        expect(sb, "(home) (bk 10) (backward 10)", nullptr);
+        SUMMA_TEST_ASSERT(near(st->turtle_y, 20.0));
+
+        expect_error(sb, "(fd 'far)", "(fd 50)");
+        expect_error(sb, "(fd)", "(fd 50)");
+        expect_error(sb, "(fd (* 1e300 1e300))", "(fd 50)");
+        expect(sb, "(goto 1e300 -1e300) (rt 1e300) (fd 10)", nullptr);
+        SUMMA_TEST_ASSERT(isfinite(st->turtle_x) && isfinite(st->turtle_y) && isfinite(st->turtle_heading_deg));
+    }
+}
+
+static void test_limits(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb, "(do ((i 0 (+ i 1))) ((= i 10000)) (fd 1))", nullptr);
+        SUMMA_TEST_ASSERT(turtle_count(sb) == QB_SANDBOX_MAX_DRAW_OPS);
+        SUMMA_TEST_ASSERT(qb_sandbox_status(sb)->truncated_draw);
+        expect(sb, "(clear) (fd 1)", nullptr);
+        SUMMA_TEST_ASSERT(turtle_count(sb) == 1u && !qb_sandbox_status(sb)->truncated_draw);
+
+        expect(sb, "(define n 0) (define (tick) (set! n (+ n 1))) (define said (repeat 1000 tick)) n", "512");
+        expect(sb, "(string? said)", "#t");
+        expect(sb, "(set! n 0) (string? (repeat 3 tick))", "#f");
+        expect(sb, "n", "3");
+        expect(sb, "(set! n 0) (repeat -2 tick) n", "0");
+
+        expect(sb, "(repeat 100 (lambda () (drum 'kick)))", nullptr);
+        SUMMA_TEST_ASSERT(audio_count(sb) == QB_SANDBOX_MAX_AUDIO_OPS);
+        SUMMA_TEST_ASSERT(qb_sandbox_status(sb)->truncated_audio);
+
+        expect_error(sb, "(repeat 300 (lambda () (gate-tick)))", "gate");
+        expect(sb, "(gate-tick)", nullptr); /* the budget is per run */
+
+        /* A program that never ends must not freeze the computer. */
+        expect_error(sb, "(let loop () (loop))", "too long");
+        expect_error(sb, "(define (f x) (f (+ x 1))) (f 0)", "too long");
+        expect_error(sb, "(let loop () (guard (e (#t 0)) (loop)) (loop))", "");
+        expect_error(sb, "(define (deep n) (+ 1 (deep n))) (deep 0)", "");
+        expect(sb, "(define (fib n) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))) (fib 20)", "6765");
+        expect_error(sb, "(fib 40)", "too long");
+    }
+}
+
+static void test_music_and_speech(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb, "(note 'c4 0.5) (drum 'bongo) (say \"hello\")", nullptr);
+        size_t                        n   = 0u;
+        const QbSandboxAudioOp* const ops = qb_sandbox_audio_ops(sb, &n);
+        SUMMA_TEST_ASSERT(n == 3u && !qb_sandbox_status(sb)->truncated_audio);
+        SUMMA_TEST_ASSERT(ops[0].kind == QB_SANDBOX_AUDIO_NOTE && ops[0].midi_note == 60);
+        SUMMA_TEST_ASSERT(near(ops[0].duration_sec, 0.5) && ops[0].volume > 0.0f);
+        SUMMA_TEST_ASSERT_EQ_STR("marimba", ops[0].name);
+        SUMMA_TEST_ASSERT(ops[1].kind == QB_SANDBOX_AUDIO_DRUM);
+        SUMMA_TEST_ASSERT_EQ_STR("bongo", ops[1].name);
+        SUMMA_TEST_ASSERT(ops[2].kind == QB_SANDBOX_AUDIO_SAY);
+        SUMMA_TEST_ASSERT_EQ_STR("hello", ops[2].text);
+
+        SUMMA_TEST_ASSERT(qb_sandbox_eval(sb, "(note 62) (note \"D#4\" 100) (note \"a5\" 0) (note 'bb3)", true));
+        (void)qb_sandbox_audio_ops(sb, &n);
+        SUMMA_TEST_ASSERT(n == 4u);
+        SUMMA_TEST_ASSERT(ops[0].midi_note == 62 && near(ops[0].duration_sec, 0.5));
+        SUMMA_TEST_ASSERT(ops[1].midi_note == 63 && near(ops[1].duration_sec, 4.0));
+        SUMMA_TEST_ASSERT(ops[2].midi_note == 81 && near(ops[2].duration_sec, 0.05));
+        SUMMA_TEST_ASSERT(ops[3].midi_note == 58);
+
+        SUMMA_TEST_ASSERT(qb_sandbox_eval(sb, "(say 42) (say 'cat) (say 2.5) (say (make-string 400 #\\é))", true));
+        SUMMA_TEST_ASSERT(audio_count(sb) == 4u);
+        SUMMA_TEST_ASSERT_EQ_STR("42", ops[0].text);
+        SUMMA_TEST_ASSERT_EQ_STR("cat", ops[1].text);
+        SUMMA_TEST_ASSERT_EQ_STR("2.5", ops[2].text);
+        SUMMA_TEST_ASSERT(strlen(ops[3].text) == 254u); /* never half a character */
+
+        qb_sandbox_clear_audio_ops(sb);
+        SUMMA_TEST_ASSERT(audio_count(sb) == 0u);
+        expect_error(sb, "(note 'h4)", "(note 'c4)");
+        expect_error(sb, "(note \"c\")", "(note 'c4)");
+        expect_error(sb, "(drum 'kazoo)", "bongo");
+        SUMMA_TEST_ASSERT(audio_count(sb) == 0u);
+    }
+}
+
+static void test_logic_gates(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb, "(gate-count)", "0"); /* not the kernel's example circuit */
+        expect(sb,
+               "(gate-reset!)"
+               "(define a (gate-add \"INPUT\" 0 0)) (define b (gate-add 'input 0 100))"
+               "(define sum (gate-add \"XOR\" 100 0)) (define carry (gate-add \"AND\" 100 100))"
+               "(gate-wire a sum 0) (gate-wire b sum 1) (gate-wire a carry 0) (gate-wire b carry 1)"
+               "(define (add x y) (gate-set a x) (gate-set b y) (gate-tick) (list (gate-out sum) (gate-out carry)))"
+               "(list a b sum carry (gate-count))",
+               "(0 1 2 3 4)");
+        expect(sb, "(add #f #f)", "(#f #f)");
+        expect(sb, "(add #f #t)", "(#t #f)");
+        expect(sb, "(add #t #f)", "(#t #f)");
+        expect(sb, "(add #t #t)", "(#f #t)");
+
+        size_t                             n     = 0u;
+        const QbSandboxGateSnapshot* const gates = qb_sandbox_logic_gates(sb, &n);
+        SUMMA_TEST_ASSERT(n == 4u);
+        SUMMA_TEST_ASSERT_EQ_STR("INPUT", gates[1].kind);
+        SUMMA_TEST_ASSERT(gates[1].id == 1 && near(gates[1].y, 100.0) && gates[1].value);
+        SUMMA_TEST_ASSERT_EQ_STR("AND", gates[3].kind);
+        SUMMA_TEST_ASSERT(gates[3].value && !gates[2].value);
+
+        expect(sb, "(list (gate-wire 0 99 0) (gate-wire 0 2 5) (gate-set -1 #t) (gate-out 1e10))", "(#f #f #f #f)");
+        expect_error(sb, "(gate-add \"BANANA\" 0 0)", "BANANA");
+        SUMMA_TEST_ASSERT(gate_count(sb) == 4u);
+
+        expect(sb, "(gate-reset!) (gate-add 'output 0 0)", "0");
+        SUMMA_TEST_ASSERT(gate_count(sb) == 1u);
+        expect(sb, "(gate-reset!) (list (gate-tick) (gate-tick 3) (gate-tick 1000))", "(1 4 68)");
+        expect_error(sb, "(let loop () (gate-add 'not 0 0) (loop))", "gate");
+        SUMMA_TEST_ASSERT(gate_count(sb) <= 128u);
+    }
+}
+
+static void check_color(QbSandbox* sb, const char* color, uint8_t r, uint8_t g, uint8_t b) {
+    char source[128];
+    snprintf(source, sizeof(source), "(clear) (color %s) (dot 1)", color);
+    expect(sb, source, nullptr);
+    size_t                  n  = 0u;
+    const QbTurtleOp* const op = qb_sandbox_turtle_ops(sb, &n);
+    SUMMA_TEST_ASSERT_MSG(n == 1u && op->r == r && op->g == g && op->b == b && op->a == 255u, color);
+}
+
+static void test_colors(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        check_color(sb, "\"#ff8800\"", 255u, 136u, 0u);
+        check_color(sb, "'(10 20 30)", 10u, 20u, 30u);
+        check_color(sb, "10 20 999", 10u, 20u, 255u);
+        check_color(sb, "\"red\"", 255u, 0u, 0u);
+        static const char* const names[] = {"teal",
+                                            "terracotta",
+                                            "plum",
+                                            "ochre",
+                                            "sage",
+                                            "sky",
+                                            "ink",
+                                            "coral",
+                                            "gold",
+                                            "indigo",
+                                            "rose",
+                                            "olive",
+                                            "paper"};
+        for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); ++i) {
+            char source[64];
+            snprintf(source, sizeof(source), "(color \"%s\") (color '%s)", names[i], names[i]);
+            expect(sb, source, nullptr);
+        }
+        expect_error(sb, "(color \"blurple-ish\")", "blurple-ish");
+        expect_error(sb, "(color '(1 2))", "(color");
+    }
+}
+
+static void test_error_recovery(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect_error(sb, "(+ 1", "");
+        expect_error(sb, "nope", "nope");
+        expect_error(sb, "(gate-add 'nope 0 0)", "nope");
+        expect_error(sb, "(car '())", "");
+        expect_error(sb, "(error \"custom trouble\")", "custom trouble");
+        SUMMA_TEST_ASSERT(!qb_sandbox_eval(sb, nullptr, false));
+        expect(sb, "(guard (e (#t 'caught)) (fd 'x))", "caught");
+    }
+}
+
+static void test_reset(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb, "(define x 1) (define (fd n) 'broken) (pu) (goto 5 6) (rt 30) (dot 1) (drum 'kick)", nullptr);
+        expect(sb, "(color \"red\") (gate-add 'and 0 0) (display \"text\")", nullptr);
+        SUMMA_TEST_ASSERT(qb_sandbox_reset(sb));
+        const QbSandboxStatus* const st = qb_sandbox_status(sb);
+        SUMMA_TEST_ASSERT(st->ok && st->pen_down && near(st->turtle_heading_deg, -90.0));
+        SUMMA_TEST_ASSERT(near(st->turtle_x, 0.0) && near(st->turtle_y, 0.0));
+        SUMMA_TEST_ASSERT_EQ_STR("", st->result);
+        SUMMA_TEST_ASSERT_EQ_STR("", st->stdout_text);
+        SUMMA_TEST_ASSERT(turtle_count(sb) == 0u && audio_count(sb) == 0u && gate_count(sb) == 0u);
+        expect_error(sb, "x", "x");
+        expect(sb, "(fd 10)", nullptr);
+        size_t                  n  = 0u;
+        const QbTurtleOp* const op = qb_sandbox_turtle_ops(sb, &n);
+        SUMMA_TEST_ASSERT(n == 1u && op->r != 255u);
+    }
+}
+
+/* Kid programs must not reach files, the environment, stdin, or the host's own drawing and audio. */
+static void test_containment(void) {
+    char        path[1024];
+    const char* base = getenv("TEST_TMPDIR");
+    snprintf(path, sizeof(path), "%s/qb_sandbox_%ld.scm", base ? base : "/tmp", (long)getpid());
+    FILE* const f = fopen(path, "wb");
+    SUMMA_TEST_ASSERT_NOT_NULL(f);
+    if (!f)
+        return;
+    fputs("(define leaked 1)\n", f);
+    fclose(f);
+
+    static const struct {
+        const char* source;
+        const char* needle;
+    } attempts[] = {
+        {"(delete-file \"%s\")", "computer"},
+        {"(open-output-file \"%s\")", "computer"},
+        {"(open-input-file \"%s\")", "computer"},
+        {"(call-with-output-file \"%s\" (lambda (p) (write 1 p)))", "computer"},
+        {"(with-output-to-file \"%s\" (lambda () (write 1)))", "computer"},
+        {"(file-exists? \"%s\")", "computer"},
+        {"(load \"%s\")", "computer"},
+        {"(include \"%s\")", "computer"},
+        {"((lambda () (include \"%s\") leaked))", "computer"},
+        {"(import (scheme file)) (delete-file \"%s\")", "computer"},
+        {"(import (rename (scheme file) (delete-file df))) (df \"%s\")", "df"},
+        {"(define-library (x) (import (scheme base) (scheme file)) (begin (delete-file \"%s\")))", "computer"},
+        {"(eval '(delete-file \"%s\") (environment '(scheme file)))", "computer"},
+        {"(eval '(delete-file \"%s\") (interaction-environment))", "computer"},
+        {"(eval '(load \"%s\") (scheme-report-environment 5))", "computer"},
+        {"(km/load-texture \"%s\")", "computer"},
+        {"(get-environment-variable \"HOME%s\")", "computer"},
+        {"(command-line) \"%s\"", "computer"},
+        {"(km/host-call \"x\" \"%s\")", "computer"},
+        {"(read-line) \"%s\"", "not an open input port"},
+        {"(read-char (current-input-port)) \"%s\"", "not an open input port"},
+    };
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        for (size_t i = 0u; i < sizeof(attempts) / sizeof(attempts[0]); ++i) {
+            char source[2048];
+            snprintf(source, sizeof(source), attempts[i].source, path);
+            expect_error(sb, source, attempts[i].needle);
+        }
+        /* String ports are fine. */
+        expect(sb, "(read-line (open-input-string \"hello\"))", "\"hello\"");
+    }
+    char        text[64] = {};
+    FILE* const again    = fopen(path, "rb");
+    SUMMA_TEST_ASSERT_NOT_NULL(again);
+    if (again) {
+        SUMMA_TEST_ASSERT_NOT_NULL(fgets(text, sizeof(text), again));
+        fclose(again);
+    }
+    SUMMA_TEST_ASSERT_EQ_STR("(define leaked 1)\n", text);
+    unlink(path);
+}
+
+int main(int argc, char** argv) {
+    summa_test_begin("qb_sandbox", argc, argv);
+    SUMMA_TEST_RUN(test_scheme_programs);
+    SUMMA_TEST_RUN(test_turtle);
+    SUMMA_TEST_RUN(test_limits);
+    SUMMA_TEST_RUN(test_music_and_speech);
+    SUMMA_TEST_RUN(test_logic_gates);
+    SUMMA_TEST_RUN(test_colors);
+    SUMMA_TEST_RUN(test_error_recovery);
+    SUMMA_TEST_RUN(test_reset);
+    SUMMA_TEST_RUN(test_containment);
+    return summa_test_end();
+}
