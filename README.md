@@ -58,6 +58,20 @@ nix develop                    # a shell with Bazel, clang-format, and QEMU
 nix/update-bazel-vendor.sh     # after changing Bazel dependencies or flake.lock
 ```
 
+To turn a NixOS computer into a QuietBook, import the modules. `nixosModules.default` is both the kiosk (`quietbook`) and the offline guarantee ([`airgap`](nixos/modules/airgap.nix), short enough to read through):
+
+```nix
+{
+  imports = [ quietbook.nixosModules.default ];
+  services.quietbook = {
+    enable = true;
+    profiles = [ "Ada" "Mary Ann" ]; # first start only; then use the Parent Menu
+  };
+}
+```
+
+The options are in [`nixos/modules/quietbook.nix`](nixos/modules/quietbook.nix), and `nix flake check` tests them. A FAT32 or exFAT USB stick named `QUIETBOOK` is mounted read-only for USB packs.
+
 To package a tarball that Bazel already built, call `lib.mkQuietbookPackage { inherit pkgs; distTarball = ./quietbook-dist.tar.gz; }`.
 
 ## License
