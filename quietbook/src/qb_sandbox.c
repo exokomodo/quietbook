@@ -606,9 +606,10 @@ static bool reset_cart(QbSandbox* sb) {
     }
     SummaSchemeEnvironment env      = nullptr;
     char                   err[256] = {};
-    ok = ok && km_cartridge_define_native(cart, "%sandbox-env", take_env, &env) &&
-         km_cartridge_load_cstr(cart, PRELUDE, err, sizeof(err)) &&
-         km_cartridge_load_cstr(cart, "(%sandbox-env (lambda () 0))", err, sizeof(err)) && env;
+    ok                              = ok && km_cartridge_define_native(cart, "%sandbox-env", take_env, &env);
+    ok                              = ok && km_cartridge_load_cstr(cart, PRELUDE, err, sizeof(err));
+    ok = ok && km_cartridge_load_cstr(cart, "(%sandbox-env (lambda () 0))", err, sizeof(err));
+    ok = ok && env;
     for (size_t i = 0u; ok && i < sizeof(BLOCKED) / sizeof(BLOCKED[0]); ++i)
         ok = km_cartridge_define_native(cart, BLOCKED[i], call_blocked, nullptr);
     /* Redefining a name keeps its place, so this visits each binding once. */
