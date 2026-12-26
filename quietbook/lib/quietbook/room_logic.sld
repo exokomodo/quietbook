@@ -1,8 +1,9 @@
-;;; (quietbook room-logic) — a gate lab on summa's Simplogic: seven circuits, switches to flip, and a live waveform.
-;;; Simplogic simulates, routes, and draws. This room only picks circuits, places parts, and moves the camera.
+;;; (quietbook room-logic) — a gate lab on summa's Simplogic: seven circuits, switches to flip, palette editing, and a live waveform.
+;;; Simplogic simulates, routes, and draws. This room handles circuits, interactive editing, palette placement, and the camera.
 (define-library (quietbook room-logic)
   (export room-logic-init room-logic-update! room-logic-draw room-logic-state-summary room-logic-circuit
-          room-logic-world->screen)
+          room-logic-world->screen room-logic-targets room-logic-tool room-logic-selected-node
+          room-logic-selected-wire room-logic-hover-pin room-logic-hover-wire)
   (import (scheme base) (quietbook komodo) (quietbook theme) (quietbook input)
           (simplogic kernel) (simplogic routing) (simplogic canvas))
   (begin
@@ -10,39 +11,61 @@
 
     (define grid 20.0)
     (define gate-kinds '(AND OR NAND NOR XOR XNOR))
+    (define palette-kinds '(INPUT OUTPUT NOT AND OR XOR NAND CLOCK))
+    (define drag-threshold-sq 25.0) ; 5 px squared
 
     ;; A kind's place in this list is its code in simplogic_canvas.c.
     (define kind-codes
       '(INPUT CLOCK OUTPUT DELAY NOT BUFFER AND OR NAND NOR XOR XNOR MUX2 MUX4 DEC2 DEC3 RAM DFF IC))
     (define (kind->code kind) (- (length kind-codes) (length (memq kind kind-codes))))
 
-    (define (node-width n)
-      (case (node-kind n) ((MUX2 MUX4 DEC2) 100.0) ((DEC3) 120.0) ((RAM) 180.0) (else 80.0)))
-    (define (node-height n)
-      (case (node-kind n)
-        ((MUX4) 140.0)
-        ((DEC2) 100.0)
-        ((DEC3) 180.0)
-        ((RAM) (+ 60.0 (* 20.0 (max (node-input-count n) (node-output-count n)))))
-        ((INPUT CLOCK OUTPUT DELAY NOT BUFFER) 40.0)
+    (define (kind-width kind)
+      (case kind
+        ((MUX2 MUX4 DEC2) 100.0)
+        ((DEC3) 120.0)
+        ((RAM) 180.0)
+        ((IC) (ic-node-width))
         (else 80.0)))
 
-    ;; Only for the parts in circuits 1 to 6. The computer brings its own wire routes.
+    (define (kind-height kind)
+      (case kind
+        ((INPUT CLOCK OUTPUT DELAY NOT BUFFER) 40.0)
+        ((AND OR NAND NOR XOR XNOR DFF MUX2) 80.0)
+        ((DEC2) 100.0)
+        ((MUX4) 140.0)
+        ((DEC3) 180.0)
+        ((RAM) 560.0)
+        ((IC) (ic-node-height 2 2))
+        (else 80.0)))
+
+    (define (node-width n) (kind-width (node-kind n)))
+    (define (node-height n)
+      (case (node-kind n)
+        ((RAM) (+ 60.0 (* 20.0 (max (node-input-count n) (node-output-count n)))))
+        ((IC) (ic-node-height (node-input-count n) (node-output-count n)))
+        (else (kind-height (node-kind n)))))
+
+    ;; Matches simplogic_canvas.c for all node kinds so dragging re-routes wires accurately.
     (define (in-pin n pin)
       (let ((kind (node-kind n)))
         (cons (node-x n)
               (+ (node-y n)
-                 (cond ((memq kind gate-kinds) (+ 20.0 (* 40.0 pin)))
-                       ((eq? kind 'MUX4) (* 20.0 (+ pin 1)))
+                 (cond ((or (memq kind gate-kinds) (eq? kind 'DFF)) (+ 20.0 (* 40.0 pin)))
+                       ((memq kind '(MUX2 MUX4)) (* 20.0 (+ pin 1)))
                        ((eq? kind 'DEC2) (list-ref '(20.0 40.0 80.0) pin))
+                       ((eq? kind 'DEC3) (if (< pin 3) (* 20.0 (+ pin 1)) 140.0))
+                       ((memq kind '(RAM IC)) (+ 40.0 (* 20.0 pin)))
                        (else 20.0))))))
+
     (define (out-pin n pin)
       (let ((kind (node-kind n)))
         (cons (+ (node-x n) (node-width n))
               (+ (node-y n)
-                 (cond ((memq kind gate-kinds) 40.0)
+                 (cond ((or (memq kind gate-kinds) (eq? kind 'MUX2)) 40.0)
+                       ((eq? kind 'DFF) (+ 20.0 (* 40.0 pin)))
                        ((eq? kind 'MUX4) 80.0)
-                       ((eq? kind 'DEC2) (* 20.0 (+ pin 1)))
+                       ((memq kind '(DEC2 DEC3)) (* 20.0 (+ pin 1)))
+                       ((memq kind '(RAM IC)) (+ 40.0 (* 20.0 pin)))
                        (else 20.0))))))
 
     ;; How many outputs in the same column come before this one. Each gets its own lane for its upright stretch, because
@@ -71,6 +94,17 @@
                                                        (in-pin (circuit-find-node c (wire-to-node w)) (wire-to-pin w))
                                                        (lane c from pin))))))
                 (circuit-wires c)))
+
+    (define (reroute-node-wires! c nid)
+      (for-each (lambda (w)
+                  (let ((src (circuit-find-node c (wire-from-node w)))
+                        (dst (circuit-find-node c (wire-to-node w))))
+                    (when (and src dst)
+                      (let ((p0 (out-pin src (wire-from-pin w)))
+                            (p1 (in-pin dst (wire-to-pin w))))
+                        (circuit-set-wire-points! c (wire-id w)
+                                                  (wire-auto-route (car p0) (cdr p0) (car p1) (cdr p1) grid))))))
+                (circuit-node-connected-wires c nid)))
 
     ;;; Circuits
 
@@ -107,13 +141,15 @@
     (define ticks-per-second 4)
     (define max-frame-ticks 4)
     (define max-added 40)
-    (define new-kinds '(AND OR NOT XOR INPUT OUTPUT))
 
     ;; `preset` counts from 1. `focus` is the id of the selected switch, or #f. `beat` is the part of a tick that has
-    ;; passed. `added` counts the gates from G. The camera is the world point at the top left of the canvas.
+    ;; passed. `added` counts placed gates. The camera is the world point at the top left of the canvas.
     ;; `shown-topology` and `shown-signals` are the circuit versions that the native canvas has.
     (define-record-type <logic>
-      (make-logic preset circuit focus running? beat waveform? added cam-x cam-y zoom shown-topology shown-signals)
+      (make-logic preset circuit focus running? beat waveform? added cam-x cam-y zoom shown-topology shown-signals
+                  tool last-kind sel-node sel-wire hover-pin hover-wire pointer-x pointer-y
+                  drag-mode drag-kind drag-node drag-start-x drag-start-y drag-orig-x drag-orig-y drag-moved?
+                  wire-start-pin rdrag-active? rdrag-moved? rdrag-start-x rdrag-start-y rdrag-acc-dx rdrag-acc-dy)
       logic?
       (preset preset set-preset!)
       (circuit room-logic-circuit set-circuit!)
@@ -126,10 +162,55 @@
       (cam-y cam-y set-cam-y!)
       (zoom zoom set-zoom!)
       (shown-topology shown-topology set-shown-topology!)
-      (shown-signals shown-signals set-shown-signals!))
+      (shown-signals shown-signals set-shown-signals!)
+      (tool room-logic-tool set-tool!)
+      (last-kind last-kind set-last-kind!)
+      (sel-node room-logic-selected-node set-sel-node!)
+      (sel-wire room-logic-selected-wire set-sel-wire!)
+      (hover-pin room-logic-hover-pin set-hover-pin!)
+      (hover-wire room-logic-hover-wire set-hover-wire!)
+      (pointer-x pointer-x set-pointer-x!)
+      (pointer-y pointer-y set-pointer-y!)
+      (drag-mode drag-mode set-drag-mode!)
+      (drag-kind drag-kind set-drag-kind!)
+      (drag-node drag-node set-drag-node!)
+      (drag-start-x drag-start-x set-drag-start-x!)
+      (drag-start-y drag-start-y set-drag-start-y!)
+      (drag-orig-x drag-orig-x set-drag-orig-x!)
+      (drag-orig-y drag-orig-y set-drag-orig-y!)
+      (drag-moved? drag-moved? set-drag-moved?!)
+      (wire-start-pin wire-start-pin set-wire-start-pin!)
+      (rdrag-active? rdrag-active? set-rdrag-active?!)
+      (rdrag-moved? rdrag-moved? set-rdrag-moved?!)
+      (rdrag-start-x rdrag-start-x set-rdrag-start-x!)
+      (rdrag-start-y rdrag-start-y set-rdrag-start-y!)
+      (rdrag-acc-dx rdrag-acc-dx set-rdrag-acc-dx!)
+      (rdrag-acc-dy rdrag-acc-dy set-rdrag-acc-dy!))
+
+    (define (cancel-drag! state)
+      (set-drag-mode! state 'none)
+      (set-drag-kind! state #f)
+      (set-drag-node! state #f)
+      (set-drag-start-x! state 0.0)
+      (set-drag-start-y! state 0.0)
+      (set-drag-orig-x! state 0.0)
+      (set-drag-orig-y! state 0.0)
+      (set-drag-moved?! state #f)
+      (set-wire-start-pin! state #f))
+
+    (define (cancel-rdrag! state)
+      (set-rdrag-active?! state #f)
+      (set-rdrag-moved?! state #f)
+      (set-rdrag-start-x! state 0.0)
+      (set-rdrag-start-y! state 0.0)
+      (set-rdrag-acc-dx! state 0.0)
+      (set-rdrag-acc-dy! state 0.0))
 
     (define (room-logic-init)
-      (let ((state (make-logic 1 #f #f #f 0 #f 0 0.0 0.0 1.0 -1 -1)))
+      (let ((state (make-logic 1 #f #f #f 0 #f 0 0.0 0.0 1.0 -1 -1
+                               #f 'AND #f #f #f #f 0.0 0.0
+                               'none #f #f 0.0 0.0 0.0 0.0 #f
+                               #f #f #f 0.0 0.0 0.0 0.0)))
         (load-preset! state 1)
         state))
 
@@ -152,6 +233,14 @@
       (set-beat! state 0)
       (set-added! state 0)
       (set-shown-topology! state -1)
+      (set-tool! state #f)
+      (set-last-kind! state 'AND)
+      (set-sel-node! state #f)
+      (set-sel-wire! state #f)
+      (set-hover-pin! state #f)
+      (set-hover-wire! state #f)
+      (cancel-drag! state)
+      (cancel-rdrag! state)
       (let ((ids (switch-ids state))) (set-focus! state (and (pair? ids) (car ids))))
       (fit-view! state)
       (when (waveform? state) (start-waveform! state)))
@@ -171,34 +260,44 @@
           (switch . ,(switch-label state))
           (switch-on? . ,(switch-on? state)))))
 
-    ;;; The view: a ribbon on top, then the canvas, then the waveform when it is open.
+    ;;; The view: header (0..48), ribbon (48..88), gate palette (88..128), canvas, and optional waveform.
 
     (define ribbon-height 88)
+    (define palette-height 40)
+    (define canvas-top (+ ribbon-height palette-height))
     (define (waveform-height state) (if (waveform? state) (min 224 (* 0.34 (km/height))) 0))
-    (define (canvas-height state) (max 1 (- (km/height) ribbon-height (waveform-height state))))
+    (define (canvas-height state) (max 1 (- (km/height) canvas-top (waveform-height state))))
 
     ;; Returns (x . y).
     (define (room-logic-world->screen state x y)
       (cons (* (- x (cam-x state)) (zoom state))
-            (+ ribbon-height (* (- y (cam-y state)) (zoom state)))))
+            (+ canvas-top (* (- y (cam-y state)) (zoom state)))))
+
+    (define (screen->world-x state sx) (+ (cam-x state) (/ sx (zoom state))))
+    (define (screen->world-y state sy) (+ (cam-y state) (/ (- sy canvas-top) (zoom state))))
 
     (define (in-canvas? state x y)
-      (and (<= 0 x) (< x (km/width)) (<= ribbon-height y) (< y (+ ribbon-height (canvas-height state)))))
+      (and (<= 0 x) (< x (km/width)) (<= canvas-top y) (< y (+ canvas-top (canvas-height state)))))
 
     ;; Boxes are (left top right bottom).
     (define (node-box n) (list (node-x n) (node-y n) (+ (node-x n) (node-width n)) (+ (node-y n) (node-height n))))
 
     ;; This may zoom out further than the wheel can, because the computer needs it.
     (define (fit-view! state)
-      (let* ((boxes (map node-box (circuit-nodes (room-logic-circuit state))))
-             (edge (lambda (pick index) (apply pick (map (lambda (box) (list-ref box index)) boxes))))
-             (left (edge min 0)) (top (edge min 1)) (right (edge max 2)) (bottom (edge max 3))
-             (w (km/width))
-             (h (canvas-height state))
-             (z (min 1.6 (/ w (+ (- right left) 120.0)) (/ h (+ (- bottom top) 120.0)))))
-        (set-zoom! state z)
-        (set-cam-x! state (- (/ (+ left right) 2) (/ w 2 z)))
-        (set-cam-y! state (- (/ (+ top bottom) 2) (/ h 2 z)))))
+      (let ((boxes (map node-box (circuit-nodes (room-logic-circuit state)))))
+        (if (null? boxes)
+            (begin
+              (set-zoom! state 1.0)
+              (set-cam-x! state -40.0)
+              (set-cam-y! state -40.0))
+            (let* ((edge (lambda (pick index) (apply pick (map (lambda (box) (list-ref box index)) boxes))))
+                   (left (edge min 0)) (top (edge min 1)) (right (edge max 2)) (bottom (edge max 3))
+                   (w (km/width))
+                   (h (canvas-height state))
+                   (z (min 1.6 (/ w (+ (- right left) 120.0)) (/ h (+ (- bottom top) 120.0)))))
+              (set-zoom! state z)
+              (set-cam-x! state (- (/ (+ left right) 2) (/ w 2 z)))
+              (set-cam-y! state (- (/ (+ top bottom) 2) (/ h 2 z)))))))
 
     ;; Zooms by `factor` and keeps the world point under the pointer where it is.
     (define (zoom-at! state x y factor)
@@ -207,7 +306,43 @@
              (shift (- (/ 1 old) (/ 1 new))))
         (set-zoom! state new)
         (set-cam-x! state (+ (cam-x state) (* x shift)))
-        (set-cam-y! state (+ (cam-y state) (* (- y ribbon-height) shift)))))
+        (set-cam-y! state (+ (cam-y state) (* (- y canvas-top) shift)))))
+
+    ;;; Unified clickable targets: (x y w h action arg ...)
+
+    (define (palette-button-width)
+      (min 84 (max 56 (exact (floor (/ (- (km/width) 104 (* 7 6)) 8))))))
+
+    (define (room-logic-targets state)
+      (let* ((preset-targets
+              (let loop ((n 1))
+                (if (> n 7)
+                    '()
+                    (cons (list (+ 16 (* (- n 1) 34)) 54 30 28 'preset n)
+                          (loop (+ n 1))))))
+             (action-targets
+              (list (list 264 54 76 28 'toggle-run)
+                    (list 348 54 64 28 'step)
+                    (list 420 54 68 28 'toggle-wave)
+                    (list 496 54 52 28 'fit)
+                    (list 556 54 78 28 'delete)))
+             (bw (palette-button-width))
+             (step (+ bw 6))
+             (palette-targets
+              (let loop ((kinds palette-kinds) (idx 0))
+                (if (null? kinds)
+                    '()
+                    (cons (list (+ 88 (* idx step)) 94 bw 28 'palette (car kinds))
+                          (loop (cdr kinds) (+ idx 1)))))))
+        (append preset-targets action-targets palette-targets)))
+
+    (define (target-at targets x y)
+      (cond ((null? targets) #f)
+            ((let ((t (car targets)))
+               (and (<= (car t) x) (< x (+ (car t) (list-ref t 2)))
+                    (<= (cadr t) y) (< y (+ (cadr t) (list-ref t 3)))))
+             (car targets))
+            (else (target-at (cdr targets) x y))))
 
     ;;; The native canvas keeps its own copy of the circuit. These send it only what has changed.
 
@@ -310,12 +445,15 @@
 
     ;; The signal needs one tick for each gate that it passes, and 3 is enough for circuits 1 to 6. A circuit with a
     ;; beat of its own gets only one, so that a switch does not make it skip.
+    (define (settle-edit! state)
+      (tick! state (if (list-ref (preset-info state) 2) 1 3)))
+
     (define (toggle-switch! state)
       (when (focus state)
         (circuit-toggle-input! (room-logic-circuit state) (focus state))
-        (tick! state (if (list-ref (preset-info state) 2) 1 3))))
+        (settle-edit! state)))
 
-    ;;; Switches and new gates
+    ;;; Switches, placement, wiring, and deletion
 
     (define (next-in cycle item)
       (let ((rest (cdr (or (memv item cycle) (list item))))) (if (null? rest) (car cycle) (car rest))))
@@ -352,36 +490,304 @@
                   ((< dy ring) (loop ring (- ring) (+ dy 1)))
                   (else (loop (+ ring 1) (- -1 ring) (- -1 ring))))))))
 
+    (define (place-gate-at! state kind sx sy)
+      (and (< (added state) max-added)
+           (let* ((c (room-logic-circuit state))
+                  (wx (wire-snap-grid (- (screen->world-x state sx) (* 0.5 (kind-width kind))) grid))
+                  (wy (wire-snap-grid (- (screen->world-y state sy) (* 0.5 (kind-height kind))) grid))
+                  (id (circuit-add-node! c kind wx wy)))
+             (set-added! state (+ (added state) 1))
+             (set-sel-node! state id)
+             (set-sel-wire! state #f)
+             (when (and (not (focus state)) (eq? kind 'INPUT)) (set-focus! state id))
+             (when (waveform? state) (probe! (circuit-find-node c id)))
+             id)))
+
     (define (add-gate! state)
       (when (< (added state) max-added)
         (let* ((c (room-logic-circuit state))
                (middle (lambda (corner size) (wire-snap-grid (- (+ corner (/ size 2 (zoom state))) 40) grid)))
                (spot (free-spot c (middle (cam-x state) (km/width)) (middle (cam-y state) (canvas-height state))))
-               (kind (list-ref new-kinds (modulo (added state) (length new-kinds))))
+               (kind (or (room-logic-tool state) (last-kind state)))
                (id (circuit-add-node! c kind (car spot) (cdr spot)))
                (corner (room-logic-world->screen state (car spot) (cdr spot)))
                (far-corner (room-logic-world->screen state (+ (car spot) 80) (+ (cdr spot) 80))))
           (set-added! state (+ (added state) 1))
+          (set-sel-node! state id)
+          (set-sel-wire! state #f)
           (unless (focus state) (when (eq? kind 'INPUT) (set-focus! state id)))
           (when (waveform? state) (probe! (circuit-find-node c id)))
           (unless (and (in-canvas? state (car corner) (cdr corner)) (in-canvas? state (car far-corner) (cdr far-corner)))
             (fit-view! state)))))
 
+    (define (remove-node-probes! id)
+      (for-each (lambda (p)
+                  (when (and (= (list-ref p 2) 0)
+                             (or (= (list-ref p 4) 1) (= (list-ref p 4) 2))
+                             (= (list-ref p 5) id))
+                    (simplogic/wave-remove-probe! (car p))))
+                (simplogic/wave-probes)))
+
+    (define (delete-node! state id)
+      (let ((c (room-logic-circuit state)))
+        (when (circuit-find-node c id)
+          (when (waveform? state) (remove-node-probes! id))
+          (circuit-remove-node! c id)
+          (set-added! state (max 0 (- (added state) 1)))
+          (when (equal? (room-logic-selected-node state) id) (set-sel-node! state #f))
+          (when (and (room-logic-selected-wire state) (not (circuit-find-wire c (room-logic-selected-wire state))))
+            (set-sel-wire! state #f))
+          (when (equal? (focus state) id)
+            (let ((ids (switch-ids state)))
+              (set-focus! state (and (pair? ids) (car ids)))))
+          (when (or (equal? (drag-node state) id)
+                    (and (wire-start-pin state) (equal? (car (wire-start-pin state)) id)))
+            (cancel-drag! state))
+          (settle-edit! state))))
+
+    (define (delete-wire! state id)
+      (let ((c (room-logic-circuit state)))
+        (when (circuit-find-wire c id)
+          (circuit-remove-wire! c id)
+          (when (equal? (room-logic-selected-wire state) id) (set-sel-wire! state #f))
+          (settle-edit! state))))
+
+    (define (delete-selected! state)
+      (cond ((room-logic-selected-node state) (delete-node! state (room-logic-selected-node state)))
+            ((room-logic-selected-wire state) (delete-wire! state (room-logic-selected-wire state)))))
+
+    (define (compatible-pin? a b)
+      (and a b (not (= (cadr a) (cadr b)))))
+
+    (define (connect-pins! state start dst)
+      (let* ((c (room-logic-circuit state))
+             (out-p (if (= (cadr start) 1) start dst))
+             (in-p (if (= (cadr start) 0) start dst))
+             (src-id (car out-p))
+             (dst-id (car in-p)))
+        (when (and (circuit-find-node c src-id) (circuit-find-node c dst-id))
+          (let* ((pts (wire-auto-route (list-ref out-p 3) (list-ref out-p 4)
+                                       (list-ref in-p 3) (list-ref in-p 4) grid))
+                 (wid (circuit-add-wire! c src-id (list-ref out-p 2) dst-id (list-ref in-p 2) pts)))
+            (set-sel-wire! state wid)
+            (set-sel-node! state #f)
+            (settle-edit! state)))))
+
+    (define (move-dragged-node! state id x y)
+      (let* ((c (room-logic-circuit state))
+             (nx (wire-snap-grid (+ (drag-orig-x state) (/ (- x (drag-start-x state)) (zoom state))) grid))
+             (ny (wire-snap-grid (+ (drag-orig-y state) (/ (- y (drag-start-y state)) (zoom state))) grid)))
+        (when (or (not (= nx (circuit-node-x c id))) (not (= ny (circuit-node-y c id))))
+          (circuit-move-node! c id nx ny)
+          (reroute-node-wires! c id))))
+
+    ;;; Hit testing & pointer helpers
+
+    (define (hit-pin-at state x y)
+      (sync-canvas! state)
+      (simplogic/hit-test 0 x y 0 canvas-top (cam-x state) (cam-y state) (zoom state)
+                          (or (room-logic-selected-wire state) -1)))
+
+    (define (hit-node-at state x y)
+      (sync-canvas! state)
+      (simplogic/hit-test 1 x y 0 canvas-top (cam-x state) (cam-y state) (zoom state)
+                          (or (room-logic-selected-wire state) -1)))
+
+    (define (hit-wire-at state x y)
+      (sync-canvas! state)
+      (simplogic/hit-test 2 x y 0 canvas-top (cam-x state) (cam-y state) (zoom state)
+                          (or (room-logic-selected-wire state) -1)))
+
+    (define (update-hover! state x y)
+      (if (in-canvas? state x y)
+          (begin
+            (sync-canvas! state)
+            (let ((res (simplogic/hit-test 4 x y 0 canvas-top (cam-x state) (cam-y state) (zoom state)
+                                           (or (room-logic-selected-wire state) -1))))
+              (if (pair? res)
+                  (begin
+                    (set-hover-pin! state (car res))
+                    (set-hover-wire! state (cadr res)))
+                  (begin
+                    (set-hover-pin! state #f)
+                    (set-hover-wire! state #f)))))
+          (begin
+            (set-hover-pin! state #f)
+            (set-hover-wire! state #f))))
+
+    (define (moved-enough? dx dy)
+      (>= (+ (* dx dx) (* dy dy)) drag-threshold-sq))
+
+    (define (pan-by! state dx dy)
+      (set-cam-x! state (- (cam-x state) (/ dx (zoom state))))
+      (set-cam-y! state (- (cam-y state) (/ dy (zoom state)))))
+
+    (define (right-click-action! state x y)
+      (cond ((room-logic-tool state) (set-tool! state #f))
+            ((not (eq? (drag-mode state) 'none)) (cancel-drag! state))
+            ((in-canvas? state x y)
+             (let ((hn (hit-node-at state x y)))
+               (if hn
+                   (delete-node! state hn)
+                   (let ((hw (hit-wire-at state x y)))
+                     (when hw (delete-wire! state hw))))))))
+
+    (define (run-target! state target left-down? x y)
+      (case (list-ref target 4)
+        ((preset) (load-preset! state (list-ref target 5)))
+        ((toggle-run)
+         (set-running! state (not (running? state)))
+         (set-beat! state 0))
+        ((step) (tick! state 1))
+        ((toggle-wave)
+         (set-waveform! state (not (waveform? state)))
+         (when (waveform? state) (start-waveform! state))
+         (fit-view! state))
+        ((fit) (fit-view! state))
+        ((delete) (delete-selected! state))
+        ((palette)
+         (let ((kind (list-ref target 5)))
+           (set-last-kind! state kind)
+           (if left-down?
+               (begin
+                 (set-drag-mode! state 'palette)
+                 (set-drag-kind! state kind)
+                 (set-drag-start-x! state x)
+                 (set-drag-start-y! state y)
+                 (set-drag-moved?! state #f))
+               (set-tool! state (if (eq? (room-logic-tool state) kind) #f kind)))))))
+
     ;;; One frame
 
-    ;; `drag?` is whether the middle or right button is down.
-    (define (use-pointer! state x y dx dy click? drag? wheel)
-      (when (in-canvas? state x y)
-        (when drag?
-          (set-cam-x! state (- (cam-x state) (/ dx (zoom state))))
-          (set-cam-y! state (- (cam-y state) (/ dy (zoom state)))))
-        (unless (= wheel 0) (zoom-at! state x y (if (> wheel 0) 1.12 (/ 1 1.12))))
-        (when click?
-          (sync-canvas! state)
-          (let ((id (simplogic/hit-test 1 x y 0 ribbon-height (cam-x state) (cam-y state) (zoom state) -1)))
-            (when (and id (eq? (circuit-node-kind (room-logic-circuit state) id) 'INPUT))
-              (set-focus! state id)
-              (toggle-switch! state))))))
+    (define (use-right-button! state x y dx dy pan-drag? right-click?)
+      (cond (right-click?
+             (if (not pan-drag?)
+                 (begin
+                   (cancel-rdrag! state)
+                   (right-click-action! state x y))
+                 (begin
+                   (set-rdrag-active?! state #t)
+                   (set-rdrag-start-x! state x)
+                   (set-rdrag-start-y! state y)
+                   (set-rdrag-acc-dx! state dx)
+                   (set-rdrag-acc-dy! state dy)
+                   (set-rdrag-moved?! state (moved-enough? dx dy))
+                   (when (and (rdrag-moved? state) (in-canvas? state x y))
+                     (pan-by! state dx dy)))))
+            (pan-drag?
+             (if (rdrag-active? state)
+                 (if (rdrag-moved? state)
+                     (when (in-canvas? state x y) (pan-by! state dx dy))
+                     (let* ((adx (+ (rdrag-acc-dx state) dx))
+                            (ady (+ (rdrag-acc-dy state) dy))
+                            (tdx (- x (rdrag-start-x state)))
+                            (tdy (- y (rdrag-start-y state))))
+                       (set-rdrag-acc-dx! state adx)
+                       (set-rdrag-acc-dy! state ady)
+                       (when (or (moved-enough? adx ady) (moved-enough? tdx tdy))
+                         (set-rdrag-moved?! state #t)
+                         (when (in-canvas? state x y)
+                           (if (and (= adx 0) (= ady 0))
+                               (pan-by! state tdx tdy)
+                               (pan-by! state adx ady))))))
+                 (when (in-canvas? state x y) (pan-by! state dx dy))))
+            ((rdrag-active? state)
+             (let ((was-moved? (or (rdrag-moved? state)
+                                   (moved-enough? (- x (rdrag-start-x state)) (- y (rdrag-start-y state))))))
+               (cancel-rdrag! state)
+               (unless was-moved? (right-click-action! state x y))))))
+
+    (define (use-left-press! state x y left-down?)
+      (cancel-drag! state)
+      (let ((target (target-at (room-logic-targets state) x y)))
+        (cond (target (run-target! state target left-down? x y))
+              ((in-canvas? state x y)
+               (let ((hp (hit-pin-at state x y))
+                     (hn (hit-node-at state x y))
+                     (hw (hit-wire-at state x y))
+                     (c (room-logic-circuit state)))
+                 (cond (hp
+                        (when left-down?
+                          (set-drag-mode! state 'wire-create)
+                          (set-wire-start-pin! state hp)))
+                       (hn
+                        (set-sel-node! state hn)
+                        (set-sel-wire! state #f)
+                        (when (eq? (circuit-node-kind c hn) 'INPUT) (set-focus! state hn))
+                        (if left-down?
+                            (begin
+                              (set-drag-mode! state 'node)
+                              (set-drag-node! state hn)
+                              (set-drag-start-x! state x)
+                              (set-drag-start-y! state y)
+                              (set-drag-orig-x! state (circuit-node-x c hn))
+                              (set-drag-orig-y! state (circuit-node-y c hn))
+                              (set-drag-moved?! state #f))
+                            (when (eq? (circuit-node-kind c hn) 'INPUT)
+                              (toggle-switch! state))))
+                       (hw
+                        (set-sel-wire! state hw)
+                        (set-sel-node! state #f))
+                       ((room-logic-tool state)
+                        (place-gate-at! state (room-logic-tool state) x y))
+                       (else
+                        (set-sel-node! state #f)
+                        (set-sel-wire! state #f))))))))
+
+    (define (use-left-drag! state x y left-down? left-released?)
+      (case (drag-mode state)
+        ((palette)
+         (if left-down?
+             (when (moved-enough? (- x (drag-start-x state)) (- y (drag-start-y state)))
+               (set-drag-moved?! state #t))
+             (let ((kind (drag-kind state)))
+               (cancel-drag! state)
+               (when left-released?
+                 (if (in-canvas? state x y)
+                     (begin
+                       (place-gate-at! state kind x y)
+                       (set-tool! state #f))
+                     (let ((target (target-at (room-logic-targets state) x y)))
+                       (when (and target (eq? (list-ref target 4) 'palette) (eq? (list-ref target 5) kind))
+                         (set-tool! state (if (eq? (room-logic-tool state) kind) #f kind)))))))))
+        ((node)
+         (let ((id (drag-node state))
+               (c (room-logic-circuit state)))
+           (cond ((not (and id (circuit-find-node c id))) (cancel-drag! state))
+                 (left-down?
+                  (when (moved-enough? (- x (drag-start-x state)) (- y (drag-start-y state)))
+                    (set-drag-moved?! state #t))
+                  (when (drag-moved? state) (move-dragged-node! state id x y)))
+                 (else
+                  (let ((moved? (or (drag-moved? state)
+                                    (moved-enough? (- x (drag-start-x state)) (- y (drag-start-y state))))))
+                    (when left-released?
+                      (if moved?
+                          (move-dragged-node! state id x y)
+                          (when (eq? (circuit-node-kind c id) 'INPUT)
+                            (set-focus! state id)
+                            (toggle-switch! state))))
+                    (cancel-drag! state))))))
+        ((wire-create)
+         (unless left-down?
+           (let ((start (wire-start-pin state)))
+             (cancel-drag! state)
+             (when left-released?
+               (sync-canvas! state)
+               (let ((dst (and (in-canvas? state x y) (hit-pin-at state x y))))
+                 (when (compatible-pin? start dst) (connect-pins! state start dst)))))))))
+
+    (define (use-pointer! state x y dx dy click? pan-drag? wheel left-down? left-released? right-click?)
+      (set-pointer-x! state x)
+      (set-pointer-y! state y)
+      (update-hover! state x y)
+      (use-right-button! state x y dx dy pan-drag? right-click?)
+      (when (and (in-canvas? state x y) (not (= wheel 0)))
+        (zoom-at! state x y (if (> wheel 0) 1.12 (/ 1 1.12))))
+      (cond (click? (use-left-press! state x y left-down?))
+            ((not (eq? (drag-mode state) 'none)) (use-left-drag! state x y left-down? left-released?)))
+      (unless (= (shown-topology state) (circuit-topology-version (room-logic-circuit state)))
+        (update-hover! state x y)))
 
     (define (use-keys! state sticky pressed? shift?)
       (for-each (lambda (number) (when (pressed? (+ 48 number)) (load-preset! state number))) '(1 2 3 4 5 6 7))
@@ -397,49 +803,206 @@
         (when (waveform? state) (start-waveform! state))
         (fit-view! state))
       (when (pressed? 103) (add-gate! state)) ; g
-      (when (pressed? 114) (fit-view! state))) ; r
+      (when (pressed? 114) (fit-view! state)) ; r
+      (when (or (pressed? key-backspace) (pressed? key-delete)) (delete-selected! state))
+      (when (pressed? key-escape)
+        (set-tool! state #f)
+        (cancel-drag! state)
+        (set-sel-node! state #f)
+        (set-sel-wire! state #f)))
+
+    (define (pointer-ref ptr idx default)
+      (if (> (length ptr) idx) (list-ref ptr idx) default))
 
     ;; Call after sticky-input-update!. Tests can pass the key codes pressed this frame, the modifier bits, and the
-    ;; pointer as (x y dx dy click? drag? wheel).
+    ;; pointer as (x y dx dy click? pan-drag? wheel [left-down? left-released? right-click?]).
     (define (room-logic-update! state dt sticky . input)
       (let ((pressed? (if (pair? input) (lambda (code) (and (memv code (car input)) #t)) km/key-pressed?))
             (mods (if (pair? input) (cadr input) (km/mods)))
-            (pointer (if (pair? input)
-                         (list-ref input 2)
-                         (list (km/mouse-x) (km/mouse-y) (km/mouse-dx) (km/mouse-dy) (km/mouse-pressed? 0)
-                               (or (km/mouse-down? 1) (km/mouse-down? 2)) (km/scroll-y)))))
+            (ptr (if (pair? input)
+                     (list-ref input 2)
+                     (list (km/mouse-x) (km/mouse-y) (km/mouse-dx) (km/mouse-dy)
+                           (km/mouse-pressed? 0)
+                           (or (km/mouse-down? 1) (km/mouse-down? 2))
+                           (km/scroll-y)
+                           (km/mouse-down? 0)
+                           (km/mouse-released? 0)
+                           (km/mouse-pressed? 2)))))
         (when (running? state) (advance! state dt))
         ;; With Ctrl, Alt, or the system key held, a key is a shortcut for something else.
         (when (<= mods mod-shift) (use-keys! state sticky pressed? (odd? mods)))
-        (apply use-pointer! state pointer)))
+        (use-pointer! state
+                      (list-ref ptr 0) (list-ref ptr 1) (list-ref ptr 2) (list-ref ptr 3)
+                      (list-ref ptr 4) (list-ref ptr 5) (list-ref ptr 6)
+                      (pointer-ref ptr 7 #f) (pointer-ref ptr 8 #f) (pointer-ref ptr 9 #f))))
 
     ;;; Drawing
 
+    (define (text-width text scale) (* scale (max 0 (- (* 6 (string-length text)) 1))))
+
+    (define (in-rect? x y tx ty tw th)
+      (and (<= tx x) (< x (+ tx tw)) (<= ty y) (< y (+ ty th))))
+
+    (define (flatten-points pts)
+      (let loop ((cur pts) (acc '()))
+        (if (null? cur)
+            (reverse acc)
+            (let ((p (car cur)))
+              (loop (cdr cur) (cons (cdr p) (cons (car p) acc)))))))
+
+    (define (wire-preview-flat state)
+      (if (and (eq? (drag-mode state) 'wire-create) (wire-start-pin state))
+          (let* ((start (wire-start-pin state))
+                 (hp (room-logic-hover-pin state))
+                 (sdir (cadr start))
+                 (swx (list-ref start 3))
+                 (swy (list-ref start 4))
+                 (snap? (compatible-pin? start hp))
+                 (ex (if snap? (list-ref hp 3) (wire-snap-grid (screen->world-x state (pointer-x state)) grid)))
+                 (ey (if snap? (list-ref hp 4) (wire-snap-grid (screen->world-y state (pointer-y state)) grid))))
+            (if (and (= swx ex) (= swy ey))
+                '()
+                (flatten-points (if (= sdir 1)
+                                    (wire-auto-route swx swy ex ey grid)
+                                    (wire-auto-route ex ey swx swy grid)))))
+          '()))
+
     (define (draw-ribbon state)
-      (let* ((hint "Tab switch  Space toggle  P play  . step  W wave")
-             (paper (qb-palette-color 'canvas-bg))
+      (let* ((paper (qb-palette-color 'canvas-bg))
+             (ink (qb-palette-color 'ink))
+             (muted (qb-palette-color 'muted-ink))
+             (teal (qb-palette-color 'accent-teal))
+             (ochre (qb-palette-color 'accent-ochre))
+             (terra (qb-palette-color 'accent-terracotta))
+             (sky (qb-palette-color 'accent-sky))
+             (px (pointer-x state))
+             (py (pointer-y state))
              (label (switch-label state))
-             (on? (switch-on? state)))
+             (on? (switch-on? state))
+             (deletable? (or (room-logic-selected-node state) (room-logic-selected-wire state))))
         (qb-draw-room-header (string-append (number->string (preset state)) " " (car (preset-info state)))
                              (string-append "Tick " (number->string (circuit-tick-count (room-logic-circuit state))))
-                             "1-7 circuit  G gate  R fit")
+                             "1-7 circuit  G gate  Del remove  R fit")
         (apply km/rect 0 48 (km/width) 40 (qb-palette-color 'panel-bg))
         (apply km/rect 0 87 (km/width) 1 (qb-palette-color 'panel-border))
-        (qb-draw-pill 16 54 110 28 (if (running? state) "Running" "Paused")
-                      (qb-palette-color (if (running? state) 'accent-teal 'muted-ink)) paper)
-        (when label
-          (qb-draw-pill 138 54 180 28 (string-append label (if on? " = 1" " = 0"))
-                        (qb-palette-color (if on? 'accent-terracotta 'accent-sky)) paper))
-        (apply km/text hint (- (km/width) 16 (* 2 (- (* 6 (string-length hint)) 1))) 61 2 (qb-palette-color 'muted-ink))))
+        (for-each
+         (lambda (t)
+           (let ((tx (car t)) (ty (cadr t)) (tw (list-ref t 2)) (th (list-ref t 3)) (action (list-ref t 4)))
+             (unless (eq? action 'palette)
+               (let ((hov? (in-rect? px py tx ty tw th)))
+                 (case action
+                   ((preset)
+                    (let* ((n (list-ref t 5))
+                           (active? (= n (preset state))))
+                      (qb-draw-pill tx ty tw th (number->string n)
+                                    (cond (active? teal) (hov? ochre) (else paper))
+                                    (if active? paper ink))))
+                   ((toggle-run)
+                    (qb-draw-pill tx ty tw th (if (running? state) "Pause" "Play")
+                                  (cond ((running? state) teal) (hov? ochre) (else muted))
+                                  (if (and hov? (not (running? state))) ink paper)))
+                   ((step)
+                    (qb-draw-pill tx ty tw th "Step" (if hov? ochre paper) ink))
+                   ((toggle-wave)
+                    (qb-draw-pill tx ty tw th "Wave"
+                                  (cond ((waveform? state) teal) (hov? ochre) (else paper))
+                                  (if (waveform? state) paper ink)))
+                   ((fit)
+                    (qb-draw-pill tx ty tw th "Fit" (if hov? ochre paper) ink))
+                   ((delete)
+                    (qb-draw-pill tx ty tw th "Delete"
+                                  (cond ((and deletable? hov?) ochre)
+                                        (deletable? terra)
+                                        (else paper))
+                                  (cond ((and deletable? (not hov?)) paper)
+                                        (deletable? ink)
+                                        (else muted)))))))))
+         (room-logic-targets state))
+        (let ((show-switch? (and label (>= (km/width) 840))))
+          (when show-switch?
+            (qb-draw-pill 650 54 176 28 (string-append label (if on? " = 1" " = 0"))
+                          (if on? terra sky) paper))
+          (let* ((long-hint "Tab switch  Space toggle  P play  . step  W wave")
+                 (short-hint "Tab switch  Space toggle")
+                 (left-edge (if show-switch? 840 650))
+                 (hint (cond ((> (- (km/width) 16 (text-width long-hint 2)) left-edge) long-hint)
+                             ((> (- (km/width) 16 (text-width short-hint 2)) left-edge) short-hint)
+                             (else #f))))
+            (when hint
+              (apply km/text hint (- (km/width) 16 (text-width hint 2)) 61 2 muted))))))
+
+    (define (draw-palette state)
+      (let* ((paper (qb-palette-color 'canvas-bg))
+             (ink (qb-palette-color 'ink))
+             (muted (qb-palette-color 'muted-ink))
+             (ochre (qb-palette-color 'accent-ochre))
+             (terra (qb-palette-color 'accent-terracotta))
+             (px (pointer-x state))
+             (py (pointer-y state))
+             (active-tool (room-logic-tool state))
+             (dragging-kind (and (eq? (drag-mode state) 'palette) (drag-kind state)))
+             (palette-end 88))
+        (apply km/rect 0 ribbon-height (km/width) palette-height (qb-palette-color 'panel-bg))
+        (apply km/rect 0 (- canvas-top 1) (km/width) 1 (qb-palette-color 'panel-border))
+        (apply km/text "GATES" 16 101 2 muted)
+        (for-each
+         (lambda (t)
+           (when (eq? (list-ref t 4) 'palette)
+             (let* ((tx (car t)) (ty (cadr t)) (tw (list-ref t 2)) (th (list-ref t 3))
+                    (kind (list-ref t 5))
+                    (active? (or (eq? active-tool kind) (eq? dragging-kind kind)))
+                    (hov? (in-rect? px py tx ty tw th)))
+               (set! palette-end (max palette-end (+ tx tw)))
+               (qb-draw-pill tx ty tw th (symbol->string kind)
+                             (cond (active? terra) (hov? ochre) (else paper))
+                             (if active? paper ink)))))
+         (room-logic-targets state))
+        (let ((hint (cond ((eq? (drag-mode state) 'wire-create) "Drop on pin to wire")
+                          (active-tool (string-append "Place " (symbol->string active-tool) " on canvas"))
+                          (else "Click/drag gate  Drag pins to wire"))))
+          (when (> (- (km/width) 16 (text-width hint 2)) (+ palette-end 16))
+            (apply km/text hint (- (km/width) 16 (text-width hint 2)) 101 2 muted)))))
 
     (define (draw-focus-ring state)
-      (let* ((n (circuit-find-node (room-logic-circuit state) (focus state)))
-             (z (zoom state))
-             (corner (room-logic-world->screen state (- (node-x n) 6) (- (node-y n) 6))))
-        (km/push-clip 0 ribbon-height (km/width) (canvas-height state))
-        (apply km/rect-lines (car corner) (cdr corner) (* z (+ (node-width n) 12)) (* z (+ (node-height n) 12)) 3
-               (qb-palette-color 'accent-ochre))
-        (km/pop-clip)))
+      (let ((n (and (focus state) (circuit-find-node (room-logic-circuit state) (focus state)))))
+        (when n
+          (let* ((z (zoom state))
+                 (corner (room-logic-world->screen state (- (node-x n) 6) (- (node-y n) 6))))
+            (km/push-clip 0 canvas-top (km/width) (canvas-height state))
+            (apply km/rect-lines (car corner) (cdr corner) (* z (+ (node-width n) 12)) (* z (+ (node-height n) 12)) 3
+                   (qb-palette-color 'accent-ochre))
+            (km/pop-clip)))))
+
+    (define (draw-ghost-gate state)
+      (let ((kind (cond ((eq? (drag-mode state) 'palette) (drag-kind state))
+                        ((and (room-logic-tool state)
+                              (eq? (drag-mode state) 'none)
+                              (in-canvas? state (pointer-x state) (pointer-y state)))
+                         (room-logic-tool state))
+                        (else #f))))
+        (when kind
+          (let ((px (pointer-x state))
+                (py (pointer-y state))
+                (ochre (qb-palette-color 'accent-ochre))
+                (ink (qb-palette-color 'ink)))
+            (if (in-canvas? state px py)
+                (let* ((gw (kind-width kind))
+                       (gh (kind-height kind))
+                       (wx (wire-snap-grid (- (screen->world-x state px) (* 0.5 gw)) grid))
+                       (wy (wire-snap-grid (- (screen->world-y state py) (* 0.5 gh)) grid))
+                       (corner (room-logic-world->screen state wx wy))
+                       (sw (* (zoom state) gw))
+                       (sh (* (zoom state) gh))
+                       (fill (list (car ochre) (cadr ochre) (list-ref ochre 2) 80)))
+                  (km/push-clip 0 canvas-top (km/width) (canvas-height state))
+                  (apply km/rect (car corner) (cdr corner) sw sh fill)
+                  (apply km/rect-lines (car corner) (cdr corner) sw sh 2 ochre)
+                  (apply km/text (symbol->string kind) (+ (car corner) 6) (+ (cdr corner) 6) 1 ink)
+                  (km/pop-clip))
+                (when (eq? (drag-mode state) 'palette)
+                  (qb-draw-pill (- px 38) (- py 14) 76 28 (symbol->string kind)
+                                (qb-palette-color 'accent-terracotta)
+                                (qb-palette-color 'canvas-bg))))))))
 
     ;; Newest ticks at the right edge. The names take the left part, as wide as simplogic_canvas.c makes it.
     (define (draw-waveform state)
@@ -452,9 +1015,23 @@
     (define (room-logic-draw state)
       (apply km/clear (qb-palette-color 'canvas-bg))
       (sync-canvas! state)
-      ;; The numbers after the view: no selected nodes, wires, pins, drags, or marquee.
-      (simplogic/draw-canvas! 0 ribbon-height (km/width) (canvas-height state) (cam-x state) (cam-y state) (zoom state)
-                              '() -1 -1 -1 -1 -1 0 -1 0 '() #f 0 0 0 0)
-      (when (focus state) (draw-focus-ring state))
+      (let* ((hp (room-logic-hover-pin state))
+             (sel-n (room-logic-selected-node state))
+             (drag-code (case (drag-mode state)
+                          ((palette) 2)
+                          ((node) 3)
+                          ((wire-create) 4)
+                          (else 0))))
+        (simplogic/draw-canvas! 0 canvas-top (km/width) (canvas-height state) (cam-x state) (cam-y state) (zoom state)
+                                (if sel-n (list sel-n) '())
+                                (or (room-logic-selected-wire state) -1)
+                                (or (room-logic-hover-wire state) -1)
+                                (if hp (car hp) -1)
+                                (if hp (cadr hp) -1)
+                                (if hp (list-ref hp 2) -1)
+                                drag-code -1 0 (wire-preview-flat state) #f 0 0 0 0))
+      (draw-focus-ring state)
+      (draw-ghost-gate state)
       (when (waveform? state) (draw-waveform state))
-      (draw-ribbon state))))
+      (draw-ribbon state)
+      (draw-palette state))))
