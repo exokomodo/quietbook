@@ -56,6 +56,7 @@ jobs:
   # Runs apart from the build, so that a broken air gap shows up within minutes.
   airgap:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -91,6 +92,7 @@ jobs:
   nix-iso:
     needs: [bazel-dist, airgap]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout code
         uses: actions/checkout@v7

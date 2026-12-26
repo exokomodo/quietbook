@@ -40,6 +40,13 @@ pkgs.testers.runNixOSTest {
 
   testScript =
     { nodes, ... }:
+    let
+      inherit (nodes.installer.virtualisation) efi;
+      # The x86 firmware does not start at all without this.
+      smm = pkgs.lib.optionalString (
+        pkgs.stdenv.hostPlatform.isx86 && efi.OVMF.systemManagementModeRequired
+      ) " -machine q35,smm=on -global driver=cfi.pflash01,property=secure,value=on";
+    in
     ''
       installer.start()
       installer.wait_for_unit("multi-user.target")
@@ -67,8 +74,10 @@ pkgs.testers.runNixOSTest {
       with subtest("the installed disk starts QuietBook and keeps its files"):
           target = create_machine(
               "${qemu.qemuBinary nodes.installer.virtualisation.qemu.package}"
-              " -m 2048 -nic none -vga none -device virtio-gpu-pci"
-              " -drive if=pflash,format=raw,unit=0,readonly=on,file=${nodes.installer.virtualisation.efi.firmware}"
+              "${smm} -m 2048 -nic none -vga none -device virtio-gpu-pci"
+              " -drive if=pflash,format=raw,unit=0,readonly=on,file=${efi.firmware}"
+              # New firmware settings, as on another computer: nothing the installer did there may matter.
+              " -drive if=pflash,format=raw,unit=1,snapshot=on,file=${efi.variables}"
               f" -drive file={installer.state_dir}/empty1.qcow2,if=virtio",
               name="target",
           )
