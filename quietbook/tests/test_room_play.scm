@@ -154,6 +154,54 @@
 (check "a list entry also works" (family "cat") '("cat" dog))
 (room-play-merge-custom-words! play 'junk)
 
+;;; Mouse
+
+(define (mouse-frame! pressed mods text mouse)
+  (room-play-update! play 0.016 sticky pressed pressed mods text mouse))
+(define (m-click! x y)
+  (mouse-frame! '() 0 "" (list x y #t)))
+
+(set! play (room-play-init))
+;; Empty recent strip ignores clicks cleanly.
+(m-click! 30 780)
+(check "empty strip click does nothing" (summary) "input=\"\" kind=empty word=- value=- custom=0 recent=0")
+
+;; Pill geometry at 1280x800: top=760, pill y=766..794, first pill x=16, width=32 + 12*len, gap=10.
+(run! "dino")
+(run! "2 + 3")
+(type! "ca") ; unsent draft
+;; recent is ("2 + 3" "dino")
+;; Pill 0 ("2 + 3", len 5): x=16..108 (w=92)
+;; Pill 1 ("dino", len 4): x=118..198 (w=80)
+(mouse-frame! '() 0 "" (list 130 780 #f))
+(check "hover without press does not recall" (room-play-input play) "ca")
+(m-click! 130 740) ; above strip
+(check "click above strip does nothing" (room-play-input play) "ca")
+(m-click! 112 780) ; in gap between pills
+(check "click in pill gap does nothing" (room-play-input play) "ca")
+(m-click! 130 780) ; click pill 1 ("dino")
+(check "clicking pill 1 recalls and evaluates" (summary) "input=\"dino\" kind=word word=dino value=- custom=0 recent=2")
+(room-play-draw play)
+(press! key-down)
+(check "Down after pill 1 goes to pill 0" (room-play-input play) "2 + 3")
+(press! key-down)
+(check "Down past pill 0 restores unsent draft" (room-play-input play) "ca")
+(m-click! 40 780) ; click pill 0 ("2 + 3")
+(check "clicking pill 0 recalls math" (summary) "input=\"2 + 3\" kind=math word=- value=5 custom=0 recent=2")
+(type! "cat")
+(check "typing after clicking pill starts a new line (done?=#t)" (room-play-input play) "cat")
+
+;; Long pill (>24 chars) displays truncated label but clicking recalls full text.
+(define long-entry "the dog and the cat and the bird")
+(set! play (room-play-init))
+(run! long-entry)
+(type! "x")
+(m-click! 40 780)
+(check "clicking truncated pill recalls full entry" (room-play-input play) long-entry)
+(check "full entry is evaluated live" (field 'pictures (room-play-result play)) '(dog cat bird))
+(frame! '() 0 "")
+(check "4-arg update ignores mouse" (room-play-input play) long-entry)
+
 ;;; Every picture and layout draws
 
 (for-each (lambda (text) (run! text) (room-play-draw play))

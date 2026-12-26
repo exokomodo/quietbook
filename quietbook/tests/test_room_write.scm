@@ -223,6 +223,85 @@
 (press! key-backspace key-enter)
 (check "there is room again" (cursor) '(65531 . 0))
 
+;;; Mouse
+
+;; Screen geometry at default 1280x800: columns=64, text-width=768, text-left=256, paper-left=192, paper-width=896,
+;; text-top=64, line-height=28, char-width=12.
+(define (mouse-frame! dt pressed down mods text mouse)
+  (room-write-update! room dt sticky pressed down mods text mouse))
+(define (m-click! x y)
+  (mouse-frame! 0.01 '() '() 0 "" (list x y #t 0)))
+(define (m-scroll! sy)
+  (mouse-frame! 0.01 '() '() 0 "" (list 500 200 #f sy)))
+
+(reset! "hello world\nsecond line\nthird")
+(m-click! 304 64) ; row 0, col 4 ((304-256)/12 = 4)
+(check "click row 0 col 4" (cursor) '(0 . 4))
+(m-click! 220 96) ; left margin on row 1 -> col 0
+(check "click left margin clamps to col 0" (cursor) '(1 . 0))
+(m-click! 900 96) ; right of row 1 -> end of line
+(check "click right of line clamps to end" (cursor) '(1 . 11))
+(m-click! 280 500) ; below last line -> row 2, col 2
+(check "click below last line clamps to last row" (cursor) '(2 . 2))
+(m-click! 50 64) ; off paper left
+(check "click outside paper ignored" (cursor) '(2 . 2))
+(m-click! 280 790) ; in status bar below paper
+(check "click in status bar ignored" (cursor) '(2 . 2))
+(frame! 0.01 '() '() 0 "")
+(check "4-arg update ignores mouse" (cursor) '(2 . 2))
+
+;; Wrapped line clicking (soft word wrap and hard word break).
+(reset! long)
+(press! key-down)
+(define wrap-col (cdr (cursor))) ; start of wrapped row 1
+(m-click! (+ 256 (* 3 12)) (+ 64 28)) ; wrapped row 1, col 3 within row
+(check "click on soft-wrapped row 1" (cursor) (cons 0 (+ wrap-col 3)))
+(m-click! 1080 64) ; far right of wrapped row 0 -> row-end, never spills to row 1
+(check "click right of soft-wrapped row 0 clamps to row-end" (cursor) (cons 0 (- wrap-col 1)))
+
+(reset! (make-string 150 #\a))
+(m-click! 1080 64) ; far right of hard-broken row 0 -> row-end (63)
+(check "click right of hard-wrapped row 0 clamps to row-end" (cursor) '(0 . 63))
+(m-click! (+ 256 (* 5 12)) (+ 64 28)) ; hard-broken row 1 -> col 64 + 5 = 69
+(check "click on hard-wrapped row 1" (cursor) '(0 . 69))
+
+;; Mouse wheel scrolling stays put until user types, moves caret, or clicks.
+(reset! (let loop ((n 0) (s "")) (if (= n 80) s (loop (+ n 1) (string-append s "line " (number->string n) "\n")))))
+(m-scroll! 5) ; already at top -> stays at top
+(check "wheel up at top stays put" (car (room-write-view room)) 0)
+(m-scroll! -1) ; scroll down 3 rows
+(wait! 1.0) ; let glide settle
+(check "wheel down keeps scrolled offset over idle frames" (< (car (room-write-view room)) 0) #t)
+(room-write-draw room)
+(m-click! 256 64) ; row 0 at top of viewport is now line 3
+(check "clicking visible top row after wheel down hits scrolled line" (cursor) '(3 . 0))
+
+;; Scrolling down then typing or pressing a key snaps back to keep caret visible.
+(m-scroll! -4) ; scroll down 12 rows (caret on line 3 is now off-screen above)
+(wait! 1.0)
+(check "wheel down moved caret above viewport" (< (car (room-write-view room)) 0) #t)
+(press! key-up)
+(check "movement key snaps back to caret" (<= 0 (car (room-write-view room)) (- (cdr (room-write-view room)) 1)) #t)
+
+(m-scroll! -4)
+(wait! 1.0)
+(check "wheel down again before typing" (< (car (room-write-view room)) 0) #t)
+(type! "!")
+(check "typing snaps back to caret" (<= 0 (car (room-write-view room)) (- (cdr (room-write-view room)) 1)) #t)
+
+;; Wheel past the end clamps cleanly.
+(m-scroll! -100)
+(wait! 1.0)
+(m-click! 256 64)
+(check "wheel down clamps to max-top" (> (car (cursor)) 50) #t)
+(room-write-draw room)
+
+;; Short document does not scroll past row 0.
+(reset! "short")
+(m-scroll! -5)
+(wait! 1.0)
+(check "wheel down on short doc stays at top" (car (room-write-view room)) 0)
+
 ;; Without extra arguments the room reads the real keyboard, which is idle in a headless run.
 (reset! "The end")
 (define idle (summary))

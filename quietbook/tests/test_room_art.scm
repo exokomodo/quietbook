@@ -259,6 +259,199 @@
 (ctrl! #\s)
 (check "a failed save says so" (room-art-message art) "Could not save")
 
+;;; Mouse
+
+(define (mouse-frame! pressed down mods text mouse)
+  (room-art-update! art 0.016 sticky pressed down mods text mouse))
+(define (m-move! x y dx dy)
+  (mouse-frame! '() '() 0 "" (list x y dx dy #f #f #f #f)))
+(define (m-click! x y)
+  (mouse-frame! '() '() 0 "" (list x y 0 0 #t #f #t #f)))
+(define (m-press! x y . down)
+  (mouse-frame! '() down 0 "" (list x y 0 0 #t #t #f #f)))
+(define (m-drag! x y dx dy . down)
+  (mouse-frame! '() down 0 "" (list x y dx dy #f #t #f #f)))
+(define (m-release! x y . down)
+  (mouse-frame! '() down 0 "" (list x y 0 0 #f #f #t #f)))
+(define (m-right! x y)
+  (mouse-frame! '() '() 0 "" (list x y 0 0 #f #f #f #t)))
+
+;; Hover moves brush ONLY on non-zero delta inside canvas in Paint mode.
+(reset!)
+(m-move! 300 250 0 0)
+(check "zero-delta hover does not move brush" (room-art-state-summary art)
+       "mode=paint shape=tile marks=0 cursor=640,404 history=0/1 bar=closed")
+(m-move! 300 250 1 0)
+(check "non-zero-delta hover moves brush" (room-art-state-summary art)
+       "mode=paint shape=tile marks=0 cursor=300,250 history=0/1 bar=closed")
+(m-move! 300 20 1 1)
+(check "hover outside canvas (header) ignored" (room-art-state-summary art)
+       "mode=paint shape=tile marks=0 cursor=300,250 history=0/1 bar=closed")
+(m-move! 300 790 1 1)
+(check "hover outside canvas (strip) ignored" (room-art-state-summary art)
+       "mode=paint shape=tile marks=0 cursor=300,250 history=0/1 bar=closed")
+(press! key-tab)
+(m-move! 500 300 5 5)
+(check "hover in Type mode does not move cursor" (room-art-state-summary art)
+       "mode=type shape=tile marks=0 cursor=300,250 history=0/1 bar=closed")
+(press! key-tab)
+(press! key-f2)
+(m-move! 500 300 5 5)
+(check "hover with open Turtle bar does not move turtle" (room-art-state-summary art)
+       "mode=paint shape=tile marks=0 cursor=300,250 history=0/1 bar=open")
+(press! key-f2)
+
+;; Single-frame left click stamps and commits 1 step.
+(reset!)
+(m-click! 200 300)
+(check "single-frame click stamps" (list (steps) (newest))
+       (list '(1 1 2) (list 'tile 200 300 (qb-palette-color 'accent-teal))))
+
+;; Multi-frame click previews without committing, then commits on release; small jitter stays a stamp.
+(reset!)
+(m-press! 220 260)
+(check "press previews stamp before commit" (steps) '(1 0 1))
+(m-drag! 223 263 3 3) ; distance sqrt(18) < 6 px
+(check "below drag threshold stays preview stamp" (car (newest)) 'tile)
+(m-release! 223 263)
+(check "release commits single stamp step" (steps) '(1 1 2))
+
+;; Chorded click uses live OKLab chord color; keyboard paint! is skipped while dragging.
+(reset!)
+(m-press! 300 300 98 103)
+(check "chorded click uses blended color" (cadddr (newest)) blend)
+(mouse-frame! '(103) '(98 103) 0 "g" (list 300 300 0 0 #f #t #f #f))
+(check "keyboard paint skipped during paint drag" (steps) '(1 0 1))
+(m-release! 300 300 98 103)
+(check "chorded click commits 1 step" (steps) '(1 1 2))
+
+;; Drag >= 6 px switches from preview stamp to freehand (stroke ...) segments, 1 single Time Travel step.
+(reset!)
+(m-press! 100 200)
+(m-drag! 106 200 6 0)
+(check "drag switches to stroke and drops preview" (list (steps) (newest))
+       (list '(1 0 1) (list 'stroke 100 200 106 200 (qb-palette-color 'accent-teal))))
+(m-drag! 108 200 2 0) ; step 2 px < 3 px
+(check "small drag step skipped" (length (marks)) 1)
+(m-drag! 109 200 1 0) ; step 3 px from 106
+(m-drag! 109 220 0 20)
+(m-release! 109 220)
+(check "entire stroke commits as 1 Time Travel step" (steps) '(3 1 2))
+(check "newest stroke segment" (first-five (newest)) '(stroke 109 200 109 220))
+(ctrl! #\s)
+(define stroke-saved (qb/storage-load "explorer" "art-latest.dron"))
+(check "DRON saves strokes cleanly" (read (open-input-string stroke-saved))
+       (list '(version 1) (cons 'marks (reverse (marks)))))
+(press! #\[)
+(check "rewind undoes entire stroke in 1 step" (steps) '(0 0 2))
+(press! #\])
+(check "forward replays entire stroke in 1 step" (steps) '(3 1 2))
+
+;; 4-arg update, Tab, F2, and [ mid-drag all finish the drag cleanly.
+(reset!)
+(m-press! 150 250)
+(m-drag! 170 250 20 0)
+(frame! 0.016 '() '() 0 "")
+(check "4-arg update commits in-progress stroke" (steps) '(1 1 2))
+
+(m-press! 180 250)
+(m-drag! 200 250 20 0)
+(press! key-tab)
+(check "Tab commits in-progress stroke" (list (room-art-mode art) (steps)) '(type (2 2 3)))
+(press! key-tab)
+
+(m-press! 210 250)
+(m-drag! 230 250 20 0)
+(press! key-f2)
+(check "F2 commits in-progress stroke" (list (and (room-art-bar art) #t) (steps)) '(#t (3 3 4)))
+(press! key-f2)
+
+(m-press! 240 250)
+(m-drag! 260 250 20 0)
+(press! #\[)
+(check "[ commits then rewinds stroke" (steps) '(3 3 5))
+
+;; Right-click in Paint mode moves brush and cycles shape without stamping.
+(reset!)
+(check "right-click cycles shape without stamping"
+       (let ((results (map (lambda (i) (m-right! (+ 200 (* i 20)) 300) (room-art-state-summary art)) '(1 2 3 4))))
+         results)
+       '("mode=paint shape=circle marks=0 cursor=220,300 history=0/1 bar=closed"
+         "mode=paint shape=diamond marks=0 cursor=240,300 history=0/1 bar=closed"
+         "mode=paint shape=star marks=0 cursor=260,300 history=0/1 bar=closed"
+         "mode=paint shape=tile marks=0 cursor=280,300 history=0/1 bar=closed"))
+
+;; Bottom strip: 8 color swatches (no mark/step).
+(reset!)
+(define expected-swatches
+  (list (qb-palette-color 'accent-teal)
+        (qb-palette-color 'accent-terracotta)
+        (qb-palette-color 'accent-ochre)
+        (qb-palette-color 'accent-sage)
+        (qb-palette-color 'accent-sky)
+        (qb-palette-color 'accent-plum)
+        (qb-key->color #\q)
+        (qb-palette-color 'ink)))
+(let loop ((i 0) (colors expected-swatches))
+  (when (pair? colors)
+    (m-click! (+ 24 (* i 30)) 780)
+    (check "swatch click adds no mark or step" (steps) (list i i (+ i 1)))
+    (m-click! (+ 100 (* i 50)) 200)
+    (check "swatch sets pen color" (cadddr (newest)) (car colors))
+    (loop (+ i 1) (cdr colors))))
+
+;; Bottom strip: miniature shape icon button cycles shape without stamping.
+(reset!)
+(m-click! 277 780)
+(check "shape button cycles without stamping" (list (room-art-state-summary art) (steps))
+       '("mode=paint shape=circle marks=0 cursor=640,404 history=0/1 bar=closed" (0 0 1)))
+(m-click! 200 200)
+(check "stamped shape matches button" (car (newest)) 'circle)
+
+;; Bottom strip: scrubber click/drag (including blank history) and [ / ] buttons.
+(reset!)
+(m-click! 500 780)
+(check "scrubber on blank history is safe" (steps) '(0 0 1))
+(m-click! 100 200)
+(m-click! 200 200)
+(m-click! 300 200)
+(m-click! 400 200)
+(check "four marks before scrub" (steps) '(4 4 5))
+(m-click! 320 780)
+(check "[ button rewinds" (steps) '(3 3 5))
+(m-click! 862 780)
+(check "] button forwards" (steps) '(4 4 5))
+(m-press! 342 780) ; start of bar -> index 0
+(check "scrubber press seeks to start" (steps) '(0 0 5))
+(m-drag! 591 780 249 0) ; middle of bar (342 + 498/2 = 591) -> index 2
+(check "scrubber drag seeks to middle" (steps) '(2 2 5))
+(m-drag! 840 780 249 0) ; end of bar -> index 4
+(m-release! 840 780)
+(check "scrubber release finishes cleanly at end" (steps) '(4 4 5))
+
+;; Header mode label click toggles Paint <-> Type; canvas click places typing cursor & turtle.
+(reset!)
+(m-click! 110 24)
+(check "header mode click switches to Type" (room-art-mode art) 'type)
+(m-click! 300 200)
+(type! "A")
+(press! key-enter)
+(type! "B")
+(check "canvas click in Type mode sets cursor and margin"
+       (list (caddr (newest)) (caddr (cadr (marks)))) '(300 300))
+(check "second line below first" (> (cadddr (newest)) (cadddr (cadr (marks)))) #t)
+(m-click! 110 24)
+(check "header mode click switches back to Paint" (room-art-mode art) 'paint)
+(press! key-f2)
+(m-click! 450 700) ; below bar top (716), clamped above bar
+(check "canvas click with open Turtle bar places turtle above bar"
+       (room-art-state-summary art)
+       "mode=paint shape=tile marks=2 cursor=450,694 history=2/3 bar=open")
+(m-click! 450 740) ; on open bar itself, ignored
+(check "click on Turtle bar ignored"
+       (room-art-state-summary art)
+       "mode=paint shape=tile marks=2 cursor=450,694 history=2/3 bar=open")
+
 ;;; Summary
 
 (define (story)
@@ -279,6 +472,11 @@
   (reset!)
   (room-art-draw art)
   (for-each (lambda (n) (press! #\g) (press! #\space)) '(1 2 3 4))
+  (m-press! 120 220)
+  (m-drag! 180 240 60 20)
+  (m-drag! 240 280 60 40)
+  (m-release! 240 280)
+  (room-art-draw art)
   (press! key-tab)
   (type! "Hi")
   (room-art-draw art)

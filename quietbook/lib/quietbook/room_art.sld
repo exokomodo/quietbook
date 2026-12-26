@@ -3,6 +3,7 @@
 ;;; step of history shares the older ones.
 ;;;   (tile x y color) (circle x y color) (diamond x y color) (star x y color)
 ;;;   (text string x y color) (line x0 y0 x1 y1 color) (ring x y radius color)
+;;;   (stroke x0 y0 x1 y1 color)
 (define-library (quietbook room-art)
   (export room-art-init room-art-update! room-art-draw room-art-state-summary
           room-art-mode room-art-bar room-art-message room-art-marks room-art-history-cursor room-art-history-count
@@ -18,6 +19,9 @@
     (define marks-dropped-at-once 256) ; so that a full canvas is not copied for every new mark
     (define glide-speed 320) ; pixels a second
     (define stamp-radius 22)
+    (define brush-thickness 12)
+    (define drag-threshold-sq 36)
+    (define stroke-step-sq 9)
     (define line-thickness 4)
     (define text-scale 4)
     (define letter-width (* 6 text-scale))
@@ -41,8 +45,9 @@
 
     ;; `picture` is what is on the canvas now. It differs from the current step of `history` only in where the brush is.
     ;; `bar` is the command being typed, or #f when the bar is closed. `held` is the color keys that are down.
+    ;; `drag` is #f, 'scrub, or (list 'paint base sx sy lx ly color stroke-started?).
     (define-record-type <art>
-      (make-art profile history picture mode shape bar held shortcut? message message-time)
+      (make-art profile history picture mode shape bar held shortcut? message message-time drag)
       art?
       (profile profile)
       (history history)
@@ -53,7 +58,8 @@
       (held held set-held!)
       (shortcut? shortcut? set-shortcut!)
       (message room-art-message set-message!)
-      (message-time message-time set-message-time!))
+      (message-time message-time set-message-time!)
+      (drag drag set-drag!))
 
     (define (home marks color)
       (let ((x (/ (km/width) 2)))
@@ -63,7 +69,7 @@
     (define (room-art-init . profile)
       (let ((blank (home '() (qb-palette-color 'accent-teal))))
         (make-art (if (pair? profile) (car profile) "explorer")
-                  (history-new blank max-steps) blank 'paint 'tile #f '() #f #f 0)))
+                  (history-new blank max-steps) blank 'paint 'tile #f '() #f #f 0 #f)))
 
     (define (room-art-marks art) (picture-marks (picture art)))
     (define (room-art-history-cursor art) (history-cursor (history art)))
@@ -104,6 +110,42 @@
     (define (commit! art p)
       (set-picture! art p)
       (history-push! (history art) p))
+
+    ;; Layout shared by drawing and hit-testing.
+    (define (in-rect? x y rx ry rw rh)
+      (and (<= rx x) (< x (+ rx rw)) (<= ry y) (< y (+ ry rh))))
+
+    (define (canvas-bottom art)
+      (- (km/height) strip-height (if (room-art-bar art) bar-height 0)))
+
+    (define (in-canvas? art x y)
+      (and (<= 0 x) (< x (km/width)) (<= header-height y) (< y (canvas-bottom art))))
+
+    ;; Covers "Paint" / "Type" drawn by qb-draw-room-header starting at x=83.
+    (define header-mode-rect '(75 0 90 48))
+
+    (define swatch-colors
+      (list (qb-palette-color 'accent-teal)
+            (qb-palette-color 'accent-terracotta)
+            (qb-palette-color 'accent-ochre)
+            (qb-palette-color 'accent-sage)
+            (qb-palette-color 'accent-sky)
+            (qb-palette-color 'accent-plum)
+            (qb-key->color #\q)
+            (qb-palette-color 'ink)))
+    (define swatch-left 12)
+    (define swatch-size 24)
+    (define swatch-step 30)
+
+    (define (strip-top) (- (km/height) strip-height))
+    (define (swatch-hit-rect i top)
+      (list (+ swatch-left (* i swatch-step) -2) (+ top 4) 28 32))
+    (define (shape-button-rect top) (list 262 (+ top 5) 30 30))
+    (define (rewind-button-rect top) (list 306 (+ top 5) 28 30))
+    (define (strip-bar-x) 342)
+    (define (strip-bar-width) (max 80 (- (km/width) 342 440)))
+    (define (scrubber-hit-rect top) (list (strip-bar-x) top (strip-bar-width) strip-height))
+    (define (forward-button-rect top) (list (+ (strip-bar-x) (strip-bar-width) 8) (+ top 5) 28 30))
 
     ;;; Painting
 
@@ -341,14 +383,131 @@
             (set-picture! art (glide-to art p (+ (picture-x p) (* right distance))
                                         (+ (picture-y p) (* down distance))))))))
 
+    (define (dist-sq ax ay bx by)
+      (let ((dx (- bx ax)) (dy (- by ay)))
+        (+ (* dx dx) (* dy dy))))
+
+    (define (active-paint-color art pressed? down?)
+      (or (art-chord-color (keep (lambda (code) (or (down? code) (pressed? code))) (letter-key-codes)))
+          (picture-color (picture art))))
+
+    (define (finish-drag! art)
+      (let ((d (drag art)))
+        (when d
+          (set-drag! art #f)
+          (when (and (pair? d) (eq? (car d) 'paint))
+            (history-push! (history art) (picture art))))))
+
+    (define (scrub-to! art mx)
+      (let ((last (- (room-art-history-count art) 1)))
+        (when (> last 0)
+          (let* ((bar-x (strip-bar-x))
+                 (bar-w (strip-bar-width))
+                 (t (clamp (/ (- mx bar-x) (max 1 bar-w)) 0.0 1.0))
+                 (idx (exact (round (* t last)))))
+            (set-picture! art (history-seek! (history art) idx))))))
+
+    (define (start-paint-drag! art mx my pressed? down?)
+      (let* ((old (picture art))
+             (color (active-paint-color art pressed? down?))
+             (base (with-pen (glide-to art old mx my) (picture-heading old) color))
+             (sx (picture-x base))
+             (sy (picture-y base))
+             (preview (with-mark base (list (shape art) (int sx) (int sy) color))))
+        (set-picture! art preview)
+        (set-drag! art (list 'paint base sx sy sx sy color #f))))
+
+    (define (continue-drag! art mx my)
+      (let ((d (drag art)))
+        (cond ((eq? d 'scrub) (scrub-to! art mx))
+              ((and (pair? d) (eq? (car d) 'paint))
+               (let* ((base (list-ref d 1))
+                      (sx (list-ref d 2))
+                      (sy (list-ref d 3))
+                      (lx (list-ref d 4))
+                      (ly (list-ref d 5))
+                      (color (list-ref d 6))
+                      (stroke-started? (list-ref d 7))
+                      (cx (canvas-x mx))
+                      (cy (canvas-y my)))
+                 (cond ((not stroke-started?)
+                        (when (>= (dist-sq sx sy cx cy) drag-threshold-sq)
+                          (set-picture! art (glide (with-mark base (list 'stroke (int sx) (int sy) (int cx) (int cy) color)) cx cy))
+                          (set-drag! art (list 'paint base sx sy cx cy color #t))))
+                       ((>= (dist-sq lx ly cx cy) stroke-step-sq)
+                        (set-picture! art (glide (with-mark (picture art) (list 'stroke (int lx) (int ly) (int cx) (int cy) color)) cx cy))
+                        (set-drag! art (list 'paint base sx sy cx cy color #t)))))))))
+
+    (define (handle-strip-press! art mx my top)
+      (let loop ((colors swatch-colors) (i 0))
+        (cond ((pair? colors)
+               (if (apply in-rect? mx my (swatch-hit-rect i top))
+                   (let ((p (picture art)))
+                     (set-picture! art (with-pen p (picture-heading p) (car colors))))
+                   (loop (cdr colors) (+ i 1))))
+              ((apply in-rect? mx my (shape-button-rect top))
+               (set-shape! art (next-shape (shape art))))
+              ((apply in-rect? mx my (rewind-button-rect top))
+               (travel! art history-rewind!))
+              ((apply in-rect? mx my (forward-button-rect top))
+               (travel! art history-forward!))
+              ((apply in-rect? mx my (scrubber-hit-rect top))
+               (set-drag! art 'scrub)
+               (scrub-to! art mx)))))
+
+    (define (handle-left-press! art mx my pressed? down?)
+      (let ((top (strip-top)))
+        (cond ((apply in-rect? mx my header-mode-rect)
+               (set-mode! art (if (eq? (room-art-mode art) 'paint) 'type 'paint))
+               (let ((p (picture art)))
+                 (set-picture! art (glide-to art p (picture-x p) (picture-y p)))))
+              ((>= my top) (handle-strip-press! art mx my top))
+              ((in-canvas? art mx my)
+               (if (and (eq? (room-art-mode art) 'paint) (not (room-art-bar art)))
+                   (start-paint-drag! art mx my pressed? down?)
+                   (set-picture! art (glide-to art (picture art) mx my)))))))
+
+    (define (use-mouse! art mouse painting? pressed? down?)
+      (if (not mouse)
+          (finish-drag! art)
+          (let ((mx (list-ref mouse 0))
+                (my (list-ref mouse 1))
+                (dx (list-ref mouse 2))
+                (dy (list-ref mouse 3))
+                (left-pressed? (list-ref mouse 4))
+                (left-down? (list-ref mouse 5))
+                (left-released? (list-ref mouse 6))
+                (right-pressed? (list-ref mouse 7)))
+            (when (and right-pressed? (painting?) (in-canvas? art mx my))
+              (finish-drag! art)
+              (set-picture! art (glide-to art (picture art) mx my))
+              (set-shape! art (next-shape (shape art))))
+            (when left-pressed?
+              (finish-drag! art)
+              (handle-left-press! art mx my pressed? down?))
+            (when (and (drag art) (or left-down? left-released?))
+              (continue-drag! art mx my))
+            (when (and (drag art) (or left-released? (not left-down?)))
+              (finish-drag! art))
+            (when (and (not (drag art)) (not left-pressed?) (painting?) (in-canvas? art mx my)
+                       (or (not (= dx 0)) (not (= dy 0))))
+              (set-picture! art (glide-to art (picture art) mx my))))))
+
     ;; `sticky` must already be updated for this frame. Tests can pass the key codes pressed this frame, the key codes
-    ;; that are down, the modifier bits, and the typed text.
+    ;; that are down, the modifier bits, the typed text, and optionally the mouse state
+    ;; (mx my dx dy left-pressed? left-down? left-released? right-pressed?).
     (define (room-art-update! art dt sticky . input)
       (let* ((test? (pair? input))
              (pressed? (if test? (lambda (code) (memv code (car input))) km/key-pressed?))
              (down? (if test? (lambda (code) (memv code (cadr input))) km/key-down?))
              (mods (if test? (list-ref input 2) (km/mods)))
              (text (if test? (list-ref input 3) (qb/text-input)))
+             (mouse (cond ((not test?)
+                           (list (km/mouse-x) (km/mouse-y) (km/mouse-dx) (km/mouse-dy)
+                                 (km/mouse-pressed? 0) (km/mouse-down? 0) (km/mouse-released? 0)
+                                 (km/mouse-pressed? 2)))
+                          ((>= (length input) 5) (list-ref input 4))
+                          (else #f)))
              (shift? (odd? mods))
              (plain? (<= mods mod-shift)) ; no Ctrl, Alt, or Gui
              (painting? (lambda () (and (eq? (room-art-mode art) 'paint) (not (room-art-bar art)))))
@@ -362,19 +521,25 @@
           (cond (save? (save! art))
                 (print? (print! art))))
         (set-shortcut! art (or (down? 115) (down? 112)))
-        (when plain?
-          (when (pressed? key-tab) (set-mode! art (if (eq? (room-art-mode art) 'paint) 'type 'paint)))
-          (when (pressed? key-f2) (set-bar! art (if (room-art-bar art) #f "")))
-          (when (or (pressed? key-tab) (pressed? key-f2))
-            (let ((p (picture art)))
-              (set-picture! art (glide-to art p (picture-x p) (picture-y p)))))
-          (unless shift?
-            (when (pressed? 91) (travel! art history-rewind!))
-            (when (pressed? 93) (travel! art history-forward!)))
-          (glide! art dt down?)
-          (cond ((room-art-bar art) (edit-bar! art sticky pressed? text))
-                ((painting?) (paint! art pressed? down?))
-                (else (type! art sticky pressed? text))))
+        (if (not plain?)
+            (finish-drag! art)
+            (begin
+              (when (or (pressed? key-tab) (pressed? key-f2)
+                        (and (not shift?) (or (pressed? 91) (pressed? 93))))
+                (finish-drag! art))
+              (when (pressed? key-tab) (set-mode! art (if (eq? (room-art-mode art) 'paint) 'type 'paint)))
+              (when (pressed? key-f2) (set-bar! art (if (room-art-bar art) #f "")))
+              (when (or (pressed? key-tab) (pressed? key-f2))
+                (let ((p (picture art)))
+                  (set-picture! art (glide-to art p (picture-x p) (picture-y p)))))
+              (unless shift?
+                (when (pressed? 91) (travel! art history-rewind!))
+                (when (pressed? 93) (travel! art history-forward!)))
+              (use-mouse! art mouse painting? pressed? down?)
+              (unless (drag art) (glide! art dt down?))
+              (cond ((room-art-bar art) (edit-bar! art sticky pressed? text))
+                    ((painting?) (unless (drag art) (paint! art pressed? down?)))
+                    (else (type! art sticky pressed? text)))))
         (set-held! art (if (and plain? (painting?)) (keep down? (letter-key-codes)) '()))))
 
     (define (room-art-state-summary art)
@@ -389,20 +554,22 @@
     ;;; Drawing
 
     ;; A five-pointed star is five overlapping triangles, each from a tip to the two inner corners beyond the middle.
-    (define star-triangles
+    (define (star-triangles-for r)
       (let ((corner (lambda (degrees radius)
                       (list (* radius (cos (* radians degrees))) (* radius (sin (* radians degrees)))))))
         (map (lambda (tip)
-               (append (corner tip (* 1.2 stamp-radius))
-                       (corner (+ tip 108) (* 0.4584 stamp-radius))
-                       (corner (+ tip 252) (* 0.4584 stamp-radius))))
+               (append (corner tip (* 1.2 r))
+                       (corner (+ tip 108) (* 0.4584 r))
+                       (corner (+ tip 252) (* 0.4584 r))))
              '(270 342 54 126 198))))
 
-    (define (draw-star x y color)
+    (define star-triangles (star-triangles-for stamp-radius))
+
+    (define (draw-star x y color triangles)
       (for-each (lambda (t)
                   (apply km/triangle (+ x (list-ref t 0)) (+ y (list-ref t 1)) (+ x (list-ref t 2))
                          (+ y (list-ref t 3)) (+ x (list-ref t 4)) (+ y (list-ref t 5)) color))
-                star-triangles))
+                triangles))
 
     (define (draw-diamond x y r color)
       (apply km/triangle x (- y r) (+ x r) y (- x r) y color)
@@ -413,7 +580,16 @@
         ((tile) (apply km/rect (- x 20) (- y 20) 40 40 color))
         ((circle) (apply km/circle x y stamp-radius color))
         ((diamond) (draw-diamond x y (+ stamp-radius 3) color))
-        (else (draw-star x y color))))
+        (else (draw-star x y color star-triangles))))
+
+    (define mini-star-triangles (star-triangles-for 8))
+
+    (define (draw-mini-shape shape cx cy color)
+      (case shape
+        ((tile) (apply km/rect (- cx 7) (- cy 7) 14 14 color))
+        ((circle) (apply km/circle cx cy 7 color))
+        ((diamond) (draw-diamond cx cy 9 color))
+        (else (draw-star cx cy color mini-star-triangles))))
 
     (define (draw-mark mark)
       (let ((kind (car mark)) (args (cdr mark)))
@@ -423,13 +599,20 @@
                   text-scale (list-ref args 3)))
           ((line)
            (apply km/line (car args) (cadr args) (list-ref args 2) (list-ref args 3) line-thickness (list-ref args 4)))
+          ((stroke)
+           (let ((x0 (car args)) (y0 (cadr args)) (x1 (list-ref args 2))
+                 (y1 (list-ref args 3)) (color (list-ref args 4))
+                 (r (/ brush-thickness 2)))
+             (apply km/line x0 y0 x1 y1 brush-thickness color)
+             (apply km/circle x0 y0 r color)
+             (apply km/circle x1 y1 r color)))
           ((ring) (apply km/circle-lines (car args) (cadr args) (list-ref args 2) line-thickness (list-ref args 3)))
           (else (draw-shape kind (car args) (cadr args) (list-ref args 2))))))
 
     (define (draw-label text x y color) (apply km/text text x y 2 color))
     (define (label-width text) (* 12 (string-length text)))
 
-    ;; A ring for the brush, a small arm to show which way the turtle faces, or a line under the next letter.
+    ;; A ring for the brush with active/chord color dot, a small arm for the turtle, or a line under the next letter.
     (define (draw-brush art)
       (let* ((p (picture art)) (x (picture-x p)) (y (picture-y p)) (ink (qb-palette-color 'ink)))
         (cond ((room-art-bar art)
@@ -439,7 +622,11 @@
                  (apply km/line x y (+ x (* 20 (cos angle))) (+ y (* 20 (sin angle))) 3 ink)))
               ((eq? (room-art-mode art) 'type)
                (apply km/rect (- x (/ letter-width 2)) (+ y (/ letter-height 2) 4) letter-width 3 (picture-color p)))
-              (else (apply km/circle-lines x y 30 2 ink)))))
+              (else
+               (let ((dot-color (or (and (pair? (held art)) (art-chord-color (held art)))
+                                    (picture-color p))))
+                 (apply km/circle x y (/ brush-thickness 2) dot-color)
+                 (apply km/circle-lines x y 30 2 ink))))))
 
     ;; Each held key over its color, then the blend: [G] + [B] = [ ]
     ;; ponytail: shows six keys at most; most keyboards cannot report more than that anyway.
@@ -471,24 +658,51 @@
             (draw-label bar 40 (+ top 15) (qb-palette-color 'ink)))
         (apply km/rect (+ 40 (label-width bar)) (+ top 32) 10 2 (qb-palette-color 'accent-teal))))
 
-    ;; Where the picture is in Time Travel.
+    ;; Palette swatches, shape icon button, and Time Travel scrubber.
     (define (draw-strip art)
-      (let* ((top (- (km/height) strip-height))
+      (let* ((top (strip-top))
              (cursor (room-art-history-cursor art))
              (last (- (room-art-history-count art) 1))
+             (ratio (if (> last 0) (/ cursor last) 0))
              (label (string-append (number->string cursor) " / " (number->string last)))
              (message (or (room-art-message art) ""))
-             (left 48)
-             (width (- (km/width) left 420))
-             (ink (qb-palette-color 'ink)))
+             (bar-x (strip-bar-x))
+             (bar-w (strip-bar-width))
+             (shape-rect (shape-button-rect top))
+             (rewind-rect (rewind-button-rect top))
+             (forward-rect (forward-button-rect top))
+             (active-color (picture-color (picture art)))
+             (canvas-bg (qb-palette-color 'canvas-bg))
+             (border (qb-palette-color 'panel-border))
+             (ink (qb-palette-color 'ink))
+             (thumb-x (+ bar-x (* bar-w ratio))))
         (apply km/rect 0 top (km/width) strip-height (qb-palette-color 'panel-bg))
-        (apply km/rect 0 top (km/width) 1 (qb-palette-color 'panel-border))
-        (draw-label "[" 24 (+ top 13) ink)
-        (apply km/rect left (+ top 16) width 8 (qb-palette-color 'panel-border))
+        (apply km/rect 0 top (km/width) 1 border)
+        (let loop ((colors swatch-colors) (i 0))
+          (when (pair? colors)
+            (let ((sx (+ swatch-left (* i swatch-step)))
+                  (sy (+ top 8))
+                  (c (car colors)))
+              (apply km/rect sx sy swatch-size swatch-size c)
+              (when (equal? c active-color)
+                (apply km/rect-lines (- sx 1) (- sy 1) (+ swatch-size 2) (+ swatch-size 2) 1 canvas-bg)
+                (apply km/rect-lines (- sx 3) (- sy 3) (+ swatch-size 6) (+ swatch-size 6) 2 ink))
+              (loop (cdr colors) (+ i 1)))))
+        (apply km/rect (car shape-rect) (cadr shape-rect) (list-ref shape-rect 2) (list-ref shape-rect 3) canvas-bg)
+        (apply km/rect-lines (car shape-rect) (cadr shape-rect) (list-ref shape-rect 2) (list-ref shape-rect 3) 1 border)
+        (draw-mini-shape (shape art) (+ (car shape-rect) 15) (+ (cadr shape-rect) 15) active-color)
+        (apply km/rect (car rewind-rect) (cadr rewind-rect) (list-ref rewind-rect 2) (list-ref rewind-rect 3) canvas-bg)
+        (apply km/rect-lines (car rewind-rect) (cadr rewind-rect) (list-ref rewind-rect 2) (list-ref rewind-rect 3) 1 border)
+        (draw-label "[" (+ (car rewind-rect) 9) (+ (cadr rewind-rect) 8) ink)
+        (apply km/rect bar-x (+ top 16) bar-w 8 border)
         (when (> last 0)
-          (apply km/rect left (+ top 16) (* width (/ cursor last)) 8 (qb-palette-color 'accent-sage)))
-        (draw-label "]" (+ left width 14) (+ top 13) ink)
-        (draw-label label (+ left width 40) (+ top 13) (qb-palette-color 'muted-ink))
+          (apply km/rect bar-x (+ top 16) (* bar-w ratio) 8 (qb-palette-color 'accent-sage)))
+        (apply km/circle thumb-x (+ top 20) 8 (qb-palette-color 'accent-teal))
+        (apply km/circle-lines thumb-x (+ top 20) 8 2 ink)
+        (apply km/rect (car forward-rect) (cadr forward-rect) (list-ref forward-rect 2) (list-ref forward-rect 3) canvas-bg)
+        (apply km/rect-lines (car forward-rect) (cadr forward-rect) (list-ref forward-rect 2) (list-ref forward-rect 3) 1 border)
+        (draw-label "]" (+ (car forward-rect) 9) (+ (cadr forward-rect) 8) ink)
+        (draw-label label (+ (car forward-rect) 40) (+ top 13) (qb-palette-color 'muted-ink))
         (draw-label message (- (km/width) 16 (label-width message)) (+ top 13) ink)))
 
     (define (room-art-draw art)
@@ -501,4 +715,4 @@
       (when (room-art-bar art) (draw-bar art))
       (draw-strip art)
       (qb-draw-room-header "Art" (if (eq? (room-art-mode art) 'paint) "Paint" "Type")
-                           "Tab: type  F2: turtle  [ ]: time  Esc: rooms"))))
+                           "Drag: paint  Right-click: shape  Tab: type  F2: turtle  [ ]: time  Esc: rooms"))))
