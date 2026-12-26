@@ -16,10 +16,65 @@ QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github
 
 `Esc` or `~` opens the room switcher. `F10` or `Ctrl+Shift+P` opens the Parent Menu, which has kid profiles, Littles Mode (locked to Art or Music), No-Screen Music, the Write room setting, and USB packs.
 
-A USB pack is a file named `quietbook-pack.dron` that adds family words to Play, each with the name of a picture that Play can draw:
+## Install
 
-```scheme
-((words ("Grandma" "flower") ("Rex" "dog")))
+QuietBook runs from a USB stick on a PC, or from an SD card on a Raspberry Pi. It never goes online.
+
+### Try it on a PC from a USB stick
+
+This needs a 64-bit Intel or AMD computer, and an empty USB stick of 8 GB or more.
+
+1. Get the `.iso` file. Build it with `nix build .#iso` (it appears in `result/iso/`), or open a run of the [Nix release workflow](https://github.com/exokomodo/quietbook/actions/workflows/nix-release.yml) for a version tag, download `quietbook-iso`, and unzip it.
+2. Write it to the USB stick with [balenaEtcher](https://etcher.balena.io), or with [Raspberry Pi Imager](https://www.raspberrypi.com/software/) (choose *Use custom*). This erases the stick.
+3. Plug the stick into the computer that will be the QuietBook. Turn it on while holding the key for its boot menu, often `F12`, `F9`, or `Esc` (`Option` on a Mac), and choose the stick.
+
+If the stick is refused, turn off Secure Boot in the computer's firmware settings. On a Windows computer with BitLocker or device encryption, find your [recovery key](https://support.microsoft.com/windows/find-your-bitlocker-recovery-key-6b71ad27-0b89-ea08-f143-056f5ab347d6) first, because Windows may ask for it after this change.
+
+Windows or macOS is left as it was: turn the computer off, remove the stick, and it starts as before. The stick forgets everything when the computer turns off, including drawings and stories. To keep them, use a Raspberry Pi or install QuietBook on the computer.
+
+### Install it on a PC (optional)
+
+This **erases a whole disk**, so back up anything you want to keep, and make a recovery USB stick for Windows or macOS if you may want it back.
+
+1. Start from the USB stick, and choose **Parent tools** in the startup menu.
+2. Run `sudo quietbook-install`. It lists the disks, shows what is on the one you choose, and changes nothing until you type `ERASE`.
+
+The disk needs at least 20 GiB, and the computer must start in UEFI mode. The kids' work is kept on a partition of its own. At the end, the helper explains how to go back to Windows or macOS.
+
+### Raspberry Pi 4, 5, 400, or 500
+
+1. Build the image on a 64-bit ARM Linux computer: `nix build .#rpi-sd`. It appears in `result/sd-image/`.
+2. Write the `.img.zst` file to an SD card of 16 GB or more with Raspberry Pi Imager (*Use custom*). When asked about OS customization, choose no.
+3. Put the card in the Pi, connect a screen by HDMI, and turn it on. Sound comes from the HDMI screen.
+
+Everything is kept on the card.
+
+### Test it in a virtual machine
+
+On x86_64 Linux with Nix, `nix run .#vm` starts the whole appliance in a QEMU window. Its files are kept in `quietbook.qcow2` in the current folder; delete that file to start over. For a console, press `Ctrl+Alt+F2` in the VM and log in as `root`, with no password.
+
+### Add your family's words with a USB stick
+
+A USB pack adds words to the Play room, such as the names of family and pets.
+
+1. Format a second USB stick as FAT32 (or exFAT), and name it `QUIETBOOK`.
+2. On it, save a plain text file named `quietbook-pack.dron`:
+
+   ```scheme
+   ((words ("Grandma" "flower") ("Rex" "dog")))
+   ```
+
+   Each entry is a word and the name of a picture that Play can draw. The pictures are `sun`, `moon`, `star`, `cat`, `dog`, `dino`, `rocket`, `tree`, `flower`, `house`, `boat`, `rainbow`, `heart`, `music`, `cloud`, `fish`, `bird`, `apple`, and the colors `red`, `blue`, `green`, `yellow`, `purple`, `teal`, `orange`, and `pink`. A word with any other picture gets a heart.
+3. Plug it into the QuietBook, open the Parent Menu (`F10`), and choose *Reload USB Pack*.
+
+QuietBook only reads the stick, and never writes to it.
+
+### Check that it is offline
+
+Everything that keeps QuietBook offline is in [`nixos/modules/airgap.nix`](nixos/modules/airgap.nix), which is short enough to read. It turns off Wi-Fi, Bluetooth, and wired networking, blocks the drivers for common network hardware, and has a firewall that drops everything, in and out. Every image includes it, and the [Nix release workflow](.github/workflows/nix-release.yml) checks that. To ask an image yourself:
+
+```sh
+nix eval .#nixosConfigurations.quietbook-iso.config.networking.wireless.enable   # false
 ```
 
 ## Architecture
@@ -55,6 +110,9 @@ The flake needs Nix 2.27 or later, because it includes the summa submodule.
 ```sh
 nix run .                      # build QuietBook from source and run it
 nix develop                    # a shell with Bazel, clang-format, and QEMU
+nix build .#iso                # the live USB image (x86_64 Linux)
+nix build .#rpi-sd             # the Raspberry Pi SD card image (aarch64 Linux)
+nix run .#vm                   # the appliance in QEMU (x86_64 Linux)
 nix/update-bazel-vendor.sh     # after changing Bazel dependencies or flake.lock
 ```
 
@@ -72,7 +130,7 @@ To turn a NixOS computer into a QuietBook, import the modules. `nixosModules.def
 
 The options are in [`nixos/modules/quietbook.nix`](nixos/modules/quietbook.nix), and `nix flake check` tests them. A FAT32 or exFAT USB stick named `QUIETBOOK` is mounted read-only for USB packs.
 
-To package a tarball that Bazel already built, call `lib.mkQuietbookPackage { inherit pkgs; distTarball = ./quietbook-dist.tar.gz; }`.
+To package a tarball that Bazel already built, call `lib.mkQuietbookPackage { inherit pkgs; distTarball = ./quietbook-dist.tar.gz; }`. To build an image from it, call `lib.mkQuietbookSystem`, as the [Nix release workflow](.github/workflows/nix-release.yml) does.
 
 ## License
 

@@ -1,0 +1,130 @@
+name: Nix release
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "nix/**"
+      - "nixos/**"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/nix-release.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bazel-dist:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      # Same list as ci.yml
+      - name: Install Linux X11, Wayland & Vulkan development dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev libx11-dev libxext-dev libxrandr-dev libxi-dev \
+            libxcursor-dev libxfixes-dev libxss-dev libxtst-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev libxkbcommon-x11-dev \
+            libdrm-dev libgbm-dev libegl-dev libgl-dev libgles-dev libdecor-0-dev \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev
+
+      - name: Set up Bazel
+        uses: bazel-contrib/setup-bazel@0.19.0
+        with:
+          bazelisk-cache: true
+          repository-cache: true
+          disk-cache: release
+
+      - name: Build the tarball
+        run: bazel build --config=release //quietbook:quietbook_tarball
+
+      - name: Upload the tarball
+        uses: actions/upload-artifact@v7
+        with:
+          name: quietbook-dist
+          path: bazel-bin/quietbook/quietbook-dist.tar.gz
+          if-no-files-found: error
+
+  # Runs apart from the build, so that a broken air gap shows up within minutes.
+  airgap:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+
+      - name: Check the air gap of every image
+        run: |
+          for image in iso vm rpi; do
+            echo "quietbook-$image"
+            nix eval --json ".#nixosConfigurations.quietbook-$image.config" --apply '
+              config: {
+                wifi = config.networking.wireless.enable;
+                networkmanager = config.networking.networkmanager.enable;
+                bluetooth = config.hardware.bluetooth.enable;
+                iwlwifiBlocked = builtins.elem "iwlwifi" config.boot.blacklistedKernelModules;
+                quietbook = config.services.quietbook.enable;
+              }' | tee result.json
+            jq -e '. == {
+              wifi: false, networkmanager: false, bluetooth: false, iwlwifiBlocked: true, quietbook: true
+            }' result.json
+          done
+
+      - name: Test the modules and images
+        run: nix build -L --no-link .#checks.x86_64-linux.modules .#checks.x86_64-linux.images
+
+      - name: Test quietbook-install in a virtual machine
+        run: nix build -L --no-link .#checks.x86_64-linux.install
+
+  nix-iso:
+    needs: [bazel-dist, airgap]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Download the tarball
+        uses: actions/download-artifact@v8
+        with:
+          name: quietbook-dist
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v23
+
+      # --impure only lets Nix read the tarball, which is not in git.
+      - name: Build the live USB image
+        run: |
+          nix build -L --impure --expr '
+            ((builtins.getFlake (toString ./.)).lib.mkQuietbookSystem {
+              system = "x86_64-linux";
+              modules = [ ./nixos/images/iso.nix ];
+              distTarball = ./quietbook-dist.tar.gz;
+            }).config.system.build.isoImage'
+          ls -lh result/iso
+          cd result/iso
+          sha256sum -- *.iso | tee "$GITHUB_WORKSPACE/SHA256SUMS"
+
+      - name: Upload the live USB image
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: quietbook-iso
+          path: |
+            result/iso/*.iso
+            SHA256SUMS
+          compression-level: 0
+          if-no-files-found: error
