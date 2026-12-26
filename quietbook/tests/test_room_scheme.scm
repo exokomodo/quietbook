@@ -5,7 +5,8 @@
         (scheme write)
         (quietbook host)
         (quietbook input)
-        (quietbook room-scheme))
+        (quietbook room-scheme)
+        (quietbook scheme-syntax))
 
 (define (check name got want)
   (unless (equal? got want)
@@ -237,6 +238,291 @@
 (room-scheme-update! room 0.016 sticky)
 (check "idle keyboard" (room-scheme-state-summary room) idle)
 
+;;; Syntax highlighting & caching
+
+(reset! "(define (demo) (foward 50))")
+(check "editor tokens match scheme-tokenize-lines"
+       (room-scheme-tokens room)
+       (scheme-tokenize-lines (lines)))
+(check "undefined spans computed on load"
+       (room-scheme-undefined-spans room)
+       '((0 16 6 "foward" "forward")))
+(define toks-before (room-scheme-tokens room))
+(define spans-before (room-scheme-undefined-spans room))
+(frame! '() '() 0 "")
+(press! key-right key-right key-left)
+(check "editor tokens cached across idle frames and cursor moves"
+       (eq? (room-scheme-tokens room) toks-before) #t)
+(check "undefined spans cached across idle frames and cursor moves"
+       (eq? (room-scheme-undefined-spans room) spans-before) #t)
+(press! key-end)
+(type! " ; hi")
+(check "editing updates cached tokens"
+       (eq? (room-scheme-tokens room) toks-before) #f)
+(check "updated editor tokens match scheme-tokenize-lines"
+       (room-scheme-tokens room)
+       (scheme-tokenize-lines (lines)))
+
+;; REPL token caching
+(press! key-tab)
+(type! "(fd 10)")
+(check "REPL tokens match scheme-tokenize-lines"
+       (room-scheme-repl-tokens room)
+       (car (scheme-tokenize-lines '("(fd 10)"))))
+(define repl-toks-before (room-scheme-repl-tokens room))
+(frame! '() '() 0 "")
+(press! key-left key-right)
+(check "REPL tokens cached across idle frames and cursor moves"
+       (eq? (room-scheme-repl-tokens room) repl-toks-before) #t)
+(type! " ")
+(check "REPL tokens update on edit"
+       (eq? (room-scheme-repl-tokens room) repl-toks-before) #f)
+(press! key-enter)
+(check "REPL tokens update on submit"
+       (room-scheme-repl-tokens room) '())
+(press! key-up)
+(check "REPL tokens update on history recall"
+       (room-scheme-repl-tokens room)
+       (car (scheme-tokenize-lines '("(fd 10) "))))
+
+;;; Red squigglies & inline caret hint
+
+(reset! "(define (ok x) (+ x 1))\n(ok 2) (fd 5) 'nope\n(foward 50)\n(zzzz-nope 1)")
+(check "defined/builtin/standard/quoted symbols have no squigglies"
+       (room-scheme-undefined-spans room)
+       '((2 1 6 "foward" "forward")
+         (3 1 9 "zzzz-nope" #f)))
+;; Caret on row 0 col 0 is outside any span
+(check "no hint when caret outside spans" (room-scheme-undef-hint room) #f)
+(press! key-down key-down) ; row 2, col 0 (before 'f' in foward)
+(check "no hint just before opening paren" (room-scheme-undef-hint room) #f)
+(press! key-right) ; row 2, col 1 (start of foward)
+(check "hint at start of undefined span with fuzzy suggestion"
+       (room-scheme-undef-hint room)
+       "Undefined: foward (did you mean forward?)")
+(press! key-right key-right key-right) ; row 2, col 4 (inside foward)
+(check "hint inside undefined span"
+       (room-scheme-undef-hint room)
+       "Undefined: foward (did you mean forward?)")
+(press! key-right key-right key-right) ; row 2, col 7 (adjacent after foward)
+(check "hint adjacent to end of undefined span"
+       (room-scheme-undef-hint room)
+       "Undefined: foward (did you mean forward?)")
+(check "state summary unchanged with active undefined hint"
+       (room-scheme-state-summary room)
+       "starter=Test focus=editor lines=4 repl=0 last-ok=none")
+(press! key-right) ; row 2, col 8 (past foward)
+(check "no hint past undefined span" (room-scheme-undef-hint room) #f)
+(press! key-down key-home key-right) ; row 3, col 1 (start of zzzz-nope)
+(check "hint without suggestion omits did you mean"
+       (room-scheme-undef-hint room)
+       "Undefined: zzzz-nope")
+(press! key-tab)
+(check "no undefined hint when REPL is focused" (room-scheme-undef-hint room) #f)
+
+;;; Mouse helpers (screen 1280x800: left-width=704, prompt-top=688, editor-rows=28,
+;;; gutter-width=48, pad=12, char-width=12, line-height=22, prompt-text-x=60, prompt-y=770)
+
+(define (mouse-frame! pressed down mods text mouse)
+  (room-scheme-update! room 0.016 sticky pressed down mods text mouse))
+(define (m-click! x y)
+  (mouse-frame! '() '() 0 "" (list x y #t #t #f 0))
+  (mouse-frame! '() '() 0 "" (list x y #f #f #t 0)))
+(define (m-drag! x1 y1 x2 y2)
+  (mouse-frame! '() '() 0 "" (list x1 y1 #t #t #f 0))
+  (mouse-frame! '() '() 0 "" (list x2 y2 #f #t #f 0))
+  (mouse-frame! '() '() 0 "" (list x2 y2 #f #f #t 0)))
+(define (m-scroll! x y sy)
+  (mouse-frame! '() '() 0 "" (list x y #f #f #f sy)))
+(define (ex col) (+ 48 (* 12 col)))
+(define (ey row) (+ 64 (* 22 row)))
+
+;;; Click-to-focus & cursor placement
+
+(reset! "(fd 10)\n(rt 90)\n(color \"teal\")")
+(m-click! (ex 4) (ey 1))
+(check "click editor row 1 col 4" (list (room-scheme-focus room) (cursor)) '(editor (1 . 4)))
+(m-click! 10 (ey 2))
+(check "click gutter clamps to col 0" (cursor) '(2 . 0))
+(m-click! 690 (ey 0))
+(check "click past end of line clamps to line length" (cursor) '(0 . 7))
+(m-click! (ex 2) 500)
+(check "click below last line clamps to last row" (cursor) '(2 . 2))
+
+;; Click in REPL focuses repl and positions prompt caret
+(m-click! (+ 60 (* 12 3)) 770)
+(check "click empty prompt focuses repl at col 0"
+       (list (room-scheme-focus room) (room-scheme-repl-cursor room)) '(repl 0))
+(type! "(fd 99)")
+(m-click! (+ 60 (* 12 2)) 770)
+(check "click prompt places repl caret at col 2" (room-scheme-repl-cursor room) 2)
+(m-click! 690 770)
+(check "click right of prompt clamps to prompt length" (room-scheme-repl-cursor room) 7)
+(m-click! (ex 1) (ey 0))
+(check "click back in editor restores editor focus"
+       (list (room-scheme-focus room) (cursor)) '(editor (0 . 1)))
+
+;; Horizontal skip respected when clicking on a long line
+(reset! (make-string 80 #\a))
+(press! key-end) ; col 80, skip = 80 - 53 + 1 = 28
+(m-click! (ex 5) (ey 0))
+(check "click respects horizontal skip" (cursor) '(0 . 33))
+
+;; 4-arg room-scheme-update! ignores mouse (backward compatibility with shell.sld)
+(frame! '() '() 0 "")
+(check "4-arg update preserves focus and cursor"
+       (list (room-scheme-focus room) (cursor)) '(editor (0 . 33)))
+
+;;; Click-and-drag text selection & editing
+
+(reset! "(foward 50)\n(rt 90)")
+;; Forward drag across "foward" (cols 1..7)
+(m-drag! (ex 1) (ey 0) (ex 7) (ey 0))
+(check "forward drag selection" (room-scheme-selection room) '((0 . 1) . (0 . 7)))
+(check "drag cursor at end" (cursor) '(0 . 7))
+(type! "forward")
+(check "typing replaces selection and clears it"
+       (list (lines) (cursor) (room-scheme-selection room) (room-scheme-undefined-spans room))
+       '(("(forward 50)" "(rt 90)") (0 . 8) #f ()))
+
+;; Backward drag across "50" (col 11 back to col 9)
+(m-drag! (ex 11) (ey 0) (ex 9) (ey 0))
+(check "backward drag normalizes selection" (room-scheme-selection room) '((0 . 9) . (0 . 11)))
+(press! key-backspace)
+(check "Backspace deletes selected range"
+       (list (lines) (cursor) (room-scheme-selection room))
+       '(("(forward )" "(rt 90)") (0 . 9) #f))
+
+;; Delete removes selected range
+(m-drag! (ex 1) (ey 0) (ex 8) (ey 0))
+(press! key-delete)
+(check "Delete deletes selected range"
+       (list (lines) (cursor) (room-scheme-selection room))
+       '(("( )" "(rt 90)") (0 . 1) #f))
+
+;; Multi-line drag + Backspace joins lines cleanly
+(reset! "(fd 10)\n(rt 20)\n(lt 30)")
+(m-drag! (ex 4) (ey 0) (ex 4) (ey 1))
+(check "multi-line selection" (room-scheme-selection room) '((0 . 4) . (1 . 4)))
+(press! key-backspace)
+(check "Backspace deletes multi-line selection"
+       (list (lines) (cursor) (room-scheme-selection room))
+       '(("(fd 20)" "(lt 30)") (0 . 4) #f))
+
+;; Enter replaces selection and splits/indents line
+(reset! "(fd 999)")
+(m-drag! (ex 4) (ey 0) (ex 7) (ey 0))
+(press! key-enter)
+(check "Enter replaces selection and splits with indent"
+       (list (lines) (cursor) (room-scheme-selection room))
+       '(("(fd " "  )") (1 . 2) #f))
+
+;; Navigation keys and plain click clear selection
+(reset! "(fd 10)\n(rt 20)")
+(m-drag! (ex 1) (ey 0) (ex 5) (ey 0))
+(press! key-left)
+(check "Left collapses selection to start"
+       (list (cursor) (room-scheme-selection room)) '((0 . 1) #f))
+(m-drag! (ex 1) (ey 0) (ex 5) (ey 0))
+(press! key-right)
+(check "Right collapses selection to end"
+       (list (cursor) (room-scheme-selection room)) '((0 . 5) #f))
+(m-drag! (ex 1) (ey 0) (ex 5) (ey 0))
+(press! key-home)
+(check "Home clears selection" (list (cursor) (room-scheme-selection room)) '((0 . 0) #f))
+(m-drag! (ex 1) (ey 0) (ex 5) (ey 0))
+(press! key-end)
+(check "End clears selection" (list (cursor) (room-scheme-selection room)) '((0 . 7) #f))
+(m-drag! (ex 1) (ey 0) (ex 5) (ey 0))
+(press! key-down)
+(check "Down clears selection" (list (cursor) (room-scheme-selection room)) '((1 . 5) #f))
+(m-drag! (ex 1) (ey 1) (ex 5) (ey 1))
+(press! key-up)
+(check "Up clears selection" (list (cursor) (room-scheme-selection room)) '((0 . 5) #f))
+(m-drag! (ex 1) (ey 0) (ex 5) (ey 0))
+(m-click! (ex 2) (ey 0))
+(check "plain click clears selection" (list (cursor) (room-scheme-selection room)) '((0 . 2) #f))
+
+;; Dragging from outside the editor does not start a selection
+(m-drag! 900 200 (ex 6) (ey 0))
+(check "drag starting outside editor creates no selection" (room-scheme-selection room) #f)
+
+;;; Editor & console scroll wheel
+
+(define sixty-lines
+  (let loop ((n 0) (s ""))
+    (if (= n 60) s (loop (+ n 1) (string-append s "(fd " (number->string n) ")\n")))))
+(reset! sixty-lines) ; 61 lines total, editor-rows = 28, max-scroll = 33
+(m-scroll! 200 200 5)
+(check "wheel up at top stays at 0" (room-scheme-editor-scroll room) 0)
+(m-scroll! 200 200 -1)
+(check "wheel down scrolls editor by 3" (room-scheme-editor-scroll room) 3)
+(frame! '() '() 0 "")
+(frame! '() '() 0 "")
+(check "editor scroll does not snap back on idle frames" (room-scheme-editor-scroll room) 3)
+(room-scheme-draw room) ; scrolled editor with caret off-screen above
+(m-click! (ex 0) (ey 0))
+(check "clicking visible top row after wheel down hits scrolled row" (cursor) '(3 . 0))
+(m-scroll! 200 200 -4) ; scroll down to 15 (caret on row 3 now off-screen)
+(check "wheel down scrolls further" (room-scheme-editor-scroll room) 15)
+(press! key-down)
+(check "keyboard caret move snaps scroll back to show caret"
+       (<= (room-scheme-editor-scroll room) (car (cursor)) (+ (room-scheme-editor-scroll room) 27)) #t)
+(m-scroll! 200 200 -100)
+(check "wheel down clamps to max-scroll" (room-scheme-editor-scroll room) 33)
+(m-scroll! 200 200 100)
+(check "wheel up clamps to 0" (room-scheme-editor-scroll room) 0)
+(m-scroll! 900 200 -3) ; over turtle canvas, not editor or console
+(check "wheel over canvas does not scroll editor or console"
+       (list (room-scheme-editor-scroll room) (room-scheme-console-scroll room)) '(0 0))
+
+(reset! "(fd 1)")
+(m-scroll! 200 200 -5)
+(check "wheel down on short buffer stays at 0" (room-scheme-editor-scroll room) 0)
+
+;;; Clickable toolbar pills: Run (F5), Next (F2), Save (Ctrl+S)
+
+(define (pill-target action)
+  (let loop ((ts (room-scheme-targets)))
+    (if (eq? (list-ref (car ts) 4) action) (car ts) (loop (cdr ts)))))
+(define (click-pill! action)
+  (let ((t (pill-target action)))
+    (m-click! (+ (car t) (/ (list-ref t 2) 2))
+              (+ (cadr t) (/ (list-ref t 3) 2)))))
+
+(let ((run-t (pill-target 'run))
+      (next-t (pill-target 'next))
+      (save-t (pill-target 'save)))
+  (check "all toolbar pills inside header bar"
+         (and (<= 0 (cadr run-t)) (< (+ (cadr run-t) (list-ref run-t 3)) 48)
+              (<= 0 (cadr next-t)) (< (+ (cadr next-t) (list-ref next-t 3)) 48)
+              (<= 0 (cadr save-t)) (< (+ (cadr save-t) (list-ref save-t 3)) 48))
+         #t)
+  (check "toolbar pills ordered left-to-right without overlap"
+         (and (> (car run-t) 200)
+              (<= (+ (car run-t) (list-ref run-t 2)) (car next-t))
+              (<= (+ (car next-t) (list-ref next-t 2)) (car save-t))
+              (< (+ (car save-t) (list-ref save-t 2)) 1280))
+         #t))
+
+(qb/sandbox-reset!)
+(set! room (room-scheme-init))
+(click-pill! 'run)
+(check "Run pill queues sandbox run" (room-scheme-running? room) #t)
+(click-pill! 'next)
+(check "Next pill advances starter" (room-scheme-title room) "Rainbow Flower")
+(click-pill! 'save)
+(check "Save pill saves current code"
+       (list (room-scheme-message room) (qb/storage-load "explorer" "scheme-latest.scm"))
+       (list "Saved" (room-scheme-code room)))
+
+;; Draw check covering syntax highlighting, squigglies (visible & skip/scroll clipped), selection, and pills.
+(reset! "(define long-a (foward 10))\n(display \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\") (badcall 1)\n(foo 2)")
+(press! key-down key-end) ; skip > 0, clips squiggly on row 0/2
+(room-scheme-draw room)
+(m-drag! (ex 28) (ey 0) (ex 36) (ey 1)) ; active multi-line selection
+(room-scheme-draw room)
+
 ;;; Friendly errors
 
 (define (hint-has? message part) (contains? (scheme-friendly-error message) part))
@@ -287,12 +573,28 @@
                   (check "in order" (room-scheme-title room) (car starter))
                   (starter-check (car starter)))))
         scheme-starters)
-   (list (cons (lambda () (press! key-tab) (type! "(fd 5) (+ 1 (gate-count))") (press! key-enter))
+   (list (cons (lambda ()
+                 (press! key-tab)
+                 (type! "(begin (repeat 20 (lambda () (display \"line\\n\"))) (fd 5) (+ 1 (gate-count)))")
+                 (press! key-enter))
                (lambda ()
                  (check "the REPL builds on what the editor made" (result 'result) "7")
                  (check "and draws on" (length (qb/sandbox-turtle-ops)) 1)
                  (check "last summary" (contains? (room-scheme-state-summary room) "focus=repl") #t)
-                 (check "last ok" (contains? (room-scheme-state-summary room) "repl=1 last-ok=#t") #t))))))
+                 (check "last ok" (contains? (room-scheme-state-summary room) "repl=1 last-ok=#t") #t)
+                 (check "console starts at bottom" (room-scheme-console-scroll room) 0)
+                 (m-scroll! 900 600 1)
+                 (check "console wheel up scrolls back" (room-scheme-console-scroll room) 3)
+                 (room-scheme-draw room)
+                 (m-scroll! 900 600 10)
+                 (check "console wheel up clamps to max" (room-scheme-console-scroll room) 10)
+                 (m-scroll! 900 600 -1)
+                 (check "console wheel down moves toward bottom" (room-scheme-console-scroll room) 7)
+                 (m-scroll! 900 600 -10)
+                 (check "console wheel down clamps to 0" (room-scheme-console-scroll room) 0)
+                 (m-scroll! 900 200 2)
+                 (check "wheel over canvas ignores console" (room-scheme-console-scroll room) 0)
+                 (m-scroll! 900 600 1))))))
 
 (define then #f)
 (define (km-update dt)
