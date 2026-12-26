@@ -7,17 +7,29 @@ let
   offline = import ./offline.nix { inherit lib; };
   iso = configurations.quietbook-iso.config;
   tools = iso.specialisation.parent-tools.configuration;
+  installerPkg = lib.findFirst (pkg: lib.getName pkg == "quietbook-install") (
+    throw "quietbook-install missing from iso"
+  ) iso.environment.systemPackages;
+  installed = installerPkg.installed.config;
   rpi = configurations.quietbook-rpi.config;
   vm = configurations.quietbook-vm.config.virtualisation.vmVariant;
 
   packageNames = config: map lib.getName config.environment.systemPackages;
   valid = config: lib.all (a: a.assertion) config.assertions;
+  macbookReady =
+    config:
+    lib.elem "hid_apple.fnmode=2" config.boot.kernelParams
+    && lib.elem "hid_apple.swap_opt_cmd=0" config.boot.kernelParams
+    && config.services.mbpfan.enable
+    && config.services.thermald.enable
+    && !config.hardware.cpu.intel.updateMicrocode;
   # Every system that a family or a developer can start.
   every =
     check:
     lib.all check [
       iso
       tools
+      installed
       rpi
       vm
     ];
@@ -30,6 +42,7 @@ let
       lib.all (config: config.services.quietbook.enable && config.services.greetd.enable)
         [
           iso
+          installed
           rpi
           vm
         ];
@@ -45,6 +58,12 @@ let
       ) (lib.attrValues iso.systemd.services ++ lib.attrValues tools.systemd.services);
     "no login prompts in the iso kiosk" = iso.services.logind.settings.Login.NAutoVTs == 0;
     "parent tools are a console" = !tools.services.greetd.enable;
+    "iso and installed system support Intel MacBook Air" =
+      lib.all macbookReady [
+        iso
+        tools
+        installed
+      ];
 
     "sd card is compressed" = rpi.sdImage.compressImage;
     # A label of QUIETBOOK would be mistaken for a USB pack, or the pack for the system.

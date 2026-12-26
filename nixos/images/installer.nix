@@ -14,6 +14,7 @@ let
     system = null;
     modules = modules ++ [
       ../modules/airgap.nix
+      ../modules/hardware-macbook-intel.nix
       ../modules/quietbook.nix
       {
         nixpkgs.pkgs = pkgs;
@@ -64,5 +65,8 @@ pkgs.writeShellApplication {
     pkgs.util-linux
   ];
   runtimeEnv.QUIETBOOK_SYSTEM = installed.config.system.build.toplevel;
+  passthru = {
+    inherit installed;
+  };
   text = builtins.readFile ./quietbook-install.sh;
 }

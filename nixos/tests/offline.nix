@@ -16,6 +16,12 @@ config:
 && config.networking.nftables.tables ? airgap
 && lib.all (name: lib.elem name config.boot.blacklistedKernelModules) [
   "iwlwifi"
+  "brcmfmac"
+  "brcmsmac"
+  "b43"
+  "bcma"
+  "wl"
+  "ssb"
   "e1000e"
   "btusb"
 ]

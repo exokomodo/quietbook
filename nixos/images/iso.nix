@@ -12,6 +12,7 @@
   imports = [
     "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix"
     ../modules/airgap.nix
+    ../modules/hardware-macbook-intel.nix
     ../modules/quietbook.nix
   ];
   disabledModules = [

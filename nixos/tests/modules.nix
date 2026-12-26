@@ -50,6 +50,9 @@ let
       ];
     };
   };
+  macbook = eval {
+    imports = [ ../modules/hardware-macbook-intel.nix ];
+  };
 
   command = config: config.services.greetd.settings.default_session.command;
   # The settings file copied at the first start. It is compared in the build below, because reading it here
@@ -80,6 +83,41 @@ let
   tests = {
     "offline by default" = offline default;
     "offline even if the base system turns networking on" = offline other;
+    "macbook-intel is valid" = lib.all (a: a.assertion) macbook.assertions;
+    "macbook-intel keeps the air gap" = offline macbook;
+    "macbook-intel configures x86_64 hardware and stays inert elsewhere" =
+      if pkgs.stdenv.hostPlatform.isx86_64 then
+        lib.elem "hid_apple.fnmode=2" macbook.boot.kernelParams
+        && lib.elem "hid_apple.swap_opt_cmd=0" macbook.boot.kernelParams
+        && lib.all (m: lib.elem m macbook.boot.kernelModules) [
+          "applesmc"
+          "coretemp"
+        ]
+        && lib.all (m: lib.elem m macbook.boot.initrd.availableKernelModules) [
+          "xhci_pci"
+          "ehci_pci"
+          "ahci"
+          "nvme"
+          "usbhid"
+          "hid_apple"
+          "bcm5974"
+          "applespi"
+          "spi_pxa2xx_platform"
+          "usb_storage"
+          "sd_mod"
+          "sdhci_pci"
+        ]
+        && macbook.services.mbpfan.enable
+        && macbook.services.thermald.enable
+        && !macbook.hardware.cpu.intel.updateMicrocode
+        && lib.all (name: lib.elem name (map lib.getName macbook.hardware.graphics.extraPackages)) [
+          "intel-media-driver"
+          "intel-vaapi-driver"
+        ]
+      else
+        !lib.elem "hid_apple.fnmode=2" macbook.boot.kernelParams
+        && !macbook.services.mbpfan.enable
+        && !macbook.services.thermald.enable;
     "valid by default" = accepts { };
     "kiosk command" =
       lib.hasSuffix "/bin/quietbook --kiosk --data-dir /var/lib/quietbook --usb-pack-dir /run/quietbook-usb" (
