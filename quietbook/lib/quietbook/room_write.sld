@@ -207,10 +207,11 @@
     ;;; The room
 
     ;; `goal` is the column that Up and Down aim for, or #f. `top` is the place at the top of the page, and `glide` is how
-    ;; many rows the page still has to scroll to get there. `idle` is the time since the last edit, and `blink` since the
-    ;; caret last moved.
+    ;; many rows the page still has to scroll to get there. `scrolled?` stays #t after wheel scrolling until the user
+    ;; types, navigates, or clicks. `idle` is the time since the last edit, and `blink` since the caret last moved.
     (define-record-type <notebook>
-      (make-notebook profile draft history goal top glide dirty? idle saved blink shortcut? message message-time)
+      (make-notebook profile draft history goal top glide dirty? idle saved blink shortcut? message message-time
+                     scrolled?)
       notebook?
       (profile profile set-profile!)
       (draft draft set-draft!)
@@ -224,11 +225,12 @@
       (blink blink set-blink!)
       (shortcut? shortcut? set-shortcut!)
       (message message set-message!)
-      (message-time message-time set-message-time!))
+      (message-time message-time set-message-time!)
+      (scrolled? scrolled? set-scrolled!))
 
     ;; Work is loaded and saved for `profile`, a slug.
     (define (room-write-init . profile)
-      (let ((st (make-notebook #f #f #f #f #f 0 #f 0 0 0 #f #f 0)))
+      (let ((st (make-notebook #f #f #f #f #f 0 #f 0 0 0 #f #f 0 #f)))
         (open! st (if (pair? profile) (car profile) "explorer"))
         st))
 
@@ -242,6 +244,7 @@
         (set-dirty! st #f)
         (set-saved! st 0)
         (set-message! st #f)
+        (set-scrolled! st #f)
         (keep-caret-visible! st)
         (set-glide! st 0)))
 
@@ -297,6 +300,24 @@
       (clamp (exact (floor (/ (- (km/width) (* 2 side-margin)) char-width))) 1 max-columns))
     (define (paper-height) (- (km/height) paper-top status-height))
     (define (page-rows) (max 1 (exact (floor (/ (- (paper-height) (* 2 top-margin)) line-height)))))
+    (define (text-left) (/ (- (km/width) (* char-width (columns))) 2))
+    (define (paper-left) (- (text-left) side-margin))
+    (define (paper-width) (+ (* char-width (columns)) (* 2 side-margin)))
+    (define (text-top) (+ paper-top top-margin))
+    (define (on-paper? mx my)
+      (and (<= (paper-left) mx) (< mx (+ (paper-left) (paper-width)))
+           (<= paper-top my) (< my (+ paper-top (paper-height)))))
+
+    (define (clamp-top d place)
+      (let ((end (last-place d (min (car place) (last-row d)))))
+        (if (place<? end place) end place)))
+
+    (define caret-keys
+      (list key-left key-right key-up key-down key-pgup key-pgdn key-home key-end
+            key-backspace key-delete key-tab key-enter))
+
+    (define (any-pressed? codes pressed?)
+      (and (pair? codes) (or (pressed? (car codes)) (any-pressed? (cdr codes) pressed?))))
 
     (define (change! st d)
       (set-draft! st d)
@@ -345,14 +366,44 @@
         (add! st (split (draft st)))
         (remember! st)))
 
+    (define (click-paper! st mx my)
+      (let* ((d (draft st))
+             (t (clamp-top d (top st)))
+             (behind (exact (ceiling (max 0 (glide st)))))
+             (offset (max (- behind) (exact (floor (- (/ (- my (text-top)) line-height) (glide st))))))
+             (place (if (< offset 0)
+                        (walk d t (- offset) place-before)
+                        (walk d t offset place-after)))
+             (span (place-row d place))
+             (rel (exact (round (/ (- mx (text-left)) char-width))))
+             (target-col (clamp (+ (car span) rel) (car span) (row-end d place))))
+        (change! st (move d (car place) target-col))
+        (set-scrolled! st #f)))
+
+    (define (scroll-page! st amount)
+      (unless (= amount 0)
+        (let* ((d (draft st))
+               (rows (page-rows))
+               (old (clamp-top d (top st)))
+               (steps (max 1 (exact (round (* 3 (abs amount))))))
+               (max-top (walk d (last-place d (last-row d)) (- rows 1) place-before))
+               (candidate (if (> amount 0)
+                              (walk d old steps place-before)
+                              (walk d old steps place-after)))
+               (new (if (place<? max-top candidate) max-top candidate))
+               (moved (- (distance d old new rows) (distance d new old rows))))
+          (set-top! st new)
+          (unless (= moved 0)
+            (set-glide! st (clamp (+ (glide st) moved) (- rows) rows))
+            (set-scrolled! st #t)))))
+
     ;; Scrolls no farther than it must. The page glides there, but never so far behind that the caret is off it.
     (define (keep-caret-visible! st)
       (let* ((d (draft st))
              (rows (page-rows))
              (context (min context-rows (quotient (- rows 1) 2)))
              (caret (caret-place d))
-             (old (let ((end (last-place d (min (car (top st)) (last-row d)))))
-                    (if (place<? end (top st)) end (top st))))
+             (old (clamp-top d (top st)))
              (highest (walk d caret (- rows 1 context) place-before))
              (lowest (walk d caret context place-before))
              (new (cond ((place<? old highest) highest) ((place<? lowest old) lowest) (else old)))
@@ -363,26 +414,43 @@
 
     ;; The caret's row on the page, a fraction while it scrolls, and how many rows the page has.
     (define (room-write-view st)
-      (cons (+ (glide st) (distance (draft st) (top st) (caret-place (draft st)) (page-rows))) (page-rows)))
+      (let* ((d (draft st))
+             (rows (page-rows))
+             (t (clamp-top d (top st)))
+             (caret (caret-place d)))
+        (cons (+ (glide st) (distance d t caret rows) (- (distance d caret t rows))) rows)))
 
     ;; `sticky` must already be updated for this frame. Tests can pass the key codes pressed this frame, the key codes
-    ;; that are down, the modifier bits, and the typed text.
+    ;; that are down, the modifier bits, the typed text, and optionally the mouse as (mx my left-pressed? scroll-y).
     (define (room-write-update! st dt sticky . input)
       (let* ((test? (pair? input))
              (pressed? (if test? (lambda (code) (memv code (car input))) km/key-pressed?))
              (down? (if test? (lambda (code) (memv code (cadr input))) km/key-down?))
              (mods (if test? (list-ref input 2) (km/mods)))
              (text (if test? (list-ref input 3) (qb/text-input)))
+             (mouse (cond ((not test?) (list (km/mouse-x) (km/mouse-y) (km/mouse-pressed? 0) (km/scroll-y)))
+                          ((>= (length input) 5) (list-ref input 4))
+                          (else #f)))
              (before (draft st)))
         (when (message st)
           (set-message-time! st (- (message-time st) dt))
           (when (<= (message-time st) 0) (set-message! st #f)))
         (set-glide! st (if (< (abs (glide st)) 0.02) 0 (* (glide st) (max 0 (- 1 (* 14 dt))))))
-        (cond ((<= mods mod-shift) (edit! st sticky pressed? text)) ; no Ctrl, Alt, or Gui
+        (cond ((<= mods mod-shift) ; no Ctrl, Alt, or Gui
+               (edit! st sticky pressed? text)
+               (when (any-pressed? caret-keys pressed?) (set-scrolled! st #f)))
               ((= mods mod-ctrl)
                ;; Komodo reports a key held with Ctrl as pressed again and again. That suits Time Travel only.
                (when (pressed? 91) (travel! st history-rewind!)) ; [
                (when (pressed? 93) (travel! st history-forward!)))) ; ]
+        (unless (eq? before (draft st)) (set-scrolled! st #f))
+        (when mouse
+          (let ((mx (list-ref mouse 0))
+                (my (list-ref mouse 1))
+                (left-pressed? (list-ref mouse 2))
+                (scroll-y (list-ref mouse 3)))
+            (when (and left-pressed? (on-paper? mx my)) (click-paper! st mx my))
+            (when (not (= scroll-y 0)) (scroll-page! st scroll-y))))
         (set-blink! st (if (eq? before (draft st)) (+ (blink st) dt) 0))
         (cond ((not (same-text? before (draft st)))
                (set-dirty! st #t)
@@ -394,7 +462,7 @@
           (when (pressed? 115) (room-write-save! st)) ; s
           (when (pressed? 112) (print! st))) ; p
         (set-shortcut! st (or (down? 115) (down? 112)))
-        (keep-caret-visible! st)))
+        (unless (scrolled? st) (keep-caret-visible! st))))
 
     (define (room-write-state-summary st)
       (let ((d (draft st)) (number number->string))
@@ -411,9 +479,10 @@
     (define (draw-page st x y)
       (let* ((d (draft st))
              (caret (caret-place d))
+             (t (clamp-top d (top st)))
              (behind (exact (ceiling (max 0 (glide st)))))
-             (first (walk d (top st) behind place-before))
-             (row-y (+ y (* line-height (- (glide st) (distance d first (top st) behind)))))
+             (first (walk d t behind place-before))
+             (row-y (+ y (* line-height (- (glide st) (distance d first t behind)))))
              (ink (qb-palette-color 'ink)))
         (let loop ((place first) (n (+ (page-rows) behind (exact (ceiling (abs (glide st)))))) (y row-y))
           (when (and place (> n 0))
@@ -437,14 +506,13 @@
         (draw-label (room-write-status st) (- (km/width) 24 (width (room-write-status st))) y muted)))
 
     (define (room-write-draw st)
-      (let* ((text-width (* char-width (columns)))
-             (x (/ (- (km/width) text-width) 2))
-             (paper-x (- x side-margin))
-             (paper-width (+ text-width (* 2 side-margin))))
+      (let* ((x (text-left))
+             (px (paper-left))
+             (pw (paper-width)))
         (apply km/clear (qb-palette-color 'panel-bg))
-        (apply km/rect paper-x paper-top paper-width (paper-height) (qb-palette-color 'canvas-bg))
-        (apply km/rect-lines paper-x paper-top paper-width (paper-height) 1 (qb-palette-color 'panel-border))
-        (km/push-clip paper-x (+ paper-top 1) paper-width (- (paper-height) 2))
-        (draw-page st x (+ paper-top top-margin))
+        (apply km/rect px paper-top pw (paper-height) (qb-palette-color 'canvas-bg))
+        (apply km/rect-lines px paper-top pw (paper-height) 1 (qb-palette-color 'panel-border))
+        (km/push-clip px (+ paper-top 1) pw (- (paper-height) 2))
+        (draw-page st x (text-top))
         (km/pop-clip)
         (draw-status st)))))
