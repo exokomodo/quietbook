@@ -1,13 +1,13 @@
 # QuietBook
 
-**QuietBook** is a free, open-source (MIT-0), 100% clean-room, calm, strictly offline, keyboard-first computer environment for kids (ages 3–10+). It boots an old laptop, desktop, or Raspberry Pi straight into open-ended creative rooms with no desktop clutter, no browser, no Wi-Fi, no telemetry, no AI chatbots, and no gamified streaks.
+**QuietBook** is a free, open-source (MIT-0), 100% clean-room, calm, strictly offline, keyboard-first computer environment for kids (ages 3–10+). Built primarily for older Intel MacBook Air (`x86_64`) laptops—and also supporting other `x86_64` PCs and Raspberry Pi—it boots straight into open-ended creative rooms with no desktop clutter, no browser, no Wi-Fi, no telemetry, no AI chatbots, and no gamified streaks.
 
-QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github.com/exokomodo/summa)** (Komodo SDL3 GPU engine, R7RS `summa/scheme`, `simplogic` digital logic simulator, `summa/sfx`, `summa/color`, `summa/fuzzy`, `summa/expr`, `summa/pdf`, `summa/dron`, and `summa/path`) and packaged as an air-gapped **NixOS** kiosk flake (`iso`, `rpi-sd`, `vm`).
+QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github.com/exokomodo/summa)** (Komodo SDL3 GPU engine, R7RS `summa/scheme`, `simplogic` digital logic simulator, `summa/sfx`, `summa/color`, `summa/fuzzy`, `summa/expr`, `summa/pdf`, `summa/dron`, and `summa/path`) and packaged as an air-gapped **NixOS** kiosk flake (`macbook-air-iso` / `iso`, `rpi-sd`, `vm`).
 
 ## Rooms
 
 1. **Art** — Key-color painting with perceptual OKLab chord mixing (`summa/color`), canvas typing with Sticky Shift, simple turtle commands, step-by-step Time Travel rewind, and printable PDF export.
-2. **Music** — Harmonious pentatonic/major keyboard, procedural instruments and drums (`summa/sfx`), 4-bar DJ looper, letter/phonics mode (offline TTS), and screen-dark No-Screen Music mode.
+2. **Music** — Harmonious pentatonic/major keyboard, procedural instruments and drums (`summa/sfx`), 4-bar DJ looper, and screen-dark No-Screen Music mode.
 3. **Play** — Forgiving word/picture explorer (`summa/fuzzy` + procedural vector illustrations + offline TTS) and forgiving visual math/patterns (`summa/expr` + countable dots/abacus).
 4. **Blocks** — Color-coded visual block programming language that compiles cleanly to readable R7RS Scheme with live output canvas, live Scheme code view, and one-key graduation into the Scheme Studio.
 5. **Scheme** — Calm R7RS Scheme coding studio (`summa/scheme`) with multi-line editor, live REPL, curated starter scripts, and sandboxed turtle/music/logic output canvas.
@@ -18,28 +18,30 @@ QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github
 
 ## Install
 
-QuietBook runs from a USB stick on a PC, or from an SD card on a Raspberry Pi. It never goes online.
+QuietBook's primary target is an Intel MacBook Air (`x86_64`). It also runs from a USB stick on other 64-bit Intel or AMD PCs, or from an SD card on a Raspberry Pi. It never goes online.
 
-### Try it on a PC from a USB stick
+### Try it on an Intel MacBook Air (or other x86_64 PC) from a USB stick
 
-This needs a 64-bit Intel or AMD computer, and an empty USB stick of 8 GB or more.
+This needs an Intel MacBook Air (or another 64-bit Intel or AMD computer) and an empty USB stick of 8 GB or more.
 
-1. Get the `.iso` file. Build it with `nix build .#iso` (it appears in `result/iso/`), or open a run of the [Nix release workflow](https://github.com/exokomodo/quietbook/actions/workflows/nix-release.yml) for a version tag, download `quietbook-iso`, and unzip it.
+1. Get the `.iso` file. Build it with `nix build .#macbook-air-iso` (alias for `nix build .#iso`; it appears in `result/iso/`), or open a run of the [Nix release workflow](https://github.com/exokomodo/quietbook/actions/workflows/nix-release.yml) for a version tag, download `quietbook-iso`, and unzip it.
 2. Write it to the USB stick with [balenaEtcher](https://etcher.balena.io), or with [Raspberry Pi Imager](https://www.raspberrypi.com/software/) (choose *Use custom*). This erases the stick.
-3. Plug the stick into the computer that will be the QuietBook. Turn it on while holding the key for its boot menu, often `F12`, `F9`, or `Esc` (`Option` on a Mac), and choose the stick.
+3. Plug the stick into the computer that will be the QuietBook. Turn it on while holding `Option` (`⌥`) on an Intel MacBook Air (or the boot menu key—often `F12`, `F9`, or `Esc`—on other PCs), and choose the stick.
 
-If the stick is refused, turn off Secure Boot in the computer's firmware settings. On a Windows computer with BitLocker or device encryption, find your [recovery key](https://support.microsoft.com/windows/find-your-bitlocker-recovery-key-6b71ad27-0b89-ea08-f143-056f5ab347d6) first, because Windows may ask for it after this change.
+The `x86_64` live USB and installed system include pure-FOSS Intel MacBook Air hardware support out of the box: `F2`/`F5`/`F10` work directly without holding `Fn` (`hid_apple.fnmode=2`), built-in keyboard/multitouch trackpad/SSD drivers are available in initrd, `mbpfan` and `thermald` handle fans and thermals, Intel VA-API drivers (`intel-media-driver`, `intel-vaapi-driver`) are enabled alongside Mesa/lavapipe, and Broadcom Wi-Fi drivers are blacklisted by the air gap.
 
-Windows or macOS is left as it was: turn the computer off, remove the stick, and it starts as before. The stick forgets everything when the computer turns off, including drawings and stories. To keep them, use a Raspberry Pi or install QuietBook on the computer.
+If the stick is refused on a PC, turn off Secure Boot in the computer's firmware settings. On a Windows computer with BitLocker or device encryption, find your [recovery key](https://support.microsoft.com/windows/find-your-bitlocker-recovery-key-6b71ad27-0b89-ea08-f143-056f5ab347d6) first, because Windows may ask for it after this change.
 
-### Install it on a PC (optional)
+macOS or Windows is left as it was: turn the computer off, remove the stick, and it starts as before. The stick forgets everything when the computer turns off, including drawings and stories. To keep them, install QuietBook on the internal disk or use a Raspberry Pi.
 
-This **erases a whole disk**, so back up anything you want to keep, and make a recovery USB stick for Windows or macOS if you may want it back.
+### Install it on an Intel MacBook Air (or other x86_64 PC, optional)
 
-1. Start from the USB stick, and choose **Parent tools** in the startup menu.
+This **erases a whole disk**, so back up anything you want to keep, and make a recovery USB stick for macOS or Windows if you may want it back.
+
+1. Start from the USB stick (hold `Option` on an Intel MacBook Air), and choose **Parent tools** in the startup menu.
 2. Run `sudo quietbook-install`. It lists the disks, shows what is on the one you choose, and changes nothing until you type `ERASE`.
 
-The disk needs at least 20 GiB, and the computer must start in UEFI mode. The kids' work is kept on a partition of its own. At the end, the helper explains how to go back to Windows or macOS.
+The disk needs at least 20 GiB, and the computer must start in UEFI mode. The kids' work is kept on a partition of its own. At the end, the helper explains how to go back to macOS or Windows.
 
 ### Raspberry Pi 4, 5, 400, or 500
 
@@ -82,7 +84,7 @@ nix eval .#nixosConfigurations.quietbook-iso.config.networking.wireless.enable  
 - **Host & Build**: C23 host (`quietbook/`) compiled with Bazel 9 (`-std=c2x -Wall -Wextra -Wpedantic -Werror`), linking `third_party/summa` via `local_path_override`.
 - **UI & Rooms**: R7RS Scheme cartridge and libraries (`quietbook/cartridges/quietbook/main.scm`, `quietbook/lib/quietbook/*.sld`) running on Komodo SDL3 GPU.
 - **Sandboxed Kid Code**: Dedicated isolated `KmCartridge*` running kid Scheme programs between frames (zero VM re-entrancy) with bounded turtle, audio, and `simplogic` gate bridge primitives.
-- **Air-Gapped Appliance OS**: NixOS flake (`flake.nix`, `nix/quietbook-pkg.nix`, `nixos/modules/airgap.nix`, `nixos/modules/quietbook.nix`, `nixos/images/{iso,rpi,vm}.nix`) launching `greetd` → `cage` → `quietbook --kiosk` with networking kernel modules blacklisted.
+- **Air-Gapped Appliance OS**: NixOS flake (`flake.nix`, `nix/quietbook-pkg.nix`, `nixos/modules/airgap.nix`, `nixos/modules/hardware-macbook-intel.nix`, `nixos/modules/quietbook.nix`, `nixos/images/{iso,installer,rpi,vm}.nix`) launching `greetd` → `cage` → `quietbook --kiosk` with networking kernel modules blacklisted.
 
 ## Development Workflow
 
@@ -110,17 +112,21 @@ The flake needs Nix 2.27 or later, because it includes the summa submodule.
 ```sh
 nix run .                      # build QuietBook from source and run it
 nix develop                    # a shell with Bazel, clang-format, and QEMU
+nix build .#macbook-air-iso    # the Intel MacBook Air live USB image (x86_64 Linux, alias of .#iso)
 nix build .#iso                # the live USB image (x86_64 Linux)
 nix build .#rpi-sd             # the Raspberry Pi SD card image (aarch64 Linux)
 nix run .#vm                   # the appliance in QEMU (x86_64 Linux)
 nix/update-bazel-vendor.sh     # after changing Bazel dependencies or flake.lock
 ```
 
-To turn a NixOS computer into a QuietBook, import the modules. `nixosModules.default` is both the kiosk (`quietbook`) and the offline guarantee ([`airgap`](nixos/modules/airgap.nix), short enough to read through):
+To turn a NixOS computer into a QuietBook, import the modules. `nixosModules.default` is both the kiosk (`quietbook`) and the offline guarantee ([`airgap`](nixos/modules/airgap.nix), short enough to read through); add `nixosModules.macbook-intel` for pure-FOSS Intel MacBook Air hardware support:
 
 ```nix
 {
-  imports = [ quietbook.nixosModules.default ];
+  imports = [
+    quietbook.nixosModules.default
+    quietbook.nixosModules.macbook-intel # optional: Intel MacBook Air (x86_64)
+  ];
   services.quietbook = {
     enable = true;
     profiles = [ "Ada" "Mary Ann" ]; # first start only; then use the Parent Menu

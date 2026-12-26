@@ -74,6 +74,7 @@
           {
             x86_64-linux = {
               iso = self.nixosConfigurations.quietbook-iso.config.system.build.isoImage;
+              macbook-air-iso = self.nixosConfigurations.quietbook-iso.config.system.build.isoImage;
               vm = self.nixosConfigurations.quietbook-vm.config.system.build.vm;
             };
             aarch64-linux.rpi-sd = self.nixosConfigurations.quietbook-rpi.config.system.build.sdImage;
@@ -99,6 +100,7 @@
       # Import `default` for the whole appliance, then set services.quietbook.enable = true.
       nixosModules = {
         airgap = import ./nixos/modules/airgap.nix;
+        macbook-intel = import ./nixos/modules/hardware-macbook-intel.nix;
         quietbook = import ./nixos/modules/quietbook.nix;
         default.imports = [
           self.nixosModules.airgap

@@ -26,6 +26,11 @@
     "rtw88_core"
     "rtw89_core"
     "brcmfmac"
+    "brcmsmac"
+    "b43"
+    "bcma"
+    "wl"
+    "ssb"
     "mt76"
     "rtl8xxxu"
     # Ethernet
