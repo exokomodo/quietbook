@@ -200,6 +200,152 @@
        '((clear) (repeat 2 ((forward 10) (if-gate 0 ((dot 2)) ((dot 4) (dot 6))))) (pen-up))
        program)
 
+;;; ── Gate table, display labels, multi-arg tweaking, and move-to ───────────
+
+(define logic-blocks (list-ref (list-ref (block-starters) 3) 2))
+(define logic-table (blocks-gate-table logic-blocks))
+
+(check "gate-table empty" '((paths) (kinds)) (blocks-gate-table '()))
+(check "gate-table logic starter"
+       '((paths ((1) . 0) ((2) . 1) ((3) . 2) ((4) . 3))
+         (kinds (0 . "INPUT") (1 . "INPUT") (2 . "XOR") (3 . "OUTPUT")))
+       logic-table)
+(check "gate-table resets counter and kinds at gate-reset"
+       '((paths ((0) . 0) ((1) . 1) ((3) . 0) ((4) . 1))
+         (kinds (0 . "NOT") (1 . "OUTPUT")))
+       (blocks-gate-table '((gate-add "INPUT" 0 0)
+                            (gate-add "AND" 10 0)
+                            (gate-reset)
+                            (gate-add "NOT" 0 0)
+                            (gate-add "OUTPUT" 10 0))))
+(check "gate-table nested gate-add"
+       '((paths ((0) . 0) ((1 0 0) . 1) ((2 0 0) . 2) ((2 1 0) . 3))
+         (kinds (0 . "INPUT") (1 . "XOR") (2 . "AND") (3 . "OUTPUT")))
+       (blocks-gate-table '((gate-add "INPUT" 0 0)
+                            (repeat 1 ((gate-add "XOR" 10 0)))
+                            (if-gate 0 ((gate-add "AND" 20 0)) ((gate-add "OUTPUT" 30 0))))))
+
+(check "display-label gate-add assigned"
+       '("Add #0 INPUT" "Add #2 XOR" "Add #3 OUTPUT")
+       (list (block-display-label '(gate-add "INPUT" 0 0) '(1) logic-table)
+             (block-display-label '(gate-add "XOR" 140 40) '(3) logic-table)
+             (block-display-label '(gate-add "OUTPUT" 280 60) '(4) logic-table)))
+(check "display-label gate-add unknown path"
+       "Add AND"
+       (block-display-label '(gate-add "AND" 0 0) '(99) logic-table))
+(check "display-label gate-wire named and fallback"
+       '("Wire #0 INPUT -> #2 XOR (pin A)"
+         "Wire #1 INPUT -> #2 XOR (pin B)"
+         "Wire #0 INPUT -> #9 (pin B)"
+         "Wire #7 -> #9 (pin A)")
+       (list (block-display-label '(gate-wire 0 2 0) '(5) logic-table)
+             (block-display-label '(gate-wire 1 2 1) '(6) logic-table)
+             (block-display-label '(gate-wire 0 9 1) '(5) logic-table)
+             (block-display-label '(gate-wire 7 9 0) '(5) logic-table)))
+(check "display-label gate-set ON/OFF and fallback"
+       '("Set #0 INPUT = ON" "Set #1 INPUT = OFF" "Set #9 = ON")
+       (list (block-display-label '(gate-set 0 #t) '(8) logic-table)
+             (block-display-label '(gate-set 1 #f) '(9) logic-table)
+             (block-display-label '(gate-set 9 #t) '(9) logic-table)))
+(check "display-label if-gate named and fallback"
+       '("If #3 OUTPUT is ON" "If #9 is ON")
+       (list (block-display-label '(if-gate 3 () ()) '(11) logic-table)
+             (block-display-label '(if-gate 9 () ()) '(11) logic-table)))
+(for-each
+ (lambda (node)
+   (check "display-label fallback to block-label"
+          (block-label node)
+          (block-display-label node '(0) logic-table)))
+ '((forward 60) (repeat 4 ((clear))) (gate-reset) (gate-tick 4) (clear)))
+
+(define (tweak-arg node arg-pos dir)
+  (car (blocks-tweak-arg (list node) 0 arg-pos dir)))
+
+(for-each
+ (lambda (case)
+   (check "tweak-arg" (list-ref case 3)
+          (tweak-arg (car case) (cadr case) (list-ref case 2))))
+ '(((gate-wire 0 2 0) 1 1 (gate-wire 1 2 0))
+   ((gate-wire 0 2 0) 1 -1 (gate-wire 0 2 0))
+   ((gate-wire 127 2 0) 1 1 (gate-wire 127 2 0))
+   ((gate-wire 0 2 0) 2 1 (gate-wire 0 3 0))
+   ((gate-wire 0 0 0) 2 -1 (gate-wire 0 0 0))
+   ((gate-wire 0 127 0) 2 1 (gate-wire 0 127 0))
+   ((gate-wire 0 2 0) 3 1 (gate-wire 0 2 1))
+   ((gate-wire 0 2 1) 3 1 (gate-wire 0 2 0))
+   ((gate-wire 0 2 0) 4 1 (gate-wire 0 2 0))
+   ((gate-set 0 #t) 1 1 (gate-set 1 #t))
+   ((gate-set 0 #t) 1 -1 (gate-set 0 #t))
+   ((gate-set 127 #t) 1 1 (gate-set 127 #t))
+   ((gate-set 0 #t) 2 1 (gate-set 0 #f))
+   ((gate-set 0 #f) 2 1 (gate-set 0 #t))
+   ((gate-set 0 #t) 3 1 (gate-set 0 #t))
+   ((if-gate 0 () ()) 1 1 (if-gate 1 () ()))
+   ((if-gate 0 () ()) 1 -1 (if-gate 0 () ()))
+   ((if-gate 127 () ()) 1 1 (if-gate 127 () ()))
+   ((if-gate 0 () ()) 2 1 (if-gate 0 () ()))
+   ((forward 60) 1 1 (forward 70))
+   ((forward 60) 2 1 (forward 60))
+   ((clear) 1 1 (clear))))
+(check "tweak-arg out of range" abc (blocks-tweak-arg abc 99 1 1))
+(check "tweak-arg no mutation" '((dot 2) (dot 4) (dot 6)) abc)
+
+(check "move-to forward" '((dot 4) (dot 2) (dot 6)) (blocks-move-to abc '(0) '(2)))
+(check "move-to end" '((dot 4) (dot 6) (dot 2)) (blocks-move-to abc '(0) '(3)))
+(check "move-to backward" '((dot 6) (dot 2) (dot 4)) (blocks-move-to abc '(2) '(0)))
+(check "move-to noop same" abc (blocks-move-to abc '(0) '(0)))
+(check "move-to noop after self" abc (blocks-move-to abc '(0) '(1)))
+
+(define move-nest '((clear) (repeat 2 ((forward 10))) (if-gate 0 () ()) (pen-up)))
+(check "move-to earlier sibling into later repeat adjusts index"
+       '((repeat 2 ((clear) (forward 10))) (if-gate 0 () ()) (pen-up))
+       (blocks-move-to move-nest '(0) '(1 0 0)))
+(check "move-to later sibling into earlier repeat"
+       '((clear) (repeat 2 ((forward 10) (pen-up))) (if-gate 0 () ()))
+       (blocks-move-to move-nest '(3) '(1 0 1)))
+(check "move-to into if-gate then body"
+       '((clear) (repeat 2 ((forward 10))) (if-gate 0 ((pen-up)) ()))
+       (blocks-move-to move-nest '(3) '(2 0 0)))
+(check "move-to into if-gate else body"
+       '((clear) (repeat 2 ((forward 10))) (if-gate 0 () ((pen-up))))
+       (blocks-move-to move-nest '(3) '(2 1 0)))
+(check "move-to nested out to top level"
+       '((forward 10) (clear) (repeat 2 ()) (if-gate 0 () ()) (pen-up))
+       (blocks-move-to move-nest '(1 0 0) '(0)))
+(check "move-to whole container with subtree"
+       '((clear) (if-gate 0 () ()) (pen-up) (repeat 2 ((forward 10))))
+       (blocks-move-to move-nest '(1) '(4)))
+(check "move-to guard self" move-nest (blocks-move-to move-nest '(1) '(1)))
+(check "move-to guard direct child" move-nest (blocks-move-to move-nest '(1) '(1 0 0)))
+(check "move-to guard deep descendant"
+       program (blocks-move-to program '(1) '(1 0 1 1 0)))
+(check "move-to invalid paths"
+       move-nest (blocks-move-to move-nest '(99) '(0)))
+(check "move-to invalid target path"
+       move-nest (blocks-move-to move-nest '(0) '(0 0 0)))
+(check "move-to invalid even path"
+       move-nest (blocks-move-to move-nest '(0 0) '(1)))
+
+(define (make-depth-chain n leaf)
+  (if (= n 0) leaf (list 'repeat 1 (list (make-depth-chain (- n 1) leaf)))))
+(define deep-blocks
+  (list (make-depth-chain 7 '(dot 1))
+        (make-depth-chain 1 '(clear))))
+;; Moving (1) (height 1) into depth 7 (at '(0 0 0 0 0 0 0 0 0 0 0 0 0 0 0)) puts its child at depth 8 (allowed).
+;; Moving (1) into depth 8 puts its child at depth 9 (rejected).
+(let* ((depth-7-body '(0 0 0 0 0 0 0 0 0 0 0 0 0 0 0))
+       (allowed (blocks-move-to '((repeat 1 ((repeat 1 ((repeat 1 ((repeat 1 ((repeat 1 ((repeat 1 ((repeat 1 ())))))))))))))
+                                  (repeat 1 ((clear))))
+                                '(1) depth-7-body))
+       (rejected (blocks-move-to '((repeat 1 ((repeat 1 ((repeat 1 ((repeat 1 ((repeat 1 ((repeat 1 ((repeat 1 ((repeat 1 ())))))))))))))))
+                                   (repeat 1 ((clear))))
+                                 '(1) '(0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0))))
+  (check "move-to allows max-depth 8" #f (equal? (length allowed) 2))
+  (check "move-to rejects exceeding max-depth 8" 2 (length rejected)))
+(check "move-to no mutation"
+       '((clear) (repeat 2 ((forward 10))) (if-gate 0 () ()) (pen-up))
+       move-nest)
+
 ;;; ── Starters ───────────────────────────────────────────────────────────────
 
 (define starters (block-starters))

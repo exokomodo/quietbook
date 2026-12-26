@@ -16,12 +16,16 @@
     block-default-node
     block-category
     block-label
+    block-display-label
+    blocks-gate-table
     block-flatten
     blocks-insert
     blocks-delete
     blocks-move-up
     blocks-move-down
+    blocks-move-to
     blocks-tweak-param
+    blocks-tweak-arg
     block-starters)
 
   (import (scheme base)
@@ -101,6 +105,68 @@
            (if (null? args)
                label
                (loop (string-append label " " (->text (car args))) (cdr args)))))))
+
+    ;; ── Gate table & display labels ──────────────────────────────────────────
+
+    (define (gate-table-entry table key)
+      (and (pair? table) (let ((entry (assq key table))) (and (pair? entry) (cdr entry)))))
+
+    (define (gate-table-paths table) (or (gate-table-entry table 'paths) '()))
+    (define (gate-table-kinds table) (or (gate-table-entry table 'kinds) '()))
+
+    ;; Walks the program in execution order, assigning IDs 0, 1, ... to gate-add blocks
+    ;; and resetting the counter/kind map at each gate-reset. Previous path->id entries
+    ;; are retained so earlier gate-add blocks keep their assigned label.
+    (define (blocks-gate-table blocks)
+      (let loop ((rows (block-flatten blocks)) (next-id 0) (paths '()) (kinds '()))
+        (if (null? rows)
+            (list (cons 'paths (reverse paths))
+                  (cons 'kinds (reverse kinds)))
+            (let* ((entry (car rows))
+                   (path (car entry))
+                   (node (list-ref entry 2)))
+              (case (car node)
+                ((gate-reset) (loop (cdr rows) 0 paths '()))
+                ((gate-add)
+                 (loop (cdr rows)
+                       (+ next-id 1)
+                       (cons (cons path next-id) paths)
+                       (cons (cons next-id (cadr node)) kinds)))
+                (else (loop (cdr rows) next-id paths kinds)))))))
+
+    (define (gate-ref-label id gate-table)
+      (let ((entry (assv id (gate-table-kinds gate-table))))
+        (if entry
+            (string-append "#" (->text id) " " (->text (cdr entry)))
+            (string-append "#" (->text id)))))
+
+    (define (pin-name pin)
+      (cond ((equal? pin 0) "pin A")
+            ((equal? pin 1) "pin B")
+            (else (string-append "pin " (->text pin)))))
+
+    (define (block-display-label node path gate-table)
+      (case (car node)
+        ((gate-add)
+         (let ((entry (and path (assoc path (gate-table-paths gate-table)))))
+           (if entry
+               (string-append "Add #" (->text (cdr entry)) " " (->text (cadr node)))
+               (string-append "Add " (->text (cadr node))))))
+        ((gate-wire)
+         (string-append "Wire "
+                        (gate-ref-label (list-ref node 1) gate-table)
+                        " -> "
+                        (gate-ref-label (list-ref node 2) gate-table)
+                        " (" (pin-name (list-ref node 3)) ")"))
+        ((gate-set)
+         (let ((val (list-ref node 2)))
+           (string-append "Set "
+                          (gate-ref-label (list-ref node 1) gate-table)
+                          " = "
+                          (if (and val (not (equal? val 0))) "ON" "OFF"))))
+        ((if-gate)
+         (string-append "If " (gate-ref-label (list-ref node 1) gate-table) " is ON"))
+        (else (block-label node))))
 
     ;; ── Compiler ─────────────────────────────────────────────────────────────
 
@@ -255,6 +321,96 @@
     (define (blocks-move-down blocks index)
       (edit blocks index swap-next))
 
+    (define max-move-depth 8)
+
+    (define (valid-path-shape? path)
+      (and (pair? path)
+           (odd? (length path))
+           (let loop ((rest path))
+             (cond ((null? rest) #t)
+                   ((and (exact-integer? (car rest)) (>= (car rest) 0)) (loop (cdr rest)))
+                   (else #f)))))
+
+    (define (block-at-path blocks path)
+      (and (valid-path-shape? path)
+           (let walk ((bs blocks) (p path))
+             (let ((i (car p)))
+               (cond ((>= i (length bs)) #f)
+                     ((null? (cdr p)) (list-ref bs i))
+                     (else
+                      (let ((node (list-ref bs i))
+                            (body-idx (cadr p)))
+                        (and (holder? node)
+                             (< body-idx (length (cddr node)))
+                             (walk (list-ref (cddr node) body-idx) (cddr p))))))))))
+
+    (define (valid-insert-path? blocks path)
+      (and (valid-path-shape? path)
+           (let walk ((bs blocks) (p path))
+             (let ((i (car p)))
+               (cond ((null? (cdr p)) (<= i (length bs)))
+                     ((>= i (length bs)) #f)
+                     (else
+                      (let ((node (list-ref bs i))
+                            (body-idx (cadr p)))
+                        (and (holder? node)
+                             (< body-idx (length (cddr node)))
+                             (walk (list-ref (cddr node) body-idx) (cddr p))))))))))
+
+    (define (path-prefix? prefix path)
+      (cond ((null? prefix) #t)
+            ((null? path) #f)
+            ((equal? (car prefix) (car path)) (path-prefix? (cdr prefix) (cdr path)))
+            (else #f)))
+
+    (define (list-prefix-n? a b n)
+      (cond ((<= n 0) #t)
+            ((or (null? a) (null? b)) #f)
+            ((equal? (car a) (car b)) (list-prefix-n? (cdr a) (cdr b) (- n 1)))
+            (else #f)))
+
+    (define (subtree-height node)
+      (if (not (holder? node))
+          0
+          (let body-loop ((bodies (block-bodies node)) (best 0))
+            (if (null? bodies)
+                best
+                (let child-loop ((children (car bodies)) (best best))
+                  (if (null? children)
+                      (body-loop (cdr bodies) best)
+                      (child-loop (cdr children)
+                                  (max best (+ 1 (subtree-height (car children)))))))))))
+
+    ;; When removing `from`, any path sharing the same parent whose sibling index at that
+    ;; level is strictly greater than `from`'s sibling index shifts down by 1.
+    (define (adjust-path-after-remove from to)
+      (let ((parent-len (- (length from) 1)))
+        (if (and (>= (length to) (length from))
+                 (list-prefix-n? from to parent-len))
+            (let ((from-idx (list-ref from parent-len))
+                  (to-idx (list-ref to parent-len)))
+              (if (> to-idx from-idx)
+                  (update-nth to parent-len (lambda (v) (- v 1)))
+                  to))
+            to)))
+
+    ;; Moves the block (and subtree) at from-path to insertion path to-path in one pure
+    ;; operation, refusing moves into itself/its own descendants or exceeding max depth.
+    (define (blocks-move-to blocks from-path to-path . opt-max-depth)
+      (let* ((limit (if (pair? opt-max-depth) (car opt-max-depth) max-move-depth))
+             (from (index->path blocks from-path))
+             (to (index->path blocks to-path))
+             (node (block-at-path blocks from)))
+        (if (or (not node)
+                (not (valid-insert-path? blocks to))
+                (path-prefix? from to))
+            blocks
+            (let* ((adjusted-to (adjust-path-after-remove from to))
+                   (target-depth (quotient (- (length adjusted-to) 1) 2)))
+              (if (> (+ target-depth (subtree-height node)) limit)
+                  blocks
+                  (blocks-insert (blocks-delete blocks from) adjusted-to node))))))
+
     (define (cycle choices value dir)
       (let* ((count (length choices))
              (found (member value choices)))
@@ -263,24 +419,51 @@
                         ((> dir 0) 0)
                         (else (- count 1))))))
 
+    (define (apply-tweak node tweak dir)
+      (if (not tweak)
+          node
+          (update-nth
+           node
+           (car tweak)
+           (lambda (value)
+             (let ((spec (cddr tweak)))
+               (cond ((eq? (cadr tweak) 'choices) (cycle spec value dir))
+                     ((number? value)
+                      (max (list-ref spec 1) (min (list-ref spec 2) (+ value (* dir (car spec))))))
+                     (else value))))))) ; a variable name
+
+    (define (tweak-spec-for type arg-pos)
+      (case type
+        ((gate-wire)
+         (case arg-pos
+           ((1) '(1 range 1 0 127))
+           ((2) '(2 range 1 0 127))
+           ((3) '(3 choices 0 1))
+           (else #f)))
+        ((gate-set)
+         (case arg-pos
+           ((1) '(1 range 1 0 127))
+           ((2) '(2 choices #t #f))
+           (else #f)))
+        ((if-gate)
+         (if (= arg-pos 1) '(1 range 1 0 127) #f))
+        (else
+         (let ((tweak (type-tweak type)))
+           (and tweak (= (car tweak) arg-pos) tweak)))))
+
     (define (tweak-node node dir)
-      (let ((tweak (type-tweak (car node))))
-        (if (not tweak)
-            node
-            (update-nth
-             node
-             (car tweak)
-             (lambda (value)
-               (let ((spec (cddr tweak)))
-                 (cond ((eq? (cadr tweak) 'choices) (cycle spec value dir))
-                       ((number? value)
-                        (max (list-ref spec 1) (min (list-ref spec 2) (+ value (* dir (car spec))))))
-                       (else value)))))))) ; a variable name
+      (apply-tweak node (type-tweak (car node)) dir))
 
     ;; Changes a block's main argument one step up (dir 1) or down (dir -1).
     (define (blocks-tweak-param blocks index dir)
       (edit blocks index
             (lambda (body i) (update-nth body i (lambda (node) (tweak-node node dir))))))
+
+    ;; Changes a specific argument slot on multi-parameter blocks (or main arg on others).
+    (define (blocks-tweak-arg blocks index arg-pos dir)
+      (edit blocks index
+            (lambda (body i)
+              (update-nth body i (lambda (node) (apply-tweak node (tweak-spec-for (car node) arg-pos) dir))))))
 
     ;; ── Starters ─────────────────────────────────────────────────────────────
 
