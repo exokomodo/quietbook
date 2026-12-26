@@ -1,7 +1,7 @@
-;;; (quietbook room-music) — a keyboard with no wrong notes, drums, a looper, spoken letters, and No-Screen Music.
+;;; (quietbook room-music) — a keyboard with no wrong notes, drums, a looper, and No-Screen Music.
 (define-library (quietbook room-music)
   (export room-music-init room-music-update! room-music-draw room-music-state-summary room-music-set-no-screen!
-          room-music-sounds music-key->midi music-key->drum music-letter-phonics)
+          room-music-sounds room-music-targets music-key->midi music-key->drum)
   (import (scheme base) (scheme char) (scheme cxr)
           (quietbook komodo) (quietbook host) (quietbook theme) (quietbook input))
   (begin
@@ -24,16 +24,7 @@
     (define (music-key->midi key) (lookup key key-notes))
     (define (music-key->drum key) (lookup key key-drums))
 
-    ;; What to say for each letter: its name, then its sound, or a word where the sound alone would be misread.
-    (define music-letter-phonics
-      '((#\a . "A, as in apple") (#\b . "B, buh") (#\c . "C, kuh") (#\d . "D, duh") (#\e . "E, as in egg")
-        (#\f . "F, fuh") (#\g . "G, guh") (#\h . "H, huh") (#\i . "I, as in igloo") (#\j . "J, juh") (#\k . "K, kuh")
-        (#\l . "L, luh") (#\m . "M, muh") (#\n . "N, nuh") (#\o . "O, as in octopus") (#\p . "P, puh")
-        (#\q . "Q, kwuh") (#\r . "R, ruh") (#\s . "S, suh") (#\t . "T, tuh") (#\u . "U, as in umbrella")
-        (#\v . "V, vuh") (#\w . "W, wuh") (#\x . "X, as in box") (#\y . "Y, yuh") (#\z . "Z, zuh")))
-
-    (define playable-keys (map car (append key-drums key-notes)))
-    (define letter-keys (map car music-letter-phonics))
+    (define playable-keys (map car (append key-notes key-drums)))
 
     ;;; State
 
@@ -47,7 +38,7 @@
     ;; `waiting` holds events rounded up to the next step. They were just heard, so they skip that step once.
     ;; `sounds` is what the last update started. `blooms` is a list of (key . age in seconds).
     (define-record-type <music>
-      (make-music mode instrument recording? bpm position last-step events waiting sounds blooms letter)
+      (make-music mode instrument recording? bpm position last-step events waiting sounds blooms)
       music?
       (mode mode set-mode!)
       (instrument instrument set-instrument!)
@@ -58,10 +49,9 @@
       (events events set-events!)
       (waiting waiting set-waiting!)
       (sounds room-music-sounds set-sounds!)
-      (blooms blooms set-blooms!)
-      (letter letter set-letter!)) ; the character on show in letters mode, or #f
+      (blooms blooms set-blooms!))
 
-    (define (room-music-init) (make-music 'play "marimba" #f 100 0.0 0 '() '() '() '() #f))
+    (define (room-music-init) (make-music 'play "marimba" #f 100 0.0 0 '() '() '() '()))
 
     (define (event-count state) (+ (length (events state)) (length (waiting state))))
     (define (no-screen? state) (eq? (mode state) 'no-screen))
@@ -77,7 +67,6 @@
 
     (define (change-mode! state new-mode)
       (set-mode! state new-mode)
-      (set-letter! state #f)
       (set-blooms! state '()))
 
     (define (room-music-set-no-screen! state enabled?)
@@ -118,11 +107,55 @@
         (play! state key voice)
         (when (recording? state) (record! state key voice))))
 
-    (define (say-letter! state key sticky)
-      (let ((cue (cdr (assv key music-letter-phonics))))
-        (set-letter! state (sticky-input-apply-shift sticky (if (odd? (km/mods)) (char-upcase key) key)))
-        (qb/speak! cue)
-        (add-sound! state (list 'speech cue))))
+    ;;; Top-right controls
+
+    (define pill-y 60)
+    (define pill-h 28)
+    (define pill-gap 12)
+    (define pill-margin 16)
+    (define instrument-w 120)
+    (define record-w 120)
+    (define bpm-w 168)
+    (define bpm-btn-w 28)
+    (define clear-w 84)
+
+    (define (instrument-x) (- (km/width) pill-margin instrument-w))
+    (define (record-x) (- (instrument-x) pill-gap record-w))
+    (define (bpm-x) (- (record-x) pill-gap bpm-w))
+    (define (clear-x) (- (bpm-x) pill-gap clear-w))
+
+    ;; Clickable top-right targets as (x y width height action), shared with room-music-draw.
+    (define (room-music-targets)
+      (let ((bx (bpm-x)))
+        (list (list (instrument-x) pill-y instrument-w pill-h 'instrument)
+              (list (record-x) pill-y record-w pill-h 'record)
+              (list bx pill-y bpm-btn-w pill-h 'bpm-down)
+              (list (+ bx (- bpm-w bpm-btn-w)) pill-y bpm-btn-w pill-h 'bpm-up)
+              (list (clear-x) pill-y clear-w pill-h 'clear))))
+
+    (define (target-at targets x y)
+      (cond ((null? targets) #f)
+            ((let ((t (car targets)))
+               (and (<= (car t) x) (< x (+ (car t) (list-ref t 2)))
+                    (<= (cadr t) y) (< y (+ (cadr t) (list-ref t 3)))))
+             (car targets))
+            (else (target-at (cdr targets) x y))))
+
+    (define (cycle-instrument! state)
+      (set-instrument! state (next-in '("marimba" "bell" "synth") (instrument state))))
+
+    (define (toggle-recording! state)
+      (set-recording! state (not (recording? state))))
+
+    (define (adjust-bpm! state delta)
+      (set-bpm! state (max 60 (min 140 (+ (bpm state) delta)))))
+
+    (define (clear-loop! state)
+      (set-events! state '())
+      (set-waiting! state '()))
+
+    (define (mouse-click)
+      (and (km/mouse-pressed? 0) (cons (km/mouse-x) (km/mouse-y))))
 
     ;;; The looper
 
@@ -155,36 +188,40 @@
             ((pressed? (char->integer (car keys))) (cons (car keys) (pressed-in (cdr keys) pressed?)))
             (else (pressed-in (cdr keys) pressed?))))
 
-    ;; Call after sticky-input-update!. Tests can pass a list of the key codes pressed this frame.
-    (define (room-music-update! state dt sticky . keys)
-      (define (pressed? code) (if (pair? keys) (and (memv code (car keys)) #t) (km/key-pressed? code)))
-      (set-sounds! state '())
-      (set-blooms! state (age-blooms (blooms state) (max 0 dt)))
-      (advance! state dt)
-      (when (pressed? key-tab) (change-mode! state (next-in '(play letters no-screen) (mode state))))
-      (when (pressed? 32) (set-recording! state (not (recording? state))))
-      (when (pressed? 91) (set-bpm! state (max 60 (- (bpm state) 10))))  ; [
-      (when (pressed? 93) (set-bpm! state (min 140 (+ (bpm state) 10)))) ; ]
-      (if (eq? (mode state) 'letters)
-          (let ((letters (pressed-in letter-keys pressed?)))
-            ;; Speech cuts off the speech before it, so only one letter in a frame can be heard.
-            (when (pair? letters) (say-letter! state (car letters) sticky))
-            (for-each (lambda (key) (press-key! state key)) (pressed-in (map car key-drums) pressed?)))
+    ;; Call after sticky-input-update!. Tests can pass a list of the key codes pressed this frame,
+    ;; and optionally a mouse click as (x . y) or #f.
+    (define (room-music-update! state dt sticky . input)
+      (define pressed?
+        (if (pair? input)
+            (lambda (code) (and (memv code (car input)) #t))
+            km/key-pressed?))
+      (define click
+        (cond ((null? input) (mouse-click))
+              ((pair? (cdr input)) (cadr input))
+              (else #f)))
+      (let ((was-dark? (no-screen? state)))
+        (set-sounds! state '())
+        (set-blooms! state (age-blooms (blooms state) (max 0 dt)))
+        (advance! state dt)
+        (when (pressed? key-tab) (change-mode! state (next-in '(play no-screen) (mode state))))
+        (let* ((target (and click
+                            (not was-dark?)
+                            (not (no-screen? state))
+                            (target-at (room-music-targets) (car click) (cdr click))))
+               (action (and target (list-ref target 4))))
+          (when (or (pressed? 32) (eq? action 'record)) (toggle-recording! state))
+          (when (or (pressed? 91) (eq? action 'bpm-down)) (adjust-bpm! state -10)) ; [
+          (when (or (pressed? 93) (eq? action 'bpm-up)) (adjust-bpm! state 10))    ; ]
           (for-each (lambda (key) (press-key! state key))
-                    (pressed-in (append (map car key-notes) (map car key-drums)) pressed?)))
-      ;; After the notes, so that they keep the instrument that was on show when they were pressed.
-      (when (pressed? key-f2) (set-instrument! state (next-in '("marimba" "bell" "synth") (instrument state))))
-      (when (pressed? key-backspace)
-        (set-events! state '())
-        (set-waiting! state '())))
+                    (pressed-in playable-keys pressed?))
+          ;; After the notes, so that they keep the instrument that was on show when they were pressed.
+          (when (or (pressed? key-f2) (eq? action 'instrument)) (cycle-instrument! state))
+          (when (or (pressed? key-backspace) (eq? action 'clear)) (clear-loop! state)))))
 
     ;;; Drawing
 
     (define (faded color alpha)
       (list (car color) (cadr color) (caddr color) (exact (round (max 0 (min 255 alpha))))))
-
-    (define (draw-centered text y scale color)
-      (apply km/text text (/ (- (km/width) (* scale (- (* 6 (string-length text)) 1))) 2) y scale color))
 
     ;; Where a key's bloom goes, as fractions of the play area: laid out like the keyboard. Returns (x . y).
     (define key-places
@@ -232,26 +269,35 @@
             (loop (+ step 1))))
         (apply km/circle (+ 32 (* (position state) cell)) (+ floor-y 16) 6 (qb-palette-color 'accent-teal))))
 
-    (define (draw-letter state)
-      (let* ((ch (letter state))
-             (scale (/ (- (grid-top) 48) 13)))
-        (if ch
-            (begin
-              (draw-centered (string ch) (+ 48 (* 2 scale)) scale (qb-key->color ch))
-              (draw-centered (cdr (assv (char-downcase ch) music-letter-phonics)) (+ 48 (* 10.5 scale)) 4
-                             (qb-palette-color 'muted-ink)))
-            (draw-centered "Press a letter" (+ 48 (* 6 scale)) 4 (qb-palette-color 'muted-ink)))))
+    (define (draw-controls state paper)
+      (let ((ink (qb-palette-color 'ink)))
+        (qb-draw-pill (bpm-x) pill-y bpm-w pill-h
+                      (string-append (number->string (bpm state)) " BPM")
+                      (qb-palette-color 'panel-bg) ink)
+        (for-each
+         (lambda (t)
+           (let ((x (car t)) (y (cadr t)) (w (list-ref t 2)) (h (list-ref t 3)) (action (list-ref t 4)))
+             (case action
+               ((instrument)
+                (qb-draw-pill x y w h (instrument state) (qb-palette-color 'accent-sage) paper))
+               ((record)
+                (if (recording? state)
+                    (qb-draw-pill x y w h "recording" (qb-palette-color 'accent-terracotta) paper)
+                    (qb-draw-pill x y w h "playing" (qb-palette-color 'accent-teal) paper)))
+               ((bpm-down)
+                (qb-draw-pill x y w h "-" (qb-palette-color 'panel-border) ink))
+               ((bpm-up)
+                (qb-draw-pill x y w h "+" (qb-palette-color 'panel-border) ink))
+               ((clear)
+                (qb-draw-pill x y w h "Clear" (qb-palette-color 'muted-ink) paper)))))
+         (room-music-targets))))
 
     (define (room-music-draw state)
       (if (no-screen? state)
           (km/clear 10 10 12 255)
-          (let ((paper (qb-palette-color 'canvas-bg))
-                (letters? (eq? (mode state) 'letters)))
+          (let ((paper (qb-palette-color 'canvas-bg)))
             (apply km/clear paper)
-            (if letters? (draw-letter state) (for-each draw-bloom (reverse (blooms state))))
+            (for-each draw-bloom (reverse (blooms state)))
             (draw-grid state)
-            (qb-draw-room-header "Music" (if letters? "Letters" "Play") "Tab: mode  F2: sound  Space: record")
-            (qb-draw-pill (- (km/width) 136) 60 120 28 (instrument state) (qb-palette-color 'accent-sage) paper)
-            (if (recording? state)
-                (qb-draw-pill (- (km/width) 272) 60 120 28 "recording" (qb-palette-color 'accent-terracotta) paper)
-                (qb-draw-pill (- (km/width) 272) 60 120 28 "playing" (qb-palette-color 'accent-teal) paper)))))))
+            (qb-draw-room-header "Music" "Play" "Tab: dark  F2: sound  Space: record  Esc: rooms")
+            (draw-controls state paper))))))
