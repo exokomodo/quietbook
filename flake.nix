@@ -26,18 +26,75 @@
       lib.mkQuietbookPackage =
         { pkgs, ... }@args: pkgs.callPackage ./nix/quietbook-pkg.nix (removeAttrs args [ "pkgs" ]);
 
-      packages = forAllSystems (pkgs: rec {
-        quietbook = self.lib.mkQuietbookPackage { inherit pkgs; };
-        default = quietbook;
-      });
-
-      apps = forAllSystems (pkgs: {
-        default = {
-          type = "app";
-          program = nixpkgs.lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.quietbook;
-          meta.description = "Run QuietBook";
+      # A NixOS system with QuietBook built the same two ways:
+      #   mkQuietbookSystem {
+      #     system = "x86_64-linux";
+      #     modules = [ ./nixos/images/iso.nix ];
+      #     distTarball = ./quietbook-dist.tar.gz;
+      #   }
+      lib.mkQuietbookSystem =
+        {
+          system,
+          modules,
+          distTarball ? null,
+        }:
+        nixpkgs.lib.nixosSystem {
+          modules = modules ++ [
+            (
+              { pkgs, ... }:
+              {
+                nixpkgs.hostPlatform = system;
+                services.quietbook.package = self.lib.mkQuietbookPackage { inherit pkgs distTarball; };
+              }
+            )
+          ];
         };
-      });
+
+      nixosConfigurations = {
+        quietbook-iso = self.lib.mkQuietbookSystem {
+          system = "x86_64-linux";
+          modules = [ ./nixos/images/iso.nix ];
+        };
+        quietbook-vm = self.lib.mkQuietbookSystem {
+          system = "x86_64-linux";
+          modules = [ ./nixos/images/vm.nix ];
+        };
+        quietbook-rpi = self.lib.mkQuietbookSystem {
+          system = "aarch64-linux";
+          modules = [ ./nixos/images/rpi.nix ];
+        };
+      };
+
+      packages =
+        nixpkgs.lib.recursiveUpdate
+          (forAllSystems (pkgs: rec {
+            quietbook = self.lib.mkQuietbookPackage { inherit pkgs; };
+            default = quietbook;
+          }))
+          {
+            x86_64-linux = {
+              iso = self.nixosConfigurations.quietbook-iso.config.system.build.isoImage;
+              vm = self.nixosConfigurations.quietbook-vm.config.system.build.vm;
+            };
+            aarch64-linux.rpi-sd = self.nixosConfigurations.quietbook-rpi.config.system.build.sdImage;
+          };
+
+      apps =
+        nixpkgs.lib.recursiveUpdate
+          (forAllSystems (pkgs: {
+            default = {
+              type = "app";
+              program = nixpkgs.lib.getExe self.packages.${pkgs.stdenv.hostPlatform.system}.quietbook;
+              meta.description = "Run QuietBook";
+            };
+          }))
+          {
+            x86_64-linux.vm = {
+              type = "app";
+              program = nixpkgs.lib.getExe self.packages.x86_64-linux.vm;
+              meta.description = "Run the QuietBook appliance in QEMU";
+            };
+          };
 
       # Import `default` for the whole appliance, then set services.quietbook.enable = true.
       nixosModules = {
@@ -54,6 +111,11 @@
           pkgs = nixpkgs.legacyPackages.${system};
           modules = [ self.nixosModules.default ];
         };
+        images = import ./nixos/tests/images.nix {
+          pkgs = nixpkgs.legacyPackages.${system};
+          configurations = self.nixosConfigurations;
+        };
+        install = import ./nixos/tests/install.nix { pkgs = nixpkgs.legacyPackages.${system}; };
       });
 
       devShells = forAllSystems (

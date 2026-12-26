@@ -63,24 +63,7 @@ let
           config.systemd.tmpfiles.rules
       )
     );
-  offline =
-    config:
-    !config.networking.networkmanager.enable
-    && !config.networking.wireless.enable
-    && !config.networking.dhcpcd.enable
-    && !config.networking.useDHCP
-    && !config.hardware.bluetooth.enable
-    && !config.services.avahi.enable
-    && !config.services.openssh.enable
-    && !config.services.timesyncd.enable
-    && config.networking.firewall.enable
-    && config.networking.firewall.allowedTCPPorts == [ ]
-    && config.networking.firewall.allowedUDPPorts == [ ]
-    && lib.all (name: lib.elem name config.boot.blacklistedKernelModules) [
-      "iwlwifi"
-      "e1000e"
-      "btusb"
-    ];
+  offline = import ./offline.nix { inherit lib; };
   # Whether the options are accepted, including the modules' assertions.
   accepts =
     quietbook:

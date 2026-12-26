@@ -34,11 +34,11 @@ dist: ## Build the release tarball
 	bazel build --config=release //quietbook:quietbook_tarball
 
 .PHONY: nix-iso
-nix-iso: ## Build the live USB image (needs flake.nix)
+nix-iso: ## Build the live USB image
 	nix build .#iso
 
 .PHONY: nix-vm
-nix-vm: ## Run the QEMU VM (needs flake.nix)
+nix-vm: ## Run the QEMU VM
 	nix run .#vm
 
 .PHONY: clean
