@@ -24,6 +24,32 @@
 (define (field name) (cdr (assq name (room-logic-state-summary logic))))
 (define (circuit) (room-logic-circuit logic))
 
+;; Pointer helpers using the extended 10-element shape:
+;; (x y dx dy click? pan-drag? wheel left-down? left-released? right-click?)
+(define (move! at) (point! (list (car at) (cdr at) 0 0 #f #f 0 #f #f #f)))
+(define (press-at! at) (point! (list (car at) (cdr at) 0 0 #t #f 0 #t #f #f)))
+(define (drag-at! at dx dy) (point! (list (car at) (cdr at) dx dy #f #f 0 #t #f #f)))
+(define (release-at! at) (point! (list (car at) (cdr at) 0 0 #f #f 0 #f #t #f)))
+(define (lclick-at! at) (press-at! at) (release-at! at))
+(define (rpress-at! at) (point! (list (car at) (cdr at) 0 0 #f #t 0 #f #f #t)))
+(define (rdrag-at! at dx dy) (point! (list (car at) (cdr at) dx dy #f #t 0 #f #f #f)))
+(define (rrelease-at! at) (point! (list (car at) (cdr at) 0 0 #f #f 0 #f #f #f)))
+(define (rclick-at! at) (rpress-at! at) (rrelease-at! at))
+
+(define (find-target action . arg)
+  (let ((want-arg (and (pair? arg) (car arg))))
+    (let loop ((ts (room-logic-targets logic)))
+      (cond ((null? ts) (error "no such target" action arg))
+            ((and (eq? (list-ref (car ts) 4) action)
+                  (or (null? arg)
+                      (equal? (list-ref (car ts) 5) want-arg)))
+             (let ((t (car ts)))
+               (cons (+ (car t) (/ (list-ref t 2) 2.0))
+                     (+ (cadr t) (/ (list-ref t 3) 2.0)))))
+            (else (loop (cdr ts)))))))
+
+(define (on-grid? v) (= (modulo (exact (round v)) 20) 0))
+
 ;; The id of the node with this label.
 (define (labeled label)
   (let loop ((nodes (circuit-nodes (circuit))))
@@ -31,6 +57,41 @@
           ((equal? (node-label (car nodes)) label) (node-id (car nodes)))
           (else (loop (cdr nodes))))))
 (define (lit label) (if (circuit-node-output (circuit) (labeled label)) 1 0))
+
+(define (find-wire-between from-id to-id)
+  (let loop ((ws (circuit-wires (circuit))))
+    (cond ((null? ws) #f)
+          ((and (= (wire-from-node (car ws)) from-id)
+                (= (wire-to-node (car ws)) to-id))
+           (car ws))
+          (else (loop (cdr ws))))))
+
+(define (wire-mid-screen w)
+  (let* ((pts (wire-points w))
+         (a (car pts))
+         (b (cadr pts)))
+    (room-logic-world->screen logic (/ (+ (car a) (car b)) 2.0) (/ (+ (cdr a) (cdr b)) 2.0))))
+
+(define (node-width-for n)
+  (case (node-kind n)
+    ((MUX2 MUX4 DEC2) 100.0)
+    ((DEC3) 120.0)
+    ((RAM) 180.0)
+    (else 80.0)))
+
+(define (node-pin-world id dir pin)
+  (let* ((n (circuit-find-node (circuit) id))
+         (kind (node-kind n))
+         (gates '(AND OR NAND NOR XOR XNOR)))
+    (if (= dir 1)
+        (cons (+ (node-x n) (node-width-for n))
+              (+ (node-y n) (if (or (memq kind gates) (eq? kind 'MUX2)) 40.0 20.0)))
+        (cons (node-x n)
+              (+ (node-y n) (if (memq kind gates) (+ 20.0 (* 40.0 pin)) 20.0))))))
+
+(define (pin-screen id dir pin)
+  (let ((p (node-pin-world id dir pin)))
+    (room-logic-world->screen logic (car p) (cdr p))))
 
 ;; Sets two switches with the keyboard, starting from the first switch, then reads the lights.
 (define (truth-table a b lights)
@@ -97,14 +158,14 @@
                  (loop (cdr parts) rest)))))))
 
 (define (box n)
-  (list (node-x n) (node-y n) (+ (node-x n) 80) (+ (node-y n) (if (memq (node-kind n) '(AND OR XOR NOR)) 80 40))))
+  (list (node-x n) (node-y n) (+ (node-x n) 80) (+ (node-y n) (if (memq (node-kind n) '(AND OR XOR NAND NOR)) 80 40))))
 
-;; Whether every part is inside the canvas.
+;; Whether every part is inside the canvas (below header + ribbon + palette = 128 px).
 (define (all-shown?)
   (let loop ((nodes (circuit-nodes (circuit))))
     (or (null? nodes)
         (let ((at (room-logic-world->screen logic (node-x (car nodes)) (node-y (car nodes)))))
-          (and (< 0 (car at) (km/width)) (< 88 (cdr at) (km/height)) (loop (cdr nodes)))))))
+          (and (< 0 (car at) (km/width)) (< 128 (cdr at) (km/height)) (loop (cdr nodes)))))))
 
 (for-each (lambda (key number name running?)
             (press! key)
@@ -175,7 +236,7 @@
 (press! #\w)
 (check "W again" (field 'waveform?) #f)
 
-;;; New gates
+;;; New gates (G places the selected palette kind, defaulting to AND)
 
 (press! #\1)
 (define (touch? a b)
@@ -185,16 +246,22 @@
       (and (let loop ((rest (cdr nodes)))
              (or (null? rest) (and (not (touch? (box (car nodes)) (box (car rest)))) (loop (cdr rest)))))
            (clear? (cdr nodes)))))
-(let loop ((n 0)) (when (< n 7) (press! #\g) (loop (+ n 1))))
-(check "G" (field 'node-count) 15)
-(check "the next gate each time" (map node-kind (list-tail (circuit-nodes (circuit)) 8)) '(AND OR NOT XOR INPUT OUTPUT AND))
+(press! #\g)
+(check "G defaults to AND" (node-kind (list-ref (circuit-nodes (circuit)) 8)) 'AND)
+(for-each (lambda (kind)
+            (lclick-at! (find-target 'palette kind))
+            (press! #\g))
+          '(OR NOT XOR INPUT OUTPUT AND))
+(check "G with palette" (field 'node-count) 15)
+(check "G places selected palette kinds" (map node-kind (list-tail (circuit-nodes (circuit)) 8))
+       '(AND OR NOT XOR INPUT OUTPUT AND))
 (check "gates never touch" (clear? (circuit-nodes (circuit))) #t)
 (press! key-tab) (press! key-tab)
 (check "Tab reaches a new switch" (field 'switch) "IN")
 (let loop ((n 0)) (when (< n 100) (press! #\g) (loop (+ n 1))))
 (check "gates are bounded" (< (field 'node-count) 100) #t)
 
-;;; The pointer: (x y dx dy click? drag? wheel)
+;;; Legacy 7-element pointer: (x y dx dy click? drag? wheel)
 
 (press! #\1)
 (define (center label)
@@ -210,6 +277,8 @@
 (check "drag to pan" (list (- (car (center "SWITCH B")) (car start)) (- (cdr (center "SWITCH B")) (cdr start))) '(30.0 -20.0))
 (point! (list 600 10 30 -20 #f #t 0))
 (check "the ribbon is not the canvas" (- (car (center "SWITCH B")) (car start)) 30.0)
+(point! (list 600 105 30 -20 #f #t 0))
+(check "the palette is not the canvas" (- (car (center "SWITCH B")) (car start)) 30.0)
 (press! #\r)
 (check "R" (center "SWITCH B") start)
 (define (zoom) (/ (- (car (center "NOT A")) (car (center "SWITCH A"))) 400))
@@ -218,6 +287,241 @@
 (check "zoom keeps the place under the pointer" (< (abs (- (car (center "SWITCH B")) (car start))) 0.01) #t)
 (let loop ((n 0)) (when (< n 90) (point! (list (car start) (cdr start) 0 0 #f #f -1)) (loop (+ n 1))))
 (check "zoom out" (< 0.249 (zoom) 0.251) #t)
+
+;;; Palette buttons, click-to-place, and drag-and-drop
+
+(press! #\1)
+(check "palette has all 8 gates"
+       (let loop ((ts (room-logic-targets logic)) (acc '()))
+         (if (null? ts)
+             (reverse acc)
+             (loop (cdr ts) (if (eq? (list-ref (car ts) 4) 'palette)
+                                (cons (list-ref (car ts) 5) acc)
+                                acc))))
+       '(INPUT OUTPUT NOT AND OR XOR NAND CLOCK))
+
+(lclick-at! (find-target 'palette 'XOR))
+(check "click XOR selects tool" (room-logic-tool logic) 'XOR)
+(move! '(1120 . 420))
+(room-logic-draw logic) ; ghost gate preview
+(lclick-at! '(1120 . 420))
+(let ((id (room-logic-selected-node logic)))
+  (check "click canvas places XOR" (and id (circuit-node-kind (circuit) id)) 'XOR)
+  (check "placed XOR snapped to 20px grid"
+         (list (on-grid? (circuit-node-x (circuit) id)) (on-grid? (circuit-node-y (circuit) id)))
+         '(#t #t)))
+(lclick-at! (find-target 'palette 'XOR))
+(check "click XOR again clears tool" (room-logic-tool logic) #f)
+
+(lclick-at! (find-target 'palette 'NAND))
+(check "select NAND" (room-logic-tool logic) 'NAND)
+(press! key-escape)
+(check "Escape clears tool" (room-logic-tool logic) #f)
+
+(lclick-at! (find-target 'palette 'CLOCK))
+(check "select CLOCK" (room-logic-tool logic) 'CLOCK)
+(let ((before (field 'node-count)))
+  (rclick-at! (center "NOT"))
+  (check "right-click clears tool without deleting"
+         (list (room-logic-tool logic) (field 'node-count))
+         (list #f before)))
+
+;; Drag directly from NAND palette button onto empty canvas
+(press-at! (find-target 'palette 'NAND))
+(drag-at! '(1120 . 260) 20 120)
+(room-logic-draw logic) ; floating/ghost preview during drag
+(release-at! '(1120 . 260))
+(let ((id (room-logic-selected-node logic)))
+  (check "drag NAND drops NAND gate" (and id (circuit-node-kind (circuit) id)) 'NAND)
+  (check "dragged NAND snapped to 20px grid"
+         (list (on-grid? (circuit-node-x (circuit) id)) (on-grid? (circuit-node-y (circuit) id)))
+         '(#t #t))
+  (check "drag drop clears tool" (room-logic-tool logic) #f))
+
+;;; Ribbon pills
+
+(for-each (lambda (n)
+            (lclick-at! (find-target 'preset n))
+            (check (string-append "preset pill " (number->string n)) (field 'preset) n))
+          '(1 2 3 4 5 6 7))
+(lclick-at! (find-target 'preset 1))
+(check "preset pill 1 starts paused" (field 'running?) #f)
+(lclick-at! (find-target 'toggle-run))
+(check "Play pill starts running" (field 'running?) #t)
+(lclick-at! (find-target 'toggle-run))
+(check "Pause pill pauses" (field 'running?) #f)
+(let ((before (field 'tick-count)))
+  (lclick-at! (find-target 'step))
+  (check "Step pill ticks +1" (field 'tick-count) (+ before 1)))
+(lclick-at! (find-target 'toggle-wave))
+(check "Wave pill opens waveform" (field 'waveform?) #t)
+(lclick-at! (find-target 'toggle-wave))
+(check "Wave pill closes waveform" (field 'waveform?) #f)
+(let ((before (center "SWITCH B")))
+  (point! '(600 400 45 -25 #f #t 0))
+  (check "camera moved before Fit" (not (equal? (center "SWITCH B") before)) #t)
+  (lclick-at! (find-target 'fit))
+  (check "Fit pill restores view" (center "SWITCH B") before))
+
+;;; Hover feedback
+
+(press! #\1)
+(let* ((a-id (labeled "SWITCH A"))
+       (not-id (labeled "NOT"))
+       (not-light-id (labeled "NOT A"))
+       (w (find-wire-between not-id not-light-id)))
+  (move! (pin-screen a-id 1 0))
+  (check "hover output pin"
+         (let ((hp (room-logic-hover-pin logic))) (and hp (list (car hp) (cadr hp) (list-ref hp 2))))
+         (list a-id 1 0))
+  (room-logic-draw logic)
+  (move! (pin-screen not-id 0 0))
+  (check "hover input pin"
+         (let ((hp (room-logic-hover-pin logic))) (and hp (list (car hp) (cadr hp) (list-ref hp 2))))
+         (list not-id 0 0))
+  (move! (wire-mid-screen w))
+  (check "hover wire" (room-logic-hover-wire logic) (wire-id w))
+  (room-logic-draw logic)
+  (move! '(600 . 105))
+  (check "palette strip clears hover" (list (room-logic-hover-pin logic) (room-logic-hover-wire logic)) '(#f #f)))
+
+;;; Pin-to-pin wiring (forward, reverse, incompatible)
+
+(press! #\1)
+;; Pan existing Light Switch circuit left so the right half of canvas is wide open.
+(point! '(600 400 -600 0 #f #t 0))
+(lclick-at! (find-target 'palette 'INPUT))
+(lclick-at! '(640 . 300))
+(define wire-in-id (room-logic-selected-node logic))
+(lclick-at! (find-target 'palette 'NOT))
+(lclick-at! '(860 . 300))
+(define wire-not-id (room-logic-selected-node logic))
+(lclick-at! (find-target 'palette 'OUTPUT))
+(lclick-at! '(1080 . 300))
+(define wire-out-id (room-logic-selected-node logic))
+(lclick-at! (find-target 'palette 'OUTPUT)) ; clears active tool
+
+(let ((wires-before (field 'wire-count)))
+  ;; Forward: output pin of INPUT -> input pin of NOT
+  (press-at! (pin-screen wire-in-id 1 0))
+  (drag-at! (pin-screen wire-not-id 0 0) 20 0)
+  (room-logic-draw logic) ; live orthogonal wire preview
+  (release-at! (pin-screen wire-not-id 0 0))
+  (check "forward pin-to-pin adds wire" (field 'wire-count) (+ wires-before 1))
+  (check "forward wire orthogonal" (circuit-all-wires-orthogonal? (circuit)) #t)
+  ;; Reverse: input pin of OUTPUT -> output pin of NOT
+  (press-at! (pin-screen wire-out-id 0 0))
+  (drag-at! (pin-screen wire-not-id 1 0) -20 0)
+  (room-logic-draw logic)
+  (release-at! (pin-screen wire-not-id 1 0))
+  (check "reverse pin-to-pin adds wire" (field 'wire-count) (+ wires-before 2))
+  (check "reverse wire orthogonal" (circuit-all-wires-orthogonal? (circuit)) #t)
+  (check "wired NOT settles HIGH when INPUT is LOW" (circuit-node-output (circuit) wire-out-id) #t)
+  ;; Toggle our new INPUT switch and verify OUTPUT flips LOW
+  (lclick-at! (room-logic-world->screen logic (+ (circuit-node-x (circuit) wire-in-id) 40)
+                                        (+ (circuit-node-y (circuit) wire-in-id) 20)))
+  (check "wired NOT settles LOW when INPUT is HIGH" (circuit-node-output (circuit) wire-out-id) #f)
+  ;; Incompatible: output pin -> output pin creates no wire
+  (press-at! (pin-screen wire-in-id 1 0))
+  (drag-at! (pin-screen wire-not-id 1 0) 10 0)
+  (release-at! (pin-screen wire-not-id 1 0))
+  (check "incompatible output-to-output rejected" (field 'wire-count) (+ wires-before 2)))
+
+;;; Click vs drag on INPUT switch and node dragging with wire re-routing
+
+(press! #\1)
+(let* ((a-id (labeled "SWITCH A"))
+       (orig-x (circuit-node-x (circuit) a-id))
+       (orig-y (circuit-node-y (circuit) a-id))
+       (a-center (center "SWITCH A")))
+  ;; Small jitter (< 5 px) toggles switch without moving it
+  (press-at! a-center)
+  (drag-at! (cons (+ (car a-center) 2) (+ (cdr a-center) 2)) 2 2)
+  (release-at! (cons (+ (car a-center) 2) (+ (cdr a-center) 2)))
+  (check "small press-release toggles INPUT"
+         (list (field 'switch-on?) (circuit-node-x (circuit) a-id) (circuit-node-y (circuit) a-id))
+         (list #t orig-x orig-y))
+  ;; Larger drag (>= 5 px) moves node snapped to 20px grid WITHOUT toggling switch
+  (press-at! a-center)
+  (drag-at! (cons (+ (car a-center) 60) (+ (cdr a-center) 40)) 60 40)
+  (release-at! (cons (+ (car a-center) 60) (+ (cdr a-center) 40)))
+  (let ((nx (circuit-node-x (circuit) a-id))
+        (ny (circuit-node-y (circuit) a-id)))
+    (check "drag does not toggle INPUT" (field 'switch-on?) #t)
+    (check "drag moves INPUT" (or (not (= nx orig-x)) (not (= ny orig-y))) #t)
+    (check "dragged INPUT snapped to 20px grid" (list (on-grid? nx) (on-grid? ny)) '(#t #t))
+    (check "re-routed wires stay orthogonal" (circuit-all-wires-orthogonal? (circuit)) #t)
+    (let ((want-out (node-pin-world a-id 1 0)))
+      (for-each (lambda (w)
+                  (when (= (wire-from-node w) a-id)
+                    (check "re-routed wire starts at moved pin" (car (wire-points w)) want-out)))
+                (circuit-node-connected-wires (circuit) a-id)))))
+
+;;; Selection, deletion, and right-drag pan vs right-click delete
+
+(press! #\1)
+(let* ((not-id (labeled "NOT"))
+       (not-center (center "NOT")))
+  (lclick-at! not-center)
+  (check "click node selects it" (room-logic-selected-node logic) not-id)
+  (press! key-delete)
+  (check "Delete removes selected node and wires"
+         (list (field 'node-count) (field 'wire-count) (room-logic-selected-node logic))
+         '(7 6 #f)))
+
+;; Click wire & Backspace
+(let* ((and-id (labeled "AND"))
+       (and-light-id (labeled "A AND B"))
+       (w (find-wire-between and-id and-light-id))
+       (wires-before (field 'wire-count)))
+  (lclick-at! (wire-mid-screen w))
+  (check "click wire selects it"
+         (list (room-logic-selected-wire logic) (room-logic-selected-node logic))
+         (list (wire-id w) #f))
+  (press! key-backspace)
+  (check "Backspace removes selected wire"
+         (list (field 'wire-count) (room-logic-selected-wire logic))
+         (list (- wires-before 1) #f)))
+
+;; Delete ribbon pill on focused INPUT switch updates focus
+(lclick-at! (center "SWITCH A"))
+(check "selected SWITCH A" (field 'switch) "SWITCH A")
+(lclick-at! (find-target 'delete))
+(check "Delete pill removes SWITCH A and updates focus" (field 'switch) "SWITCH B")
+
+;; Stationary right-click on node and wire deletes them; right-drag pans without deleting
+(press! #\1)
+(let* ((or-id (labeled "OR"))
+       (or-light-id (labeled "A OR B"))
+       (or-wire (find-wire-between or-id or-light-id))
+       (before-nodes (field 'node-count))
+       (before-wires (field 'wire-count))
+       (start-b (center "SWITCH B")))
+  (rpress-at! (center "SWITCH B"))
+  (rdrag-at! (cons (+ (car start-b) 30) (+ (cdr start-b) 10)) 30 10)
+  (rrelease-at! (cons (+ (car start-b) 30) (+ (cdr start-b) 10)))
+  (check "right-drag pans without deleting"
+         (list (field 'node-count)
+               (field 'wire-count)
+               (- (car (center "SWITCH B")) (car start-b))
+               (- (cdr (center "SWITCH B")) (cdr start-b)))
+         (list before-nodes before-wires 30.0 10.0))
+  (rclick-at! (wire-mid-screen or-wire))
+  (check "stationary right-click deletes wire" (field 'wire-count) (- before-wires 1))
+  (rclick-at! (center "OR"))
+  (check "stationary right-click deletes node" (circuit-find-node (circuit) or-id) #f))
+
+;; Deleting all nodes + Fit + draw does not crash
+(press! #\1)
+(let loop ()
+  (let ((ns (circuit-nodes (circuit))))
+    (when (pair? ns)
+      (lclick-at! (room-logic-world->screen logic (+ (node-x (car ns)) 40) (+ (node-y (car ns)) 20)))
+      (lclick-at! (find-target 'delete))
+      (loop))))
+(check "all nodes deleted" (field 'node-count) 0)
+(lclick-at! (find-target 'fit))
+(room-logic-draw logic)
 
 ;; Draw every frame, so that --capture shows the room.
 (press! #\1)
