@@ -66,6 +66,54 @@
 (check "big" (kind "999999999999999 * 999999999999999") 'math)
 (check "pure" (play-normalize-math "cat" play-vocabulary) #f)
 
+;;; Counting things
+
+;; What a line shows and says. `shown` is the picture, or (count picture) for each different thing.
+(define (counted text)
+  (let* ((result (look text)) (things (field 'things result)))
+    (list (field 'kind result) (if things (map (lambda (thing) (list (car thing) (cadr thing))) things) (field 'icon result))
+          (field 'value result) (and (eq? (field 'kind result) 'math) (play-caption result)) (play-spoken-text result))))
+(define (check-counted text shown value caption . speech)
+  (check text (counted text) (list 'math shown value caption (if (pair? speech) (car speech) caption))))
+(for-each (lambda (text) (check-counted text 'dog 3 "3 dogs"))
+          '("3 x dog" "dog x 3" "3 * dog" "3 times dog" "dog times three" "3 dogs" "3 dog" "three dogs" "Three x Dog"
+            "dogs x 3" "3 x dgo" "dgo x 3" "3x dog"))
+(check-counted "a dog" 'dog 1 "1 dog")
+(check-counted "1 dogs" 'dog 1 "1 dog")
+(check-counted "one dog" 'dog 1 "1 dog")
+(check-counted "an apple" 'apple 1 "1 apple")
+(check-counted "a big dog" 'dog 1 "1 big dog")
+(check-counted "2 fish" 'fish 2 "2 fish")
+(check-counted "fishes x 2" 'fish 2 "2 fish")
+(check-counted "3 stars" 'star 3 "3 stars")
+(check-counted "3 x strs" 'star 3 "3 stars")
+(check-counted "0 x dog" 'dog 0 "0 dogs")
+(check-counted "dog x zero" 'dog 0 "0 dogs")
+(check-counted "24 x dog" 'dog 24 "24 dogs")
+(check-counted "dog x 30" 'dog 30 "30 dogs")
+(check-counted "5000 x dog" 'dog 5000 "5000 dogs")
+(check-counted "dog + dog" 'dog 2 "1 + 1 = 2 dogs" "1 plus 1 is 2 dogs")
+(check-counted "3 dogs - dog" 'dog 2 "3 - 1 = 2 dogs" "3 minus 1 is 2 dogs")
+(check-counted "2 x 3 stars" 'star 6 "2 x 3 = 6 stars" "2 times 3 is 6 stars")
+(check-counted "2 x 3 x star" 'star 6 "2 x 3 = 6 stars" "2 times 3 is 6 stars")
+(check-counted "3 x 4" #f 12 "3 x 4 = 12" "3 times 4 is 12")
+(check-counted "2 dogs + 3 cats" '((2 dog) (3 cat)) 5 "2 dogs and 3 cats, 5 in all")
+(check-counted "dog x 2 + three x caat" '((2 dog) (3 cat)) 5 "2 dogs and 3 cats, 5 in all")
+(check-counted "a dog and a cat" '((1 dog) (1 cat)) 2 "1 dog and 1 cat, 2 in all")
+(check-counted "2 x 2 dogs + cat + 0 fish" '((4 dog) (1 cat) (0 fish)) 5 "4 dogs, 1 cat and 0 fish, 5 in all")
+(check-counted "20 dogs + 30 cats" '((20 dog) (30 cat)) 50 "20 dogs and 30 cats, 50 in all")
+(check-counted "2 red fish + 3 blue fish" '((2 fish) (3 fish)) 5 "2 red fish and 3 blue fish, 5 in all")
+(check "grids" (map (lambda (text) (field 'grid (look text))) '("2 x 3 stars" "two x three stars" "2 x 3 x star" "3 x dog"))
+       '((2 . 3) (2 . 3) (2 . 3) #f))
+(check "still sentences"
+       (map (lambda (text) (fields '(kind pictures) text)) '("dog x cat" "dog - cat" "dog / 2" "a cat in the hat" "x" "3 x zzzz"))
+       '((sentence (dog cat)) (sentence (dog cat)) (sentence (dog)) (sentence (cat)) (sentence ()) (sentence ())))
+(check "number words"
+       (map value '("zero" "one" "two" "three" "four" "five" "six" "seven" "eight" "nine" "ten" "eleven" "twelve" "thirteen"
+                    "fourteen" "fifteen" "sixteen" "seventeen" "eighteen" "nineteen" "twenty" "two plus three"))
+       '(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 5))
+(check "three is not a tree" (field 'pictures (look "i see three dogs")) '(dog))
+
 ;;; Patterns
 
 (define (pattern text) (let ((p (play-detect-pattern text))) (and p (list (field 'step p) (field 'next p)))))
@@ -76,6 +124,7 @@
 (check "same" (pattern "3 3 3") '(0 (3 3 3)))
 (check "halves" (pattern "0.5 1 1.5") '(1/2 (2 5/2 3)))
 (check "no pattern" (map pattern '("2 4" "2 4 7" "2 4 6 cats" "" "2 - 4 - 6")) '(#f #f #f #f #f))
+(check "number words in a pattern" (pattern "two four 6") '(2 (8 10 12)))
 (check "evaluate" (fields '(kind step next) "2 4 6 8") '(pattern 2 (10 12 14)))
 
 ;;; Speech
@@ -148,6 +197,16 @@
 (check "unknown pictures become a heart" (family "biscit") '("biscuit" heart))
 (check "two words" (family "aunt seu") '("aunt sue" sun))
 (check "as a noun" (begin (run! "2 rexs") (field 'icon (room-play-result play))) 'dino)
+(define (plurals . words)
+  (let ((vocab (append (map (lambda (word) (cons word 'heart)) words) play-vocabulary)))
+    (map (lambda (word)
+           (let ((caption (play-caption (play-evaluate-input (string-append word " x 2") vocab))))
+             ;; What we say can be typed back.
+             (check caption (play-caption (play-evaluate-input caption vocab)) caption)
+             caption))
+         words)))
+(check "plurals" (plurals "cherry" "baby" "monkey" "box" "bus" "mouse" "aunt sue" "cheerios" "goldfish")
+       '("2 cherries" "2 babies" "2 monkeys" "2 boxes" "2 buses" "2 mice" "2 aunt sues" "2 cheerios" "2 goldfish"))
 (room-play-merge-custom-words! play '(("rex" . "dog") 5 ("" . "sun") (7 . 8) "momo" ("cat" "dog")))
 (check "replaced, skipped, and bare" (summary) "input=\"2 rexs\" kind=math word=- value=2 custom=6 recent=5")
 (check "replaced" (family "rex") '("rex" dog))
@@ -208,7 +267,8 @@
           (append (map car play-vocabulary)
                   '("0" "1" "24" "24 cats" "1 x 24" "24 x 1 stars" "25" "347" "999" "1000" "10 / 4" "10 / 3" "-7" "2 4 6 8" "10 8 6"
                     "1 2 3 4 5 6 7 8 9 10 11 12 13" "100000000000 200000000000 300000000000"
-                    "999999999999999 * 999999999999999" "the cat and the dog" "hello there" "10 / 0")))
+                    "999999999999999 * 999999999999999" "the cat and the dog" "hello there" "10 / 0"
+                    "0 x dog" "dog x 3" "dog x 30" "2 dogs + 3 cats" "20 dogs + 30 cats" "2000 dogs + 3 cats")))
 (set! play (room-play-init))
 (room-play-draw play)
 
