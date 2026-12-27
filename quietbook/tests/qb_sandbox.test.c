@@ -2,6 +2,7 @@
 #define SUMMA_TEST_IMPLEMENTATION
 #include <math.h>
 #include <quietbook/qb_sandbox.h>
+#include <quietbook/qb_sfx.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -277,8 +278,34 @@ static void test_music_and_speech(void) {
         SUMMA_TEST_ASSERT_EQ_STR("2.5", ops[2].text);
         SUMMA_TEST_ASSERT(strlen(ops[3].text) == 254u); /* never half a character */
 
+        /* Every instrument and drum on the shared list works by name. */
+        SUMMA_TEST_ASSERT(qb_sandbox_eval(sb, "(note 'c4 1 'flute) (note 60 2 \"Steel-Drum\")", true));
+        SUMMA_TEST_ASSERT(audio_count(sb) == 2u);
+        SUMMA_TEST_ASSERT(ops[0].midi_note == 60 && near(ops[0].duration_sec, 1.0));
+        SUMMA_TEST_ASSERT_EQ_STR("flute", ops[0].name);
+        SUMMA_TEST_ASSERT_EQ_STR("steel-drum", ops[1].name);
+        const size_t instruments  = qb_sfx_instrument_count();
+        const size_t names        = instruments + qb_sfx_drum_count();
+        char         source[2048] = {};
+        size_t       used         = 0u;
+        for (size_t i = 0u; i < names && used < sizeof(source); ++i) {
+            const char* const name = i < instruments ? qb_sfx_instrument_name(i) : qb_sfx_drum_name(i - instruments);
+            used += (size_t)snprintf(
+                source + used, sizeof(source) - used, i < instruments ? "(note 'c4 1 '%s) " : "(drum '%s) ", name);
+        }
+        SUMMA_TEST_ASSERT_MSG(qb_sandbox_eval(sb, source, true), source);
+        SUMMA_TEST_ASSERT(audio_count(sb) == names);
+        for (size_t i = 0u; i < names; ++i)
+            SUMMA_TEST_ASSERT_EQ_STR(i < instruments ? qb_sfx_instrument_name(i) : qb_sfx_drum_name(i - instruments),
+                                     ops[i].name);
+
         qb_sandbox_clear_audio_ops(sb);
         SUMMA_TEST_ASSERT(audio_count(sb) == 0u);
+        expect_error(sb, "(note 'c4 1 'kazoo)", "I don't know the instrument kazoo");
+        expect_error(sb, "(note 'c4 1 'kazoo)", "steel-drum");
+        expect_error(sb, "(note 'c4 1 7)", "(note 'c4 1 'flute)");
+        expect_error(sb, "(note 'c4 'flute)", "(note 'c4 1 'flute)");
+        expect_error(sb, "(drum 'kazoo)", "cowbell");
         expect_error(sb, "(note 'h4)", "(note 'c4)");
         expect_error(sb, "(note \"c\")", "(note 'c4)");
         expect_error(sb, "(drum 'kazoo)", "bongo");

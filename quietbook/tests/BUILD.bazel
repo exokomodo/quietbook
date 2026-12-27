@@ -33,6 +33,7 @@ cc_test(
     copts = QUIETBOOK_COPTS,
     deps = [
         "//quietbook:qb_sandbox",
+        "//quietbook:qb_sfx",
         "@summa//:summa",
     ],
 )

@@ -245,11 +245,18 @@ static void test_input_sound_and_speech(void) {
         expect(host, "(qb/speak! \"hello\")", "#t");
         expect(host, "(qb/sfx-note! \"bell\" 60 0.5 0.5)", "#t");
         expect(host, "(qb/sfx-drum! 'kick 1)", "#t");
+        expect(host, "(qb/sfx-prepare! \"flute\" 60 0.5)", "#t");
+        SUMMA_TEST_ASSERT(qb_sfx_notes_made(host->sfx) == 0u);
+        expect(host, "(car (qb/instruments))", "(\"Keys\" \"piano\" \"organ\" \"accordion\")");
+        expect(host, "(length (qb/instruments))", "5");
+        expect(host, "(car (qb/drums))", "\"kick\"");
+        expect(host, "(length (qb/drums))", "10");
         for (size_t i = 0u; i < KM_AUDIO_MAX_VOICES; ++i)
             SUMMA_TEST_ASSERT(!host->engine.audio.voices[i].active);
         expect_error(host, "(qb/speak! 5)");
         expect_error(host, "(qb/sfx-note! \"bell\" \"loud\" 0.5 0.5)");
         expect_error(host, "(qb/sfx-drum! \"kick\")");
+        expect_error(host, "(qb/sfx-prepare! \"flute\" 60)");
     }
 }
 
@@ -271,6 +278,8 @@ static void test_sound_when_not_headless(void) {
                     km_cartridge_load_cstr(host->ui_cart, "(import (scheme base) (quietbook host))", err, sizeof(err));
     SUMMA_TEST_ASSERT_MSG(ok, err);
     if (ok) {
+        expect(host, "(qb/sfx-prepare! \"flute\" 60 0.5)", "#t");
+        SUMMA_TEST_ASSERT(active_voices(host) == 0u && qb_sfx_notes_made(host->sfx) == 1u);
         expect(host, "(qb/sfx-note! \"bell\" 1e300 0.5 0.5)", "#t");
         SUMMA_TEST_ASSERT(active_voices(host) == 1u);
         km_audio_stop_all(&host->engine.audio);
