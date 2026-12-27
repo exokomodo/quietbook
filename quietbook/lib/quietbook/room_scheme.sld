@@ -8,6 +8,7 @@
           room-scheme-repl-cursor room-scheme-selection room-scheme-editor-scroll room-scheme-console-scroll
           room-scheme-targets
           room-scheme-close-functions! room-scheme-functions room-scheme-function room-scheme-functions-targets
+          room-scheme-suggestions room-scheme-suggestion room-scheme-suggestion-targets room-scheme-close-suggestions!
           scheme-starters scheme-find-matching-paren scheme-friendly-error)
   (import (scheme base) (scheme inexact)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input)
@@ -292,12 +293,12 @@
     ;; `outcome` is the last (qb/sandbox-result), or #f, and `ops` and `gates` are what it left behind.
     ;; `seen` is the number of the last program that finished, while `running?` is waiting for a later one.
     ;; Syntax tokens and undefined-symbol spans are cached against the buffer line vectors via `eq?`.
-    ;; `panel` is the open Functions panel, or #f.
+    ;; `panel` is the open Functions panel, or #f, and `menu` is the open list of suggestions, or #f.
     (define-record-type <studio>
       (make-studio profile title editor others match focus prompt history recalled running? seen outcome ops gates
                    shortcut? message message-time
                    cached-lines editor-tokens undef-spans cached-repl-lines repl-tokens
-                   sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel)
+                   sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel menu)
       studio?
       (profile profile)
       (title room-scheme-title set-title!)
@@ -326,7 +327,8 @@
       (drag-skip drag-skip set-drag-skip!)
       (editor-scrolled? editor-scrolled? set-editor-scrolled?!)
       (console-scroll room-scheme-console-scroll set-console-scroll!)
-      (panel panel set-panel!))
+      (panel panel set-panel!)
+      (menu menu set-menu!))
 
     (define (sync-editor-cache! st)
       (let ((cur (lines (editor st))))
@@ -348,7 +350,7 @@
              (st (make-studio (if (pair? profile) (car profile) "explorer")
                               (car first) (text->buffer (cdr first)) (cdr scheme-starters) #f 'editor (text->buffer "")
                               '() 0 #f 0 #f '() '() #f #f 0
-                              #f '() '() #f '() #f #f 0 #f 0 #f)))
+                              #f '() '() #f '() #f #f 0 #f 0 #f #f)))
         (sync-editor-cache! st)
         (sync-repl-cache! st)
         st))
@@ -471,6 +473,7 @@
       (set-others! st others)
       (set-focus! st 'editor)
       (set-panel! st #f)
+      (set-menu! st #f)
       (clear-selection! st)
       (set-dragging?! st #f)
       (set-editor-scrolled?! st #f)
@@ -614,6 +617,65 @@
         (cond ((pressed? key-tab) (try-function! st))
               ((pressed? key-enter) (insert-function! st)))))
 
+    ;;; Suggestions
+
+    ;; `items` come from scheme-suggestions, and `chosen` is an index in them. Accepting one replaces the text from `start`
+    ;; to `end` on the cursor's line.
+    (define-record-type <menu>
+      (make-menu items chosen start end)
+      menu?
+      (items menu-items)
+      (chosen menu-chosen set-menu-chosen!)
+      (start menu-start)
+      (end menu-end))
+
+    (define menu-rows 8)
+
+    ;; The suggestions on offer, or #f.
+    (define (room-scheme-suggestions st) (and (menu st) (menu-items (menu st))))
+
+    ;; The chosen one, or #f.
+    (define (room-scheme-suggestion st) (and (menu st) (list-ref (menu-items (menu st)) (menu-chosen (menu st)))))
+
+    ;; Returns whether they were open. The shell calls this for Esc.
+    (define (room-scheme-close-suggestions! st)
+      (and (menu st) (begin (set-menu! st #f) #t)))
+
+    ;; The buffer that has the cursor.
+    (define (active st) (if (eq? (room-scheme-focus st) 'editor) (editor st) (prompt st)))
+
+    ;; Opens the list if anything fits. Unless `asked?`, that takes 2 characters of a name, or 1 if the list is open
+    ;; already. A place that takes a few values shows them right away.
+    (define (suggest! st asked?)
+      (let* ((b (active st))
+             (code (vector->list (lines b)))
+             (span (scheme-suggestion-span code (row b) (col b)))
+             (typed (if span (- (col b) (car span)) 0))
+             (items (cond ((not span) '())
+                          ((eq? b (editor st)) (scheme-suggestions code (row b) (col b)))
+                          ;; What the prompt can use was made in the editor, or at the prompt before.
+                          (else (apply scheme-suggestions code (row b) (col b) (room-scheme-lines st)
+                                       (map list (room-scheme-repl-history st)))))))
+        (set-menu! st (and (pair? items)
+                           (or asked?
+                               (eq? 'value (suggestion-kind (car items)))
+                               (>= typed (if (menu st) 1 2)))
+                           (make-menu items 0 (car span) (cdr span))))))
+
+    (define (choose-suggestion! st step)
+      (let ((m (menu st)))
+        (set-menu-chosen! m (clamp (+ (menu-chosen m) step) 0 (- (length (menu-items m)) 1)))))
+
+    (define (accept-suggestion! st)
+      (let* ((b (active st)) (m (menu st)) (name (suggestion-name (room-scheme-suggestion st))) (text (line b)))
+        (clear-selection! st)
+        (set-menu! st #f)
+        (replace-rows! b (row b) (+ (row b) 1)
+                       (string-append (string-copy text 0 (menu-start m)) name
+                                      (string-copy text (menu-end m) (string-length text))))
+        (move! b (row b) (+ (menu-start m) (string-length name)))
+        (when (eq? b (editor st)) (set-editor-scrolled?! st #f))))
+
     ;;; One frame
 
     (define (save! st)
@@ -713,11 +775,17 @@
             (scroll-y (list-ref mouse 5)))
         (cond
          (left-pressed?
-          (let ((target (target-at (append (room-scheme-targets) (room-scheme-functions-targets st)) mx my)))
+          (let ((target (target-at (append (room-scheme-suggestion-targets st) (room-scheme-targets)
+                                           (room-scheme-functions-targets st))
+                                   mx my)))
+            (unless (and target (eq? (list-ref target 4) 'suggestion)) (set-menu! st #f))
             (cond
              (target
               (set-dragging?! st #f)
               (case (list-ref target 4)
+                ((suggestion)
+                 (set-menu-chosen! (menu st) (list-ref target 5))
+                 (accept-suggestion! st))
                 ((run) (run-editor! st))
                 ((next) (next-program! st))
                 ((save) (save! st))
@@ -773,7 +841,11 @@
                           (else #f)))
              (old-lines (lines (editor st)))
              (old-row (row (editor st)))
-             (old-col (col (editor st))))
+             (old-col (col (editor st)))
+             (old-active (active st))
+             (old-text (lines old-active))
+             (old-at (cons (row old-active) (col old-active)))
+             (suggest? #f)) ; asked for with Ctrl+Space
         (collect! st)
         (when (room-scheme-message st)
           (set-message-time! st (- (message-time st) dt))
@@ -782,19 +854,38 @@
         ;; While Ctrl is down, Komodo reports a held key as pressed again and again. Act on the first one only.
         (when (and (= mods mod-ctrl) (not (shortcut? st)))
           (cond ((pressed? key-enter) (run-editor! st))
-                ((pressed? 115) (save! st)))) ; s
-        (set-shortcut! st (or (down? 115) (down? key-enter)))
+                ((pressed? 115) (save! st)) ; s
+                ((and (pressed? 32) (not (panel st))) (set! suggest? #t))))
+        (set-shortcut! st (or (down? 115) (down? key-enter) (down? 32)))
         (when (<= mods mod-shift) ; no Ctrl, Alt, or Gui
           (cond ((pressed? key-f5) (run-editor! st))
                 ((pressed? key-f2) (next-program! st))
-                ((pressed? key-f3) (toggle-panel! st))
+                ((pressed? key-f3) (set-menu! st #f) (toggle-panel! st))
                 ((panel st) (update-panel! st sticky pressed? text))
+                ((and (menu st) (pressed? key-tab)) (accept-suggestion! st))
                 ((pressed? key-tab)
                  (clear-selection! st)
                  (set-dragging?! st #f)
                  (set-focus! st (if (eq? (room-scheme-focus st) 'editor) 'repl 'editor)))
-                ((eq? (room-scheme-focus st) 'editor) (update-editor! st sticky pressed? text))
-                (else (update-prompt! st sticky pressed? text))))
+                (else
+                 (let ((edit! (if (eq? (room-scheme-focus st) 'editor) update-editor! update-prompt!)) (open? (menu st)))
+                   (when open?
+                     (when (pressed? key-up) (choose-suggestion! st -1))
+                     (when (pressed? key-down) (choose-suggestion! st 1)))
+                   (edit! st sticky
+                          (if open? (lambda (code) (and (not (memv code (list key-up key-down))) (pressed? code))) pressed?)
+                          text)))))
+        ;; Work out suggestions only when the text or the cursor changed, or when asked. Typing opens and narrows the
+        ;; list, and anything else that moves the cursor closes it.
+        (let* ((b (active st))
+               (changed? (not (and (eq? b old-active) (eq? old-text (lines b)) (equal? old-at (cons (row b) (col b)))))))
+          (cond (suggest? (suggest! st #t))
+                ((not changed?) #t)
+                ((and (eq? b old-active) (not (eq? old-text (lines b))) (<= mods mod-shift) (not (panel st))
+                      (not (pressed? key-enter)) (not (pressed? key-tab))
+                      (or (pressed? key-backspace) (not (string=? text ""))))
+                 (suggest! st #f))
+                (else (set-menu! st #f))))
         (sync-editor-cache! st)
         (sync-repl-cache! st)
         (let ((b (editor st)))
@@ -814,7 +905,8 @@
                                         " find=" (panel-query (panel st))
                                         " chosen=" (let ((entry (room-scheme-function st)))
                                                      (if entry (function-name entry) "none")))
-                         "")))
+                         "")
+                     (if (menu st) (string-append " suggest=" (suggestion-name (room-scheme-suggestion st))) "")))
 
     ;;; The console
 
@@ -964,6 +1056,42 @@
              (if entry (list (list pad y 196 pill-h 'insert)) '())
              (if (and entry (function-example entry)) (list (list (+ pad 196 pill-gap) y 172 pill-h 'try)) '())))))
 
+    ;; Where the list goes, as (x y w), under the cursor, or above it when there is no room below. It stays off the drawing.
+    (define (menu-place st shown)
+      (let* ((b (active st))
+             (editor? (eq? b (editor st)))
+             (caret-x (+ (if editor? gutter-width prompt-text-x)
+                         (* char-width (- (menu-start (menu st)) (skip-for b (if editor? (editor-cols) (prompt-cols)))))))
+             (caret-y (if editor?
+                          (+ header-height pad 4 (* line-height (- (row b) (scroll b))))
+                          (+ (prompt-top) pad 4 (* line-height shown-repl-history))))
+             (longest (lambda (part) (apply max (map (lambda (item) (string-length (part item))) shown))))
+             (w (min (- (left-width) (* 2 pad))
+                     (+ 16 (* char-width (+ 2 (longest suggestion-name) (longest suggestion-hint))))))
+             (h (* menu-row (length shown)))
+             (below (+ caret-y char-height 6)))
+        (list (clamp (- caret-x 8) pad (- (left-width) pad w))
+              (if (<= (+ below h) (km/height)) below (max header-height (- caret-y 6 h)))
+              w)))
+
+    (define menu-row 24)
+
+    ;; The rows of the list of suggestions, as (x y w h suggestion index). It moves so that the chosen one shows. There
+    ;; are none while the wheel has moved the cursor out of view.
+    (define (room-scheme-suggestion-targets st)
+      (let ((m (menu st)) (b (active st)))
+        (if (or (not m)
+                (and (eq? b (editor st)) (not (<= (scroll b) (row b) (+ (scroll b) (editor-rows) -1)))))
+            '()
+            (let* ((top (max 0 (- (menu-chosen m) menu-rows -1)))
+                   (shown (take (list-tail (menu-items m) top) menu-rows))
+                   (place (menu-place st shown)))
+              (let loop ((rest shown) (i top) (y (cadr place)))
+                (if (null? rest)
+                    '()
+                    (cons (list (car place) y (list-ref place 2) menu-row 'suggestion i)
+                          (loop (cdr rest) (+ i 1) (+ y menu-row)))))))))
+
     (define (target-at targets x y)
       (cond ((null? targets) #f)
             ((let ((t (car targets)))
@@ -1083,6 +1211,24 @@
         (scheme-draw-highlighted-line (line b) (room-scheme-repl-tokens st) x y skip cols 2)
         (when (eq? (room-scheme-focus st) 'repl) (draw-caret (+ x (* char-width (- (col b) skip))) y))
         (draw-frame 0 top (left-width) (prompt-height) (eq? (room-scheme-focus st) 'repl))))
+
+    (define (draw-suggestions st)
+      (let ((rows (room-scheme-suggestion-targets st)))
+        (when (pair? rows)
+          (let* ((first (car rows)) (x (car first)) (y (cadr first)) (w (list-ref first 2)) (h (* menu-row (length rows)))
+                 (items (map (lambda (t) (list-ref (menu-items (menu st)) (list-ref t 5))) rows))
+                 (hint-x (+ x 8 (* char-width (+ 2 (apply max (map (lambda (i) (string-length (suggestion-name i))) items)))))))
+            (apply km/rect x y w h (qb-palette-color 'panel-bg))
+            (for-each
+             (lambda (t item)
+               (let ((chosen? (= (list-ref t 5) (menu-chosen (menu st)))) (y (cadr t)))
+                 (when chosen? (apply km/rect x y w menu-row (qb-palette-color 'panel-border)))
+                 (draw-label (fit-text (suggestion-name item) (- w 16)) (+ x 8) (+ y 5)
+                             (qb-palette-color (if chosen? 'ink 'accent-teal)))
+                 (draw-label (fit-text (suggestion-hint item) (- (+ x w -8) hint-x)) hint-x (+ y 5)
+                             (qb-palette-color 'muted-ink))))
+             rows items)
+            (draw-frame x y w h #t)))))
 
     (define (draw-panel st)
       (let* ((p (panel st))
@@ -1249,7 +1395,7 @@
         (apply km/clear (qb-palette-color 'canvas-bg))
         (if (panel st)
             (draw-panel st)
-            (begin (draw-editor st) (draw-prompt st)))
+            (begin (draw-editor st) (draw-prompt st) (draw-suggestions st)))
         (draw-canvas st x header-height w ch)
         (draw-console st x con-top w (- ct con-top))
         (apply km/rect x ct w cheat-height (qb-palette-color 'panel-bg))

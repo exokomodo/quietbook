@@ -316,6 +316,120 @@
           '()))
  (block-starters))
 
+;;; Suggestions. A ^ in the text is the cursor.
+
+(define (at-cursor text use)
+  (let loop ((lines (split-lines text)) (row 0) (before '()))
+    (let* ((line (car lines)) (n (string-length line))
+           (col (let find ((i 0)) (cond ((= i n) #f) ((char=? #\^ (string-ref line i)) i) (else (find (+ i 1)))))))
+      (if col
+          (use (append (reverse before)
+                       (list (string-append (string-copy line 0 col) (string-copy line (+ col 1) n)))
+                       (cdr lines))
+               row col)
+          (loop (cdr lines) (+ row 1) (cons line before))))))
+(define (suggest text . programs)
+  (at-cursor text (lambda (lines row col) (apply scheme-suggestions lines row col programs))))
+(define (names text) (map suggestion-name (suggest text)))
+(define (first-name text) (let ((found (names text))) (and (pair? found) (car found))))
+(define (offers? text name) (and (member name (names text)) #t))
+(define (find-suggestion text name)
+  (let loop ((rest (suggest text)))
+    (cond ((null? rest) #f) ((string=? name (suggestion-name (car rest))) (car rest)) (else (loop (cdr rest))))))
+(define (first-n n items) (if (or (= n 0) (null? items)) '() (cons (car items) (first-n (- n 1) (cdr items)))))
+
+;; Sources
+(check "from the catalog" (car (suggest "(forw^")) '("forward" function "(forward steps)"))
+(check "standard names" (car (suggest "(sqr^")) '("sqrt" standard "(sqrt ...)"))
+(check "a kid's function" (car (suggest "(define (petal size) (forward size))\n(pet^)"))
+       '("petal" mine "(petal size)"))
+(check "a kid's variable" (car (suggest "(define score 1)\n(+ sco^ 1)")) '("score" mine "you made this"))
+(check "made further down" (first-name "(define (go) (pet^))\n(define (petal) 1)") "petal")
+(check "made in another program" (map suggestion-name (suggest "(pet^" '("(define (petal) (fd 1") '("(define petunia 1)")))
+       '("petal" "petunia" "pen-up" "pen-down" "peek-char"))
+(check "a local name hides a function of the same name"
+       (suggestion-hint (find-suggestion "(define (petal n) n) (lambda (petal) pet^)" "petal")) "you made this")
+
+;; Scope
+(define scoped "(define (box size) SIZ (let ((side 2)) SID) END)\nOUT")
+(define (in-scoped place word)
+  (let loop ((rest '("SIZ" "SID" "END" "OUT")) (text scoped))
+    (if (null? rest)
+        text
+        (loop (cdr rest) (replace-first text (car rest) (if (string=? place (car rest)) word "1"))))))
+(define (replace-first text part new)
+  (let ((n (string-length part)))
+    (let loop ((i 0))
+      (if (string=? part (string-copy text i (+ i n)))
+          (string-append (string-copy text 0 i) new (string-copy text (+ i n)))
+          (loop (+ i 1))))))
+(check "arguments" (map (lambda (place) (offers? (in-scoped place "siz^") "size")) '("SIZ" "SID" "END" "OUT")) '(#t #t #t #f))
+(check "let" (map (lambda (place) (offers? (in-scoped place "sid^") "side")) '("SIZ" "SID" "END" "OUT")) '(#f #t #f #f))
+(check "let values come from outside" (offers? "(let ((side 2) (b sid^)) 1)" "side") #f)
+(check "let* values see the ones before" (offers? "(let* ((side 2) (b sid^)) 1)" "side") #t)
+(check "lambda, named let, letrec, and do"
+       (map (lambda (text) (offers? text "zebra"))
+            '("(lambda (zebra) zeb^)" "(let zebra ((i 0)) (zeb^))" "(letrec ((zebra 1)) zeb^)" "(do ((zebra 0 1)) (#t zeb^))"
+              "(lambda (zebra) 1) zeb^"))
+       '(#t #t #t #t #f))
+(check "a new name is the kid's to choose" (map names '("(define fo^" "(define (fo^" "(define (f fo^" "(lambda (fo^"))
+       '(() () () ()))
+
+;; Order
+(check "own names, then the catalog, then the rest" (names "(define strum 1) (define store 2) (st^")
+       '("store" "strum" "string?" "string" "string-length" "string-ref" "string-set!" "string=?" "string<?" "string>?"
+         "string<=?" "string>=?" "string-append" "string-copy" "string->list" "string->number" "string->symbol"
+         "string-upcase" "string-downcase" "string-for-each" "string-map"))
+(check "the catalog before the rest" (first-n 3 (names "(ve^")) '("vector" "vector-ref" "vector?"))
+(check "the whole name first" (first-name "(string^") "string")
+(check "names that start with it before close spellings" (first-n 2 (names "(define sizzle 1) (define side 2) (define sid 3) (siz^"))
+       '("sizzle" "sid"))
+(check "own close spellings before the catalog" (first-n 2 (names "(define fog 1) (for^")) '("fog" "forward"))
+(check "capitals" (first-name "(FORW^") "forward")
+(for-each (lambda (typo+want) (check (car typo+want) (first-name (string-append "(" (car typo+want) "^")) (cdr typo+want)))
+          '(("foward" . "forward") ("repaet" . "repeat") ("cirlce" . "circle") ("rihgt" . "turn-right")))
+(check "no repeats" (names "(define size 1) (define (f size) siz^)") '("size" "sin"))
+
+;; Another name gives the canonical one.
+(for-each (lambda (alias+want)
+            (check (car alias+want) (first-name (string-append "(" (car alias+want) "^)")) (cdr alias+want))
+            (check "not the alias" (offers? (string-append "(" (car alias+want) "^)") (car alias+want)) #f))
+          '(("fd" . "forward") ("bk" . "backward") ("rt" . "turn-right") ("left" . "turn-left") ("pu" . "pen-up")))
+
+;; Argument values
+(check "color" (car (suggest "(color ^)")) '("\"teal\"" value "(color \"teal\")"))
+(check "in quotes" (map names '("(color \"te^" "(color \"te^\")" "(color 'te^)" "(drum 'ki^" "(drum \"ki^"))
+       '(("\"teal\"" "\"terracotta\"") ("\"teal\"" "\"terracotta\"") ("'teal" "'terracotta") ("'kick") ("\"kick\"")))
+(check "note" (first-n 3 (names "(note '^")) '("'c4" "'d4" "'e4"))
+(check "gate-add" (names "(gate-add \"a^") '("\"AND\""))
+(check "a close spelling" (first-name "(drum 'bogno^") "'bongo")
+(check "without a quote, then names" (first-n 2 (names "(define tent 1) (color te^")) '("\"teal\"" "\"terracotta\""))
+(check "and those names" (offers? "(define tent 1) (color te^" "tent") #t)
+(check "only the first argument" (map names '("(note 'c4 '^)" "(color \"teal\" \"te^\")" "(say \"te^\")" "(list 'te^)"))
+       '(() () () ()))
+(check "a kid's own color" (names "(define (color n) n) (color \"te^\")") '())
+
+;; Unfinished code
+(check "missing )" (first-name "(define (box size)\n  (repeat 4\n    (lambda ()\n      (forward si^") "size")
+(check "missing ) after the arguments" (offers? "(define (box size\n  (circle siz^" "size") #t)
+(check "missing ) after a binding" (list (first-name "(let ((size 4)\n  (siz^") (first-name "(let ((size 4)\n  (forw^"))
+       '("size" "forward"))
+(check "missing ) above" (offers? "(define (petal)\n  (fd 1)\n\n(define (leaf) 1)\n(pet^" "petal") #t)
+(check "definitions below" (offers? "(repeat 4 (pet^\n\n(define (petal) 1)" "petal") #t)
+(check "too many )" (first-name ")))\n(forw^") "forward")
+
+;; No suggestions
+(for-each (lambda (text) (check text (suggest text) '()))
+          '("; forw^" "(fd 1) ; forw^" "#| forw^ |#" "#| a\nforw^\n|#" "#;(forw^)" "#;(color \"te^\")" "\"forw^\"" "(say \"forw^"
+            "\"a\nforw^\"" "\"a\n^\"" "\"a\n^" "\"a\n^\nb" "'forw^" "'(forw^)" "42^" "#t^" "#\\a^" "#\\^" "(zzzzzz^"))
+(check "after a comment" (first-name "#| a |# (forw^") "forward")
+(check "at nothing, everything" (first-n 2 (names "(define a 1)\n^")) '("a" "forward"))
+
+;; What gets replaced
+(define (span text) (at-cursor text scheme-suggestion-span))
+(check "spans" (map span '("(fo^" "(fo^rward 5)" "(^forward" "(color \"te^\")" "(color \"te^)" "(drum 'k^ick)" "(drum '^)" "; a^"))
+       '((1 . 3) (1 . 8) (1 . 1) (7 . 11) (7 . 10) (6 . 11) (6 . 7) #f))
+
 ;;; Syntax colors
 
 (check "color comment" (scheme-syntax-color 'comment) (qb-palette-color 'muted-ink))
