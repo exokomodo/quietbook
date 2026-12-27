@@ -6,7 +6,7 @@ QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github
 
 ## Rooms
 
-1. **Art** — Key-color painting with perceptual OKLab chord mixing (`summa/color`), canvas typing with Sticky Shift, simple turtle commands, step-by-step Time Travel rewind, and printable PDF export.
+1. **Art** — Key-color painting with perceptual OKLab chord mixing (`summa/color`), a see-through preview of the next mark's shape and color at the pointer or brush, canvas typing with Sticky Shift, simple turtle commands, step-by-step Time Travel rewind, and printable PDF export.
 2. **Music** — Harmonious pentatonic/major keyboard, procedural instruments and drums (`summa/sfx`), 4-bar DJ looper, and screen-dark No-Screen Music mode.
 3. **Play** — Forgiving word/picture explorer (`summa/fuzzy` + procedural vector illustrations + offline TTS) and forgiving visual math/patterns (`summa/expr` + countable dots/abacus).
 4. **Blocks** — Color-coded visual block programming language that compiles cleanly to readable code with live output canvas, live code view, and one-key graduation into the Code room. Blocks make decisions with `if`, `if / else`, and `unless`, whose slots hold questions (such as `step > 10`) and numbers (sums, variables, and `random`). Fill a slot by dragging a block into it, or by pressing `S` to choose the slot and `P` to go to the palette. Underneath, blocks and code are two views of one program: any program that can be read turns into blocks and back without losing its data or its comments. That includes code with logic gates, which are built in the Logic room and are not in the palette.
