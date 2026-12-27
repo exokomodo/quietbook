@@ -108,6 +108,16 @@ quietbook_smoke_test(
     room = "music",
 )
 
+# Random numbers in a moving picture come out the same each time.
+quietbook_smoke_test(
+    name = "smoke_draw",
+    srcs = ["//quietbook:scheme_srcs"],
+    entry = "smoke_draw.scm",
+    expected_dron_substrings = [":draws 15"],
+    frames = 30,
+    lib_paths = ["../lib"],
+)
+
 # Every test_*.scm here becomes a test. Sandbox programs run between frames, so one frame is not enough
 # to see their results.
 [

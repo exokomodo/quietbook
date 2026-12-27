@@ -4,6 +4,7 @@
 ;;; expression, which is itself a block. A body is a list of blocks. These blocks have bodies:
 ;;;   (repeat N BODY)  (if-gate ID THEN ELSE)  (if TEST THEN)  (if TEST THEN ELSE)  (when TEST BODY)
 ;;;   (unless TEST BODY)  (cond TEST BODY TEST BODY ...)  (define-function (form NAME PARAMETER ...) BODY)  (begin BODY)
+;;;   (draw BODY)  is (define (draw) ...), which the host calls again and again. It only works at the top.
 ;;; An empty body stands for #f. The last TEST of a cond may be the name else.
 ;;;
 ;;; (set-var NAME SLOT) is a definition at the top and a set! inside a body. Loaded code uses it only at the top, and
@@ -114,6 +115,7 @@
         (unless (unless #t ()) control unless (1 choices #t #f))
         (set-var (set-var step 20) control define (2 range 5 0 300))
         (change-by (change-by step 5) control set! (2 range 5 -100 100))
+        (draw (draw ()) control define #f)
         ;; These go in slots, so their "nodes" are what a slot holds.
         (= (form = 1 1) questions = #f)
         (< (form < 1 1) questions < #f)
@@ -191,7 +193,7 @@
     (define (body-place node n)
       (let ((place (case (car node)
                      ((repeat if-gate if when unless define-function) (+ n 2))
-                     ((begin) (+ n 1))
+                     ((begin draw) (+ n 1))
                      ((cond) (* 2 (+ n 1)))
                      (else #f))))
         (and place (>= n 0) (< place (length node)) place)))
@@ -241,6 +243,7 @@
             ((if-gate gate-add cond) (string-append (text) " " (slot-label (cadr node))))
             ((define-function) (string-append "define " (slot-label (cadr node))))
             ((begin) (text))
+            ((draw) "again and again")
             ((value) (slot-label (cadr node)))
             ((comment) (string-append ";" (cadr node)))
             ((form dotted vector label label-ref) (slot-label node))
@@ -416,6 +419,7 @@
          (append (list 'if (list 'form 'gate-out (cadr node))) (map (lambda (body) (list 'begin body)) (cddr node))))
         ((when unless) (append (list (car node) (cadr node)) (full-body (list-ref node 2))))
         ((define-function) (append (list 'define (cadr node)) (full-body (list-ref node 2))))
+        ((draw) (append '(define (form draw)) (full-body (cadr node))))
         ((begin) (cons 'begin (full-body (cadr node))))
         ((cond)
          (let loop ((rest (cdr node)) (clauses '(cond)))
@@ -541,6 +545,9 @@
         ((define-function)
          (put-start "define" (cadr node))
          (put-body (list-ref node 2) inner ")" out))
+        ((draw)
+         (put "(define (draw)")
+         (put-body (cadr node) inner ")" out))
         ((begin)
          (put "(begin")
          (put-body (cadr node) inner ")" out))
@@ -853,7 +860,9 @@
                  (cond ((and (= count 3) (name-node? (part 1))) (cons 'define (slots (after items 1) '(bind 0))))
                        ((and (>= count 3) (memq (car (part 1)) '(list dotted)) (pair? (forms (cdr (part 1)))))
                         (let* ((rest (after items 2)) (signature (slot (part 1) 'bind)))
-                          (list 'define-function signature (body rest))))
+                          (if (equal? signature '(form draw))
+                              (list 'draw (body rest))
+                              (list 'define-function signature (body rest)))))
                        (else (general))))
                 ((set!)
                  (if (and (= count 3) (name-node? (part 1)))
@@ -1218,4 +1227,15 @@
                    (circle 24)
                    (color "gold")
                    (dot 6)
-                   (turn-left 120)))))))))
+                   (turn-left 120)))))
+        ("Merry-Go-Round" "Turn a ring of dots again and again."
+         ((set-var turned 0)
+          (draw ((change-by turned 3)
+                 (turn-right turned)
+                 (pen-up)
+                 (repeat 6
+                         ((forward 80)
+                          (color "coral")
+                          (dot 14)
+                          (backward 80)
+                          (turn-right 60)))))))))))

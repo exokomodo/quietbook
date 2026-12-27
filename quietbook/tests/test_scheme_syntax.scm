@@ -299,9 +299,9 @@
 
 ;;; Undefined spans: zero false positives on all room_scheme and blocks starters
 
-(check "all 6 scheme starters present"
+(check "all scheme starters present"
        (map car scheme-starters)
-       '("Spiral" "Rainbow Flower" "Melody" "Truth Table" "Factorial" "Half Adder"))
+       '("Spiral" "Rainbow Flower" "Melody" "Truth Table" "Factorial" "Half Adder" "Bouncing Ball"))
 (for-each
  (lambda (starter)
    (check (string-append "scheme starter " (car starter))

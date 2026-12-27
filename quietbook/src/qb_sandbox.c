@@ -81,7 +81,12 @@ struct QbSandbox {
     size_t                form_count;    /* forms being evaluated now */
     size_t                pass_count;    /* repeats being done now */
     bool                  native_failed; /* and nothing has happened since */
-    const char*           source;        /* while a program runs */
+    char*                 source;        /* the last program, for its columns */
+    SummaList_t           kept;          /* the last program's top-level forms; see keep_form */
+    size_t                printed;       /* length of what the last program itself printed */
+    bool                  defined_draw;  /* the last program did */
+    bool                  exited;        /* (exit) was the last thing it did */
+    bool                  mute;          /* drops sounds */
     QbTurtlePose          turtle_before; /* where the turtle was when the last program began */
     QbTurtleOp            draw[MAX_KEPT_DRAW];
     QbSandboxAudioOp      audio[QB_SANDBOX_MAX_AUDIO_OPS];
@@ -300,6 +305,8 @@ static bool kid_color(const Call* c) {
 /* ── Music and speech ────────────────────────────────────────────────────── */
 
 static void queue_audio(QbSandbox* sb, const QbSandboxAudioOp* op) {
+    if (sb->mute)
+        return;
     if (sb->audio_count == QB_SANDBOX_MAX_AUDIO_OPS)
         sb->status.truncated_audio = true;
     else
@@ -783,6 +790,34 @@ static QbSandboxAnswer answer_of(const char* label) {
     return strncmp(label, "cond:#", 6u) == 0 ? QB_SANDBOX_ANSWER_YES : QB_SANDBOX_ANSWER_NONE;
 }
 
+/* Whether the form is (define draw ...) or (define (draw ...) ...). */
+static bool is_draw_definition(const SummaSchemeValue* form) {
+    if (strcmp(head_of(form), "define") != 0 || form->value.pair->cdr.type != SummaSchemePairType)
+        return false;
+    const SummaSchemeValue* const name = &form->value.pair->cdr.value.pair->car;
+    return strcmp(name->type == SummaSchemeSymbolType ? name->value.symbol.value->value : head_of(name), "draw") == 0;
+}
+
+/* `spans` finds a form by its address. Until the next program, the ones in this program must not be freed, or a form
+ * that a later call to `draw` makes could take an address and be mistaken for the form that was there. */
+static void keep_form(QbSandbox* sb, const SummaSchemeValue* form) {
+    SummaSchemeValue copy = {};
+    if (!summa_scheme_value_copy(&copy, form).had)
+        summa_list_push(&sb->kept, &copy);
+}
+
+/* Forgets where things are in the last program. */
+static void drop_source(QbSandbox* sb) {
+    for (size_t i = 0u; i < sb->kept.length; ++i)
+        summa_scheme_value_free(&sb->kept.value[i]);
+    summa_list_dispose(&sb->kept);
+    sb->kept = (SummaList_t){};
+    summa_scheme_source_table_free(sb->spans);
+    sb->spans = nullptr;
+    free(sb->source);
+    sb->source = nullptr;
+}
+
 static void on_event(SummaSchemeDebugContext* dbg, const SummaSchemeDebugEvent* event, void* userdata) {
     QbSandbox* const sb = userdata;
     if (++sb->events > MAX_EVENTS)
@@ -792,7 +827,10 @@ static void on_event(SummaSchemeDebugContext* dbg, const SummaSchemeDebugEvent* 
     case SUMMA_SCHEME_DBG_BEFORE_FORM:
         if (event->depth == 0u)
             sb->pass_count = 0u; /* the last form may have left a repeat early */
-        sb->form_count = event->depth < MAX_FORMS ? event->depth + 1u : MAX_FORMS;
+        if (event->depth == 0u && event->form->type == SummaSchemePairType)
+            keep_form(sb, event->form);
+        sb->defined_draw = sb->defined_draw || is_draw_definition(event->form);
+        sb->form_count   = event->depth < MAX_FORMS ? event->depth + 1u : MAX_FORMS;
         if (event->depth < MAX_FORMS)
             sb->forms[event->depth] = event->has_span ? event->span : (SummaSchemeSourceSpan){};
         /* The prelude has no spans, and neither do procedures from an earlier program. */
@@ -934,15 +972,19 @@ bool qb_sandbox_create(QbSandbox** out, uint64_t seed) {
 void qb_sandbox_destroy(QbSandbox* sb) {
     if (!sb)
         return;
+    drop_source(sb);
     km_cartridge_destroy(sb->cart);
-    summa_scheme_source_table_free(sb->spans);
     simplogic_kernel_vtable()->destroy(sb->gates);
     km_engine_free(&sb->engine);
     free(sb);
 }
 
 bool qb_sandbox_reset(QbSandbox* sb) {
-    if (!sb || !reset_cart(sb) || !reset_gates(sb))
+    if (!sb)
+        return false;
+    drop_source(sb); /* before the interpreter that its forms are from */
+    sb->defined_draw = false;
+    if (!reset_cart(sb) || !reset_gates(sb))
         return false;
     sb->pen         = INK;
     sb->draw_first  = 0u;
@@ -966,42 +1008,31 @@ static void read_output(FILE* f, char* buf, size_t cap) {
     fclose(f);
 }
 
-bool qb_sandbox_eval(QbSandbox* sb, const char* source, bool clear_audio_first) {
-    if (!sb)
-        return false;
-    if (clear_audio_first)
-        qb_sandbox_clear_audio_ops(sb);
+/* Forgets the steps of what ran last, so that something else can run. */
+static void begin_run(QbSandbox* sb) {
     QbSandboxStatus* const st = &sb->status;
     st->ok                    = false;
-    st->result[0]             = '\0';
-    st->stdout_text[0]        = '\0';
-    st->stderr_text[0]        = '\0';
     st->error_text[0]         = '\0';
+    st->truncated_trace       = false;
     sb->logic_ops             = 0u;
     sb->events                = 0u;
     sb->step_count            = 0u;
     sb->form_count            = 0u;
     sb->pass_count            = 0u;
     sb->native_failed         = false;
-    sb->source                = source;
     sb->turtle_before         = pose_now(sb);
-    st->truncated_trace       = false;
-    /* The last program's steps are gone, so nothing can ask for what it cleared. */
-    sb->draw_count -= sb->draw_first;
-    memmove(sb->draw, sb->draw + sb->draw_first, sb->draw_count * sizeof(sb->draw[0]));
-    sb->draw_first  = 0u;
-    sb->draw_before = sb->draw_count;
+}
 
-    /* km_cartridge_eval_capture cannot stop a program that never ends, so this does the same work through the
-     * evaluator's debugger, whose events can.
-     * ponytail: one huge native call, such as (make-string 1000000000), is a single event and is not bounded;
-     * run the sandbox in its own process if kids run into that. */
-    summa_scheme_source_table_free(sb->spans);
-    sb->spans                          = summa_scheme_source_table_make();
-    SummaSchemeDebugContext* const dbg = source && sb->spans ? summa_scheme_debug_context_make(sb->spans) : nullptr;
+/* Runs the program or, if `program` is null, calls (draw).
+ * km_cartridge_eval_capture cannot stop a program that never ends, so this does the same work through the
+ * evaluator's debugger, whose events can.
+ * ponytail: one huge native call, such as (make-string 1000000000), is a single event and is not bounded;
+ * run the sandbox in its own process if kids run into that. */
+static bool run(QbSandbox* sb, const char* program) {
+    QbSandboxStatus* const         st  = &sb->status;
+    SummaSchemeDebugContext* const dbg = sb->spans ? summa_scheme_debug_context_make(sb->spans) : nullptr;
     if (!dbg) {
-        snprintf(
-            st->error_text, sizeof(st->error_text), "%s", source ? "Out of memory" : "There is no program to run");
+        snprintf(st->error_text, sizeof(st->error_text), "Out of memory");
         return false;
     }
     summa_scheme_debug_set_event_callback(dbg, on_event, sb);
@@ -1010,30 +1041,108 @@ bool qb_sandbox_eval(QbSandbox* sb, const char* source, bool clear_audio_first) 
     FILE* const err_file = tmpfile();
     summa_scheme_set_output(out_file);
     summa_scheme_set_error_output(err_file);
-    SummaSchemeValue       value = {};
-    const SummaSchemeError error = summa_scheme_eval_cstr_debug(sb->env, source, "program", dbg, &value);
+    SummaSchemeValue value = {};
+    SummaSchemeError error = {};
+    if (program) {
+        error = summa_scheme_eval_cstr_debug(sb->env, program, "program", dbg, &value);
+    } else {
+        SummaSchemeValue call = {};
+        error                 = summa_scheme_read(sb->env, "(draw)", nullptr, &call);
+        /* The call is nowhere in the program, whatever was at its address before. */
+        if (!error.had &&
+            summa_scheme_source_table_put(sb->spans, call.value.pair, (SummaSchemeSourceSpan){}, nullptr))
+            error = summa_scheme_evaluate_debug(sb->env, call, dbg, &value);
+        summa_scheme_value_free(&call);
+    }
     summa_scheme_set_output(nullptr);
     summa_scheme_set_error_output(nullptr);
+    sb->exited = summa_scheme_did_exit(nullptr);
     summa_scheme_clear_exit(); /* (exit) ends the program, not QuietBook */
-    read_output(out_file, st->stdout_text, sizeof(st->stdout_text));
+    read_output(out_file, st->stdout_text + sb->printed, sizeof(st->stdout_text) - sb->printed);
     read_output(err_file, st->stderr_text, sizeof(st->stderr_text));
 
     st->ok = !error.had && !summa_scheme_debug_was_aborted(dbg);
-    if (st->ok)
+    if (st->ok && program)
         (void)summa_scheme_format_value(&value, st->result, sizeof(st->result), false);
     else if (summa_scheme_debug_was_aborted(dbg))
         snprintf(st->error_text, sizeof(st->error_text), "This program ran for too long, so I stopped it");
-    else
+    else if (error.had)
         snprintf(st->error_text, sizeof(st->error_text), "%s", error.message);
     if (!st->ok)
         add_failing_step(sb);
-    sb->source = nullptr;
     summa_scheme_value_free(&value);
     summa_scheme_debug_context_free(dbg);
 
     for (size_t i = 0u; i < sb->gate_count; ++i)
         sb->snapshots[i].value = simplogic_kernel_gate_output(sb->gates, sb->snapshots[i].id);
     return st->ok;
+}
+
+bool qb_sandbox_eval(QbSandbox* sb, const char* source, bool clear_audio_first) {
+    if (!sb)
+        return false;
+    if (clear_audio_first)
+        qb_sandbox_clear_audio_ops(sb);
+    begin_run(sb);
+    QbSandboxStatus* const st = &sb->status;
+    st->result[0]             = '\0';
+    st->stdout_text[0]        = '\0';
+    st->stderr_text[0]        = '\0';
+    sb->printed               = 0u;
+    sb->defined_draw          = false;
+    /* The last program's steps are gone, so nothing can ask for what it cleared. */
+    sb->draw_count -= sb->draw_first;
+    memmove(sb->draw, sb->draw + sb->draw_first, sb->draw_count * sizeof(sb->draw[0]));
+    sb->draw_first  = 0u;
+    sb->draw_before = sb->draw_count;
+
+    drop_source(sb);
+    if (!source) {
+        snprintf(st->error_text, sizeof(st->error_text), "There is no program to run");
+        return false;
+    }
+    sb->source = strdup(source);
+    sb->spans  = sb->source ? summa_scheme_source_table_make() : nullptr;
+    summa_list_init_with_capacity(&sb->kept, 8u);
+    const bool ok = run(sb, sb->source);
+    sb->printed   = strlen(st->stdout_text);
+    return ok;
+}
+
+bool qb_sandbox_has_draw(const QbSandbox* sb) {
+    SummaSchemeSymbolName name = summa_scheme_symbol_intern("draw");
+    SummaSchemeBinding    draw = {};
+    if (!sb || sb->exited || summa_scheme_environment_get_name(sb->env, name, &draw).had ||
+        draw.value.type != SummaSchemeProcedureType)
+        return false;
+    const struct SummaSchemeProcedure_t* const proc = draw.value.value.procedure;
+    return !proc->native && (!proc->bindings || proc->bindings->length == 0u) && !proc->rest_param;
+}
+
+bool qb_sandbox_defined_draw(const QbSandbox* sb) {
+    return sb && sb->defined_draw;
+}
+
+bool qb_sandbox_call_draw(QbSandbox* sb, bool mute) {
+    if (!sb)
+        return false;
+    if (!mute)
+        qb_sandbox_clear_audio_ops(sb);
+    QbSandboxStatus* const st = &sb->status;
+    st->turtle_x              = 0.0;
+    st->turtle_y              = 0.0;
+    st->turtle_heading_deg    = HEADING_UP;
+    st->pen_down              = true;
+    st->truncated_draw        = false;
+    sb->pen                   = INK;
+    sb->draw_first            = 0u;
+    sb->draw_count            = 0u;
+    sb->draw_before           = 0u;
+    begin_run(sb);
+    sb->mute      = mute;
+    const bool ok = run(sb, nullptr);
+    sb->mute      = false;
+    return ok;
 }
 
 const QbSandboxStatus* qb_sandbox_status(const QbSandbox* sb) {

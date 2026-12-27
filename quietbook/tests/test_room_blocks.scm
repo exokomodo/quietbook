@@ -210,9 +210,9 @@
   (room-blocks-draw room)
   (summary 'starter-name))
 (check "F2"
-       (let* ((a (next-starter)) (b (next-starter)) (c (next-starter)) (d (next-starter)) (e (next-starter)))
-         (list a b c d e))
-       '("Rainbow Star" "Drum & Melody" "Two Colors" "Spiral" "Square"))
+       (let* ((a (next-starter)) (b (next-starter)) (c (next-starter)) (d (next-starter)) (e (next-starter)) (f (next-starter)))
+         (list a b c d e f))
+       '("Rainbow Star" "Drum & Melody" "Two Colors" "Spiral" "Merry-Go-Round" "Square"))
 
 (define (next-view) (press! key-tab) (room-blocks-draw room) (summary 'right-view))
 (check "Tab, and no view shows only code" (let* ((a (next-view)) (b (next-view))) (list a b)) '(canvas split))
@@ -344,6 +344,27 @@
   (mouse-release! (car b3) (cdr b3))
   (check "invalid self-drop leaves blocks unchanged" (blocks) before))
 
+;; `draw` only works at the top, so it goes nowhere else.
+(reset! '((repeat 4 ((forward 80))) (dot 2)))
+(let* ((from (target-center (find-target '(palette draw)))) (inside (find-target '(block 1))) (below (find-target '(block 2))))
+  (mouse-press! (car from) (cdr from))
+  (mouse-drag! (+ (car inside) 10) (+ (cadr inside) 2))
+  (check "no draw in a repeat" (room-blocks-drop-target room) #f)
+  (mouse-drag! (+ (car below) 10) (+ (cadr below) 2))
+  (mouse-release! (+ (car below) 10) (+ (cadr below) 2))
+  (check "draw between blocks" (blocks) '((repeat 4 ((forward 80))) (draw ()) (dot 2))))
+(let ((draw (target-center (find-target '(block 2)))) (inside (find-target '(block 1))))
+  (mouse-press! (car draw) (cdr draw))
+  (mouse-drag! (+ (car inside) 10) (+ (cadr inside) 2))
+  (check "nor when it moves" (room-blocks-drop-target room) #f)
+  (mouse-release! 0 0))
+(click! '(block 1))
+(click! '(palette draw))
+(check "a click adds it at the top too" (blocks) '((repeat 4 ((forward 80))) (draw ()) (draw ()) (dot 2)))
+(click! '(palette dot))
+(check "and it holds blocks" (blocks) '((repeat 4 ((forward 80))) (draw ((dot 10))) (draw ()) (dot 2)))
+(room-blocks-draw room)
+
 ;; Stack -> Palette deletes block (with drop hint overlay).
 (reset!)
 (let* ((b0 (target-center (find-target '(block 0))))
@@ -367,7 +388,7 @@
 (check "palette"
        (palette-types)
        '(forward backward turn-right turn-left color pen-down pen-up dot circle clear note drum say
-         repeat if if-else unless set-var change-by = < > and or not true false + - * / random))
+         repeat if if-else unless set-var change-by draw = < > and or not true false + - * / random))
 
 (define (code . lines) (apply string-append (map (lambda (line) (string-append line "\n")) lines)))
 

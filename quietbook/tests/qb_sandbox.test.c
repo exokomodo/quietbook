@@ -688,6 +688,95 @@ static void test_trace_limit(void) {
     }
 }
 
+static void test_draw_calls(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        const QbSandboxStatus* const st = qb_sandbox_status(sb);
+        expect(sb, "(define (draw size) size)", nullptr);
+        SUMMA_TEST_ASSERT(!qb_sandbox_has_draw(sb));
+        expect(sb, "(define (draw . sizes) sizes)", nullptr);
+        SUMMA_TEST_ASSERT(!qb_sandbox_has_draw(sb));
+        expect(sb, "(define draw 5)", nullptr);
+        SUMMA_TEST_ASSERT(!qb_sandbox_has_draw(sb) && qb_sandbox_defined_draw(sb));
+        expect(sb, "(define (draw) 1) (exit)", nullptr);
+        SUMMA_TEST_ASSERT(!qb_sandbox_has_draw(sb));
+
+        expect(sb,
+               "(define n 0)\n(display \"once\")\n(forward 5) (color \"teal\") (pen-up)\n"
+               "(define (draw)\n  (set! n (+ n 1))\n  (display n)\n  (dot n) (pen-up) (forward 9) (color \"rose\"))\n"
+               "n",
+               "0");
+        SUMMA_TEST_ASSERT(qb_sandbox_has_draw(sb) && qb_sandbox_defined_draw(sb) && turtle_count(sb) == 1u);
+        for (int i = 1; i <= 3; ++i) {
+            SUMMA_TEST_ASSERT(qb_sandbox_call_draw(sb, false));
+            size_t                  count = 0u;
+            const QbTurtleOp* const ops   = qb_sandbox_turtle_ops(sb, &count);
+            SUMMA_TEST_ASSERT(count == 1u && near(ops[0].radius, i) && near(ops[0].x0, 0.0) && near(ops[0].y0, 0.0));
+            SUMMA_TEST_ASSERT(ops[0].r == 45u && ops[0].g == 48u); /* ink */
+            char want[16];
+            snprintf(want, sizeof(want), "once%d", i);
+            SUMMA_TEST_ASSERT(strcmp(st->stdout_text, want) == 0 && strcmp(st->result, "0") == 0);
+        }
+        /* The steps are the call's own, and they say where in the program they are. */
+        const QbSandboxStep* const steps = qb_sandbox_steps(sb, nullptr);
+        SUMMA_TEST_ASSERT(step_count(sb) == 5u);
+        SUMMA_TEST_ASSERT(steps[0].start_line == 5u && steps[0].start_col == 3u && steps[0].end_col == 19u);
+        SUMMA_TEST_ASSERT(steps[1].start_line == 7u && steps[1].start_col == 3u);
+
+        expect(sb, "(set! n 40)", nullptr);
+        SUMMA_TEST_ASSERT(qb_sandbox_has_draw(sb) && !qb_sandbox_defined_draw(sb));
+        SUMMA_TEST_ASSERT(qb_sandbox_reset(sb) && !qb_sandbox_has_draw(sb) && !qb_sandbox_defined_draw(sb));
+    }
+}
+
+static void test_draw_calls_that_fail(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        const QbSandboxStatus* const st = qb_sandbox_status(sb);
+        expect(sb, "(define (draw)\n  (dot 1)\n  (car 5))", nullptr);
+        SUMMA_TEST_ASSERT(!qb_sandbox_call_draw(sb, false) && !st->ok && st->error_text[0] != '\0');
+        const QbSandboxStep* const steps = qb_sandbox_steps(sb, nullptr);
+        SUMMA_TEST_ASSERT(step_count(sb) == 2u && steps[1].start_line == 3u && steps[1].start_col == 3u);
+
+        expect(sb, "(define (draw) (pen-up) (draw))", nullptr);
+        SUMMA_TEST_ASSERT(!qb_sandbox_call_draw(sb, false) && strstr(st->error_text, "too long"));
+
+        expect(sb, "(define (draw) (dot 1) (exit) (dot 2))", nullptr);
+        SUMMA_TEST_ASSERT(qb_sandbox_call_draw(sb, false) && turtle_count(sb) == 1u && !qb_sandbox_has_draw(sb));
+        expect(sb, "5", "5");
+    }
+}
+
+/* The limit on events is for each call, and forms that macros made do not take the place of others. */
+static void test_many_draw_calls(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb,
+               "(define-syntax twice (syntax-rules () ((_ x) (begin x x))))\n"
+               "(define n 0)\n"
+               "(define (draw)\n"
+               "  (do ((i 0 (+ i 1))) ((= i 2000)) (set! n (+ n 1)))\n"
+               "  (twice (dot 1)))",
+               nullptr);
+        for (int i = 0; i < 300; ++i)
+            SUMMA_TEST_ASSERT(qb_sandbox_call_draw(sb, false));
+        size_t                     count = 0u;
+        const QbSandboxStep* const steps = qb_sandbox_steps(sb, &count);
+        SUMMA_TEST_ASSERT(count == 2002u && turtle_count(sb) == 2u && steps[0].start_line == 4u);
+        SUMMA_TEST_ASSERT(steps[2001].start_line == 5u);
+        expect(sb, "n", "600000");
+    }
+}
+
+static void test_muted_draw_calls(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        size_t sounds = 0u;
+        expect(sb, "(note 60) (define (draw) (note 62) (note 64))", nullptr);
+        SUMMA_TEST_ASSERT(qb_sandbox_call_draw(sb, true));
+        (void)qb_sandbox_audio_ops(sb, &sounds);
+        SUMMA_TEST_ASSERT(sounds == 1u && !qb_sandbox_status(sb)->truncated_audio);
+        SUMMA_TEST_ASSERT(qb_sandbox_call_draw(sb, false));
+        SUMMA_TEST_ASSERT(qb_sandbox_audio_ops(sb, &sounds)->midi_note == 62 && sounds == 2u);
+    }
+}
+
 int main(int argc, char** argv) {
     summa_test_begin("qb_sandbox", argc, argv);
     SUMMA_TEST_RUN(test_scheme_programs);
@@ -709,5 +798,9 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_turtle_at_a_step);
     SUMMA_TEST_RUN(test_drawing_at_a_step);
     SUMMA_TEST_RUN(test_trace_limit);
+    SUMMA_TEST_RUN(test_draw_calls);
+    SUMMA_TEST_RUN(test_draw_calls_that_fail);
+    SUMMA_TEST_RUN(test_many_draw_calls);
+    SUMMA_TEST_RUN(test_muted_draw_calls);
     return summa_test_end();
 }

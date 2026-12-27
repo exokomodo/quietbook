@@ -557,6 +557,148 @@ static void test_speech_can_be_cut_off(void) {
     qb_host_destroy(host);
 }
 
+#define COUNTER "(define n 0) (define setups 0) (set! setups (+ setups 1)) (define (draw) (set! n (+ n 1)) (dot n))"
+#define FRAME "(list (result 'draws) (map (lambda (op) (list-ref op 5)) (qb/sandbox-turtle-ops)))"
+
+static void drain(QbHost* host, int frames) {
+    for (int i = 0; i < frames; ++i)
+        qb_host_drain_sandbox(host, 1.0 / 30.0);
+}
+
+static void test_draw_is_called_again_and_again(void) {
+    WITH_HOST(host, false) {
+        run(host, "(qb/sandbox-run! \"(define (draw size) size)\")");
+        drain(host, 3);
+        expect(host, "(list (result 'draws) (playback 'playing?))", "(#f #f)");
+
+        run(host, "(qb/sandbox-run! \"" COUNTER "\" #t)");
+        expect(host, "(list (result 'draws) (playback 'playing?))", "(0 #t)");
+        for (int i = 1; i <= 5; ++i) {
+            drain(host, 1);
+            char want[32];
+            snprintf(want, sizeof(want), "(%d (%d.0))", i, i); /* one dot, so the last one was cleared */
+            expect(host, FRAME, want);
+        }
+        /* A program is one program, however often it draws. The step that shows is no news at this speed. */
+        expect(host, "(map result '(seq ok?))", "(2 #t)");
+        expect(host, "(map playback '(playing? paused? span))", "(#t #f #f)");
+
+        /* 30 calls a second at any frame rate, and a slow frame does not queue more. */
+        for (int i = 0; i < 60; ++i)
+            qb_host_drain_sandbox(host, 1.0 / 60.0);
+        expect(host, "(<= 34 (result 'draws) 36)", "#t");
+        run(host, "(qb/sandbox-run! \"" COUNTER "\" #t)");
+        qb_host_drain_sandbox(host, 5.0);
+        expect(host, "(result 'draws)", "1");
+        qb_host_drain_sandbox(host, 1.0 / 60.0);
+        qb_host_drain_sandbox(host, 1.0 / 60.0);
+        expect(host, "(result 'draws)", "2");
+
+        run(host, "(qb/sandbox-playback-set! 'pause)");
+        drain(host, 5);
+        expect(host, "(list (result 'draws) (playback 'paused?))", "(2 #t)");
+        expect(host, "(qb/sandbox-playback-set! 'resume)", "#t");
+        drain(host, 1);
+        expect(host, "(result 'draws)", "3");
+
+        /* More lines can run while it goes on, and they do not start it again once it stopped. */
+        run(host, "(qb/sandbox-run! \"(set! n 100) setups\")");
+        expect(host, "(result 'result)", "\"1\"");
+        drain(host, 1);
+        expect(host, FRAME, "(1 (101.0))");
+        run(host, "(qb/sandbox-playback-set! 'stop)");
+        drain(host, 5);
+        expect(host, FRAME, "(1 (101.0))");
+        expect(host, "(playback 'playing?)", "#f");
+        run(host, "(qb/sandbox-run! \"n\")");
+        drain(host, 5);
+        expect(host, "(list (result 'draws) (result 'result) (playback 'playing?))", "(#f \"101\" #f)");
+
+        run(host, "(qb/sandbox-run! \"" COUNTER "\" #t)");
+        drain(host, 2);
+        run(host, "(qb/sandbox-reset!)");
+        drain(host, 2);
+        expect(host, "(list (result 'draws) (playback 'playing?) (qb/sandbox-turtle-ops))", "(#f #f ())");
+    }
+}
+
+static void test_a_failing_draw_stops(void) {
+    WITH_HOST(host, false) {
+        run(host,
+            "(qb/sandbox-run! \"(define n 0) (define (draw) (set! n (+ n 1)) (dot n) (if (= n 3) (car n)))\" #t)");
+        drain(host, 10);
+        expect(host, FRAME, "(3 (3.0))");
+        expect(host, "(map result '(seq ok?))", "(1 #f)");
+        expect(host, "(map playback '(playing? failed? span))", "(#f #t (1 66 1 73))");
+
+        run(host, "(qb/sandbox-run! \"(define (draw) (let loop () (loop)))\" #t)");
+        drain(host, 3);
+        expect(
+            host, "(list (result 'draws) (result 'error))", "(1 \"This program ran for too long, so I stopped it\")");
+        expect(host, "(playback 'playing?)", "#f");
+
+        run(host, "(qb/sandbox-run! \"(define (draw) (dot 1)) (car 5)\" #t)");
+        drain(host, 3);
+        expect(host, "(list (result 'ok?) (result 'draws))", "(#f #f)");
+        /* QuietBook goes on, and so does the next program. */
+        run(host, "(qb/sandbox-run! \"(+ 1 2)\")");
+        expect(host, "(map result '(ok? result))", "(#t \"3\")");
+    }
+}
+
+static void test_draw_drops_sounds_that_would_pile_up(void) {
+    WITH_HOST(host, false) {
+        run(host,
+            "(qb/sandbox-run! \"(note 60 1) (define n 0) (define (draw) (set! n (+ n 1)) (note 62 1) (dot n))\" #t)");
+        drain(host, 29); /* the first note goes on */
+        size_t sounds = 0u;
+        SUMMA_TEST_ASSERT(qb_sandbox_audio_ops(host->sandbox, &sounds)->midi_note == 60 && sounds == 1u);
+        expect(host, "(result 'draws)", "29");
+        drain(host, 3);
+        SUMMA_TEST_ASSERT(qb_sandbox_audio_ops(host->sandbox, &sounds)->midi_note == 62 && sounds == 1u);
+        SUMMA_TEST_ASSERT(host->playback.hold > 0.8);
+        expect(host, "(map result '(draws truncated-audio?))", "(32 #f)");
+    }
+}
+
+static void test_draw_step_by_step(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(qb/sandbox-playback-set! 'delay 0.3)", "#t");
+        run(host, "(qb/sandbox-run! \"(dot 7)\\n(define (draw)\\n  (dot 1)\\n  (dot 2))\" #t)");
+        /* The setup plays first. */
+        expect(host, "(cons (result 'draws) (map playback '(step count span)))", "(0 1 2 (1 1 1 8))");
+        qb_host_drain_sandbox(host, 0.3);
+        qb_host_drain_sandbox(host, 0.3);
+        expect(host, "(cons (result 'draws) (map playback '(step count span)))", "(1 1 2 (3 3 3 10))");
+        expect(host, FRAME, "(1 (1.0))");
+        qb_host_drain_sandbox(host, 0.15);
+        expect(host, "(cons (result 'draws) (map playback '(step count span)))", "(1 1 2 (3 3 3 10))");
+        qb_host_drain_sandbox(host, 0.15);
+        expect(host, FRAME, "(1 (1.0 2.0))");
+        qb_host_drain_sandbox(host, 0.3);
+        expect(host, FRAME, "(2 (1.0))");
+
+        /* Next Step goes from the last step of one call to the first step of the next. */
+        for (int i = 0; i < 2; ++i)
+            run(host, "(qb/sandbox-playback-set! 'step)");
+        expect(host, "(cons (result 'draws) (map playback '(step paused? span)))", "(3 1 #t (3 3 3 10))");
+        drain(host, 9);
+        expect(host, FRAME, "(3 (1.0))");
+        run(host, "(begin (qb/sandbox-playback-set! 'delay 0) (qb/sandbox-playback-set! 'resume))");
+        drain(host, 2);
+        expect(host, "(> (result 'draws) 4)", "#t");
+        run(host, "(qb/sandbox-playback-set! 'step)");
+        expect(host, "(cons (> (result 'draws) 4) (map playback '(step paused? span)))", "(#t 1 #t (3 3 3 10))");
+
+        /* A call with no steps is not worth waiting for. */
+        run(host, "(begin (qb/sandbox-playback-set! 'delay 0.3) (qb/sandbox-run! \"(define (draw) 5)\" #t))");
+        drain(host, 30);
+        expect(host, "(>= (result 'draws) 15)", "#t");
+        run(host, "(begin (qb/sandbox-playback-set! 'step) (qb/sandbox-playback-set! 'step))");
+        expect(host, "(map playback '(step paused?))", "(0 #t)");
+    }
+}
+
 static void test_quit(void) {
     WITH_HOST(open, false) {
         expect(open, "(qb/request-quit!)", "#t");
@@ -599,6 +741,10 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_a_long_trace_ends_all_at_once);
     SUMMA_TEST_RUN(test_every_say_is_heard_in_full);
     SUMMA_TEST_RUN(test_speech_can_be_cut_off);
+    SUMMA_TEST_RUN(test_draw_is_called_again_and_again);
+    SUMMA_TEST_RUN(test_a_failing_draw_stops);
+    SUMMA_TEST_RUN(test_draw_drops_sounds_that_would_pile_up);
+    SUMMA_TEST_RUN(test_draw_step_by_step);
     SUMMA_TEST_RUN(test_quit);
     return summa_test_end();
 }

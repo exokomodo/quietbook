@@ -12,7 +12,7 @@
   (export room-blocks-init room-blocks-update! room-blocks-draw room-blocks-state-summary
           room-blocks-take-program! room-blocks-open! room-blocks-blocks room-blocks-code room-blocks-targets
           room-blocks-history-cursor room-blocks-history-count
-          room-blocks-player room-blocks-highlight room-blocks-run!
+          room-blocks-player room-blocks-highlight room-blocks-run! room-blocks-leave!
           room-blocks-dragging? room-blocks-drop-target room-blocks-editing? room-blocks-close-field!)
   (import (scheme base)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history)
@@ -374,6 +374,7 @@
       (when (and (not (block-slot-kind type)) (< (length (rows room)) max-blocks))
         (let* ((path (selected-path room))
                (place (cond ((not path) '(0))
+                            ((eq? type 'draw) (list (+ (car path) 1))) ; it only works at the top
                             ((empty-body (list-ref (rows room) (selected room))))
                             (at-end? (end-of-body room path))
                             (else (path+ path 1))))
@@ -556,6 +557,9 @@
 
     ;; Asks for the program to run at the end of the next frame, from its start.
     (define (room-blocks-run! room) (set-run! room #t))
+
+    ;; Call when the kid leaves the room.
+    (define (room-blocks-leave! room) (player-leave! (room-blocks-player room)))
 
     ;; Does what a button for playback is for.
     (define (play! room . action)
@@ -952,14 +956,16 @@
           (and cand
                (let ((to-path (car cand))
                      (depth (list-ref cand 4)))
+                 (define (allowed? type) (or (= depth 0) (not (eq? type 'draw)))) ; it only works at the top
                  (if (eq? (drag-kind room) 'stack)
                      (let* ((from-path (drag-payload room))
                             (dragged (block-at-path (room-blocks-blocks room) from-path)))
                        (and dragged
+                            (allowed? (car dragged))
                             (not (path-prefix? from-path to-path))
                             (<= (+ depth (block-height dragged)) max-depth)
                             cand))
-                     (and (<= depth max-depth) cand))))))
+                     (and (<= depth max-depth) (allowed? (drag-payload room)) cand))))))
        (else #f)))
 
     (define (moved-enough? dx dy)
@@ -1333,9 +1339,18 @@
               (loop (cdr ops) (min left (- x0 r) x1) (min top (- y0 r) y1)
                     (max right (+ x0 r) x1) (max bottom (+ y0 r) y1))))))
 
+    ;; The same distance from the middle on every side, and at least the size of the canvas, so that what moves in the
+    ;; drawing does not move the view.
+    ;; ponytail: a moving picture bigger than the canvas still changes size; remember the biggest one if that shows.
+    (define (steady-edges edges w h)
+      (let ((across (max (- (/ w 2) gap) (- (car edges)) (list-ref edges 2)))
+            (along (max (- (/ h 2) gap) (- (cadr edges)) (list-ref edges 3))))
+        (list (- across) (- along) across along)))
+
     ;; Scales the whole drawing to fit, but never makes a small one more than twice as big.
-    (define (draw-turtle ops turtle x y w h)
+    (define (draw-turtle ops turtle moving? x y w h)
       (let* ((edges (drawing-edges ops (car turtle) (cadr turtle)))
+             (edges (if moving? (steady-edges edges w h) edges))
              (left (car edges)) (top (cadr edges)) (right (list-ref edges 2)) (bottom (list-ref edges 3))
              (scale (min 2 (/ (max 1 (- w (* 2 gap))) (- right left)) (/ (max 1 (- h (* 2 gap))) (- bottom top))))
              (dx (- (+ x (/ w 2)) (* scale (/ (+ left right) 2))))
@@ -1369,7 +1384,8 @@
       (let ((status-y (- (+ y h) 26)))
         (draw-panel x y w h paper #f)
         (km/push-clip x y w h)
-        (draw-turtle (qb/sandbox-turtle-ops) (cdr (assq 'turtle (qb/sandbox-playback))) x y w (max 40 (- h 30)))
+        (draw-turtle (qb/sandbox-turtle-ops) (cdr (assq 'turtle (qb/sandbox-playback)))
+                     (player-draws (room-blocks-player room)) x y w (max 40 (- h 30)))
         (draw-text (status-line room) (+ x gap) (+ status-y 4) (- w (* 2 gap)) muted)
         (km/pop-clip)))
 

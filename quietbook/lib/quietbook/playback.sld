@@ -3,10 +3,12 @@
 ;;; A program runs all at once, between frames, and then the host plays its steps back; see qb/sandbox-playback in
 ;;; (quietbook host). Each room has a player, which keeps the kid's speed for that room and knows whether what the host
 ;;; plays is still that room's program. Everything a player says about a step is #f while there is none to show.
+;;;
+;;; A program with a function `draw` goes on after its setup: the host calls `draw` again and again until the player stops.
 (define-library (quietbook playback)
-  (export make-player player-update! player-run! player-halt! player-act! player-speed
+  (export make-player player-update! player-run! player-halt! player-leave! player-act! player-speed
           player-own? player-active? player-paused? player-failed? player-stopped?
-          player-step player-count player-span player-pass player-answer player-turtle player-status
+          player-draws player-step player-count player-span player-pass player-answer player-turtle player-status
           player-new-step? player-note-scroll! player-take-follow!
           player-targets player-draw-target player-color
           span-on-line turtle-marker draw-tag draw-bubble wrap friendly-error error-details)
@@ -38,8 +40,12 @@
     (define (player-failed? p) (seen p 'failed?)) ; and the step that failed is the one that shows
     (define (player-step p) (seen p 'step))
     (define (player-count p) (seen p 'count))
-    ;; Whether it ended before its last step.
-    (define (player-stopped? p) (and (view p) (not (player-active? p)) (< (player-step p) (player-count p))))
+    ;; How many times its `draw` was called, or #f for a program that has none.
+    (define (player-draws p) (seen p 'draws))
+    ;; Whether it ended before its last step. One that draws again and again has no last step.
+    (define (player-stopped? p)
+      (and (view p) (not (player-active? p))
+           (or (< (player-step p) (player-count p)) (and (player-draws p) (not (player-failed? p))))))
 
     (define (shown p key) (and (or (player-active? p) (player-failed? p)) (seen p key)))
     (define (player-span p) (shown p 'span)) ; (start-line start-column end-line end-column)
@@ -47,12 +53,14 @@
     (define (player-answer p) (shown p 'answer)) ; yes or no
 
     (define (refresh! p)
-      (let ((new (and (mine p) (= (mine p) (cdr (assq 'seq (qb/sandbox-result)))) (qb/sandbox-playback)))
-            (old (player-step p)))
+      (let* ((result (qb/sandbox-result))
+             (new (and (mine p) (= (mine p) (cdr (assq 'seq result))) (cons (assq 'draws result) (qb/sandbox-playback))))
+             (old-step (player-step p))
+             (old-draws (player-draws p)))
         (set-view! p new)
         (when new
           (set-turtle! p (cdr (assq 'turtle new)))
-          (unless (eqv? old (player-step p))
+          (unless (and (eqv? old-step (player-step p)) (eqv? old-draws (player-draws p)))
             (set-age! p 0)
             (set-follow! p #t)))))
 
@@ -90,6 +98,10 @@
       (set-mine! p #f)
       (set-view! p #f))
 
+    ;; Call when the kid leaves the room. Only a program that would go on without end stops.
+    (define (player-leave! p)
+      (when (and (player-active? p) (player-draws p)) (command! p 'stop)))
+
     ;; Does what one of the buttons is for: (run), (pause), (next), or (speed name). (speed) picks the next one.
     ;; Calls (run! paused?) when the room should run its program.
     (define (player-act! p action run!)
@@ -115,11 +127,15 @@
 
     ;; One line about the step.
     (define (player-status p)
-      (and (player-active? p)
-           (string-append (if (player-paused? p) "Paused at step " "Step ")
-                          (pass-text (list (player-step p) (player-count p)))
-                          (if (player-pass p) (string-append "  Repeat " (pass-text (player-pass p))) "")
-                          (case (player-answer p) ((yes) "  Answer: yes") ((no) "  Answer: no") (else "")))))
+      (cond
+       ((not (player-active? p)) #f)
+       ((and (player-draws p) (> (player-draws p) 0) (eq? (player-speed p) 'instant) (not (player-paused? p)))
+        "Drawing again and again")
+       (else
+        (string-append (if (player-paused? p) "Paused at step " "Step ")
+                       (pass-text (list (player-step p) (player-count p)))
+                       (if (player-pass p) (string-append "  Repeat " (pass-text (player-pass p))) "")
+                       (case (player-answer p) ((yes) "  Answer: yes") ((no) "  Answer: no") (else ""))))))
 
     ;;; The buttons
 

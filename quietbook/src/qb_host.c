@@ -13,6 +13,7 @@
 
 static constexpr double DRUM_SECONDS       = 0.25;
 static constexpr double MAX_SPEECH_SECONDS = 15.0;
+static constexpr double DRAW_SECONDS       = 1.0 / 30.0;
 
 static const char* const ROOMS[] = {"art", "music", "play", "blocks", "scheme", "logic", "write"};
 
@@ -217,7 +218,7 @@ static void advance_playback(QbHost* host, double dt) {
         if (release_step(host))
             break; /* one sound a frame, however long the frame was */
     }
-    p->playing = p->wait > 0.0 || p->hold > 0.0 || has_more(host);
+    p->playing = p->animating || p->wait > 0.0 || p->hold > 0.0 || has_more(host);
 }
 
 /* Ends the program's sounds. What it drew so far stays. */
@@ -226,9 +227,10 @@ static void stop_playback(QbHost* host) {
     if (p->speaking)
         qb_tts_stop(host->tts);
     km_audio_stop_voice(&host->engine.audio, p->voice);
-    p->speaking = false;
-    p->playing  = false;
-    p->voice    = 0u;
+    p->speaking  = false;
+    p->playing   = false;
+    p->animating = false;
+    p->voice     = 0u;
 }
 
 /* Begins at the first step of whatever the sandbox holds now. */
@@ -241,14 +243,17 @@ static void start_playback(QbHost* host) {
                                         .all_shown  = old.delay <= 0.0};
 }
 
-/* Shows one more step and waits there. After the last one it ends the program. */
+/* Shows one more step and waits there. After the last one it asks for the next call to draw, or ends the program. */
 static void next_step(QbHost* host) {
     QbPlayback* const p = &host->playback;
     p->paused           = true;
     if (!p->playing)
         return;
     if (!has_more(host)) {
-        stop_playback(host);
+        if (p->animating)
+            p->step_first = true; /* the drain calls draw */
+        else
+            stop_playback(host);
         return;
     }
     p->all_shown = false;
@@ -257,6 +262,37 @@ static void next_step(QbHost* host) {
     if (!p->speaking)
         p->hold = 0.0;
     (void)release_step(host);
+}
+
+/* Calls draw if it is time to. */
+static void animate(QbHost* host, double dt) {
+    QbPlayback* const p = &host->playback;
+    if (!p->animating || (p->paused && !p->step_first))
+        return;
+    p->draw_wait        = fmax(p->draw_wait - dt, -dt);
+    const bool sounding = p->hold > 0.0 || has_more(host);
+    const bool stepping = p->step_first || p->delay > 0.0;
+    const bool mute     = !stepping && sounding;
+    if (!p->step_first && (p->draw_wait > 0.0 || (stepping && (sounding || p->wait > 0.0))))
+        return;
+    /* A slow call delays the next one; it does not leave more to catch up on. */
+    p->draw_wait = fmin(p->draw_wait, 0.0) + DRAW_SECONDS;
+    if (p->draw_wait <= 0.0)
+        p->draw_wait = DRAW_SECONDS;
+    p->animating = qb_sandbox_call_draw(host->sandbox, mute) && qb_sandbox_has_draw(host->sandbox);
+    p->draws += 1u;
+    p->all_shown = !stepping;
+    p->step      = 0u;
+    if (!mute)
+        p->next_sound = 0u;
+    if (!stepping)
+        (void)qb_sandbox_steps(host->sandbox, &p->step);
+    if (p->step_first) {
+        p->step_first = false;
+        if (has_more(host))
+            next_step(host);
+    }
+    advance_playback(host, 0.0);
 }
 
 static void set_delay(QbPlayback* p, double seconds) {
@@ -270,7 +306,9 @@ NATIVE(host_sandbox_playback) {
     const QbPlayback* const    p     = &host->playback;
     size_t                     count = 0u;
     const QbSandboxStep* const steps = qb_sandbox_steps(host->sandbox, &count);
-    const QbSandboxStep* const last  = p->step > 0u ? &steps[p->step - 1u] : nullptr;
+    /* When whole calls to draw go by, their last step is nothing to point at. */
+    const bool                 flows = p->animating && !p->paused && p->delay <= 0.0 && p->draws > 0u;
+    const QbSandboxStep* const last  = p->step > 0u && !flows ? &steps[p->step - 1u] : nullptr;
     KmHostValue                span  = km_host_bool(false);
     if (last && last->has_span) {
         span = km_host_list_new(4u);
@@ -387,7 +425,7 @@ NATIVE(host_sandbox_reset) {
 NATIVE(host_sandbox_result) {
     const QbHost* const          host = userdata;
     const QbSandboxStatus* const st   = qb_sandbox_status(host->sandbox);
-    *out                              = km_host_list_new(13u);
+    *out                              = km_host_list_new(14u);
     put(out, "seq", km_host_uint64(host->eval_seq));
     put(out, "ok?", km_host_bool(st->ok));
     put(out, "pending?", km_host_bool(host->reset_pending || host->program_count > 0u));
@@ -401,6 +439,7 @@ NATIVE(host_sandbox_result) {
     put(out, "turtle-y", km_host_float(st->turtle_y));
     put(out, "turtle-heading", km_host_float(st->turtle_heading_deg));
     put(out, "pen-down?", km_host_bool(st->pen_down));
+    put(out, "draws", host->playback.animated ? km_host_uint64(host->playback.draws) : km_host_bool(false));
     return true;
 }
 
@@ -741,11 +780,15 @@ void qb_host_drain_sandbox(QbHost* host, double dt) {
         char* const source = host->programs[0];
         host->program_count -= 1u;
         memmove(host->programs, host->programs + 1, host->program_count * sizeof(host->programs[0]));
+        const bool animating = host->playback.animating;
         stop_playback(host);
-        (void)qb_sandbox_eval(host->sandbox, source, true); /* the status holds the outcome */
+        const bool ok = qb_sandbox_eval(host->sandbox, source, true); /* the status holds the outcome */
         free(source);
         host->eval_seq += 1u;
         start_playback(host);
+        host->playback.animating =
+            ok && qb_sandbox_has_draw(host->sandbox) && (animating || qb_sandbox_defined_draw(host->sandbox));
+        host->playback.animated = host->playback.animating;
         if (host->playback.step_first) {
             host->playback.step_first = false;
             next_step(host);
@@ -753,6 +796,7 @@ void qb_host_drain_sandbox(QbHost* host, double dt) {
         advance_playback(host, 0.0);
     } else {
         advance_playback(host, dt);
+        animate(host, dt);
     }
 }
 
