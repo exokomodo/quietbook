@@ -126,7 +126,7 @@
           (set-release! s 101) ; e
           (enter! s 'scheme))))
 
-    ;; While the Parent Menu has No-Screen Music on, Tab cannot leave it.
+    ;; If the Parent Menu has No-Screen Music on, this turns the screen dark and shows the message from its start.
     (define (keep-music-dark! s)
       (when (profiles-no-screen? (profiles s))
         (room-music-set-no-screen! (shell-room-state s 'music) #t)))
@@ -222,6 +222,7 @@
       (set-selected! s #f)
       (set-new-name! s "")
       (set-message! s "")
+      (unless open? (keep-music-dark! s)) ; the menu covered the message
       (profiles-set-parent-menu-open! (profiles s) open?))
 
     (define (save-settings! s)
@@ -300,15 +301,16 @@
             (profiles-set-littles-room! p (list-ref names now))
             (when (littles? s) (enter! s (list-ref names now)))
             (save-settings! s)))
-        (setting s "no-screen" "No-Screen Music" (profiles-no-screen? p)
+        (km/ui-row 32 1)
+        (setting s "no-screen" "No-Screen Music (screen goes dark, keys still play)" (profiles-no-screen? p)
                  (lambda (on?)
                    (profiles-set-no-screen! p on?)
                    (room-music-set-no-screen! (shell-room-state s 'music) on?)))
+        (km/ui-row 36 2)
         (setting s "write-room" "Write Room" (profiles-write-enabled? p)
                  (lambda (on?)
                    (profiles-set-write-enabled! p on?)
                    (when (and (not on?) (eq? (room s) 'write)) (enter! s 'art))))
-        (km/ui-row 36 1)
         (when (km/ui-button "reload-pack" "Reload USB Pack") (set-message! s (load-pack! s)))
         (km/ui-row 24 1)
         (km/ui-label (message s))
@@ -376,14 +378,10 @@
         (let* ((r (list-ref rooms (room-index (room s))))
                (quiet? (or covered? (menu-open? s) (selected s) (release s))))
           (apply (room-update! r) (shell-room-state s (room s)) dt (sticky s) (if quiet? (room-quiet r) '()))))
-      (keep-music-dark! s)
       (when (eq? (room s) 'blocks) (graduate! s))
       (publish! s))
 
     ;;; Drawing
-
-    (define (draw-centered text x y scale color)
-      (apply km/text text (- x (/ (* scale (- (* 6 (string-length text)) 1)) 2)) y scale color))
 
     (define (dim-room) (apply km/rect 0 0 (km/width) (km/height) '(246 241 231 215)))
 
@@ -398,13 +396,13 @@
         (apply km/rect x y side side (qb-palette-color 'panel-bg))
         (apply km/rect x y side (* 0.08 side) (qb-palette-color (room-color r)))
         (apply km/rect-lines x y side side (if chosen? 4 1) (qb-palette-color (if chosen? 'ink 'panel-border)))
-        (draw-centered (number->string (+ i 1)) middle (+ y (* 0.24 side)) (/ side 22) (qb-palette-color (room-color r)))
-        (draw-centered (room-title r) middle (+ y (* 0.72 side)) (/ side 60) (qb-palette-color 'ink))))
+        (qb-draw-centered (number->string (+ i 1)) middle (+ y (* 0.24 side)) (/ side 22) (qb-palette-color (room-color r)))
+        (qb-draw-centered (room-title r) middle (+ y (* 0.72 side)) (/ side 60) (qb-palette-color 'ink))))
 
     (define (draw-switcher s)
       (dim-room)
-      (draw-centered "Where to?" (/ (km/width) 2) (- (cadr (tile-place 0)) (* 0.4 (tile-side))) (/ (tile-side) 45)
-                     (qb-palette-color 'ink))
+      (qb-draw-centered "Where to?" (/ (km/width) 2) (- (cadr (tile-place 0)) (* 0.4 (tile-side))) (/ (tile-side) 45)
+                        (qb-palette-color 'ink))
       (let loop ((i 0))
         (when (< i (tile-count s))
           (draw-tile s i)

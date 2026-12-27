@@ -1,7 +1,7 @@
 ;;; (quietbook room-music) — a keyboard with no wrong notes, drums, a looper, and No-Screen Music.
 (define-library (quietbook room-music)
   (export room-music-init room-music-update! room-music-draw room-music-state-summary room-music-set-no-screen!
-          room-music-sounds room-music-targets music-key->midi music-key->drum)
+          room-music-message-strength room-music-sounds room-music-targets music-key->midi music-key->drum)
   (import (scheme base) (scheme char) (scheme cxr)
           (quietbook komodo) (quietbook host) (quietbook theme) (quietbook input))
   (begin
@@ -37,8 +37,9 @@
     ;; `events` is a list of (step key . instrument). The instrument is #f for a drum.
     ;; `waiting` holds events rounded up to the next step. They were just heard, so they skip that step once.
     ;; `sounds` is what the last update started. `blooms` is a list of (key . age in seconds).
+    ;; `message-age` is how many seconds ago the No-Screen message was last called up.
     (define-record-type <music>
-      (make-music mode instrument recording? bpm position last-step events waiting sounds blooms)
+      (make-music mode instrument recording? bpm position last-step events waiting sounds blooms message-age)
       music?
       (mode mode set-mode!)
       (instrument instrument set-instrument!)
@@ -49,9 +50,19 @@
       (events events set-events!)
       (waiting waiting set-waiting!)
       (sounds room-music-sounds set-sounds!)
-      (blooms blooms set-blooms!))
+      (blooms blooms set-blooms!)
+      (message-age message-age set-message-age!))
 
-    (define (room-music-init) (make-music 'play "marimba" #f 100 0.0 0 '() '() '() '()))
+    (define (room-music-init) (make-music 'play "marimba" #f 100 0.0 0 '() '() '() '() 0))
+
+    (define message-seconds 4)
+    (define fade-seconds 1)
+
+    ;; How clearly the No-Screen message shows, from 1 down to 0.
+    (define (room-music-message-strength state)
+      (if (no-screen? state)
+          (max 0 (min 1 (- 1 (/ (- (message-age state) message-seconds) fade-seconds))))
+          0))
 
     (define (event-count state) (+ (length (events state)) (length (waiting state))))
     (define (no-screen? state) (eq? (mode state) 'no-screen))
@@ -63,14 +74,20 @@
         (loop-event-count . ,(event-count state))
         (beat . ,(last-step state))
         (bpm . ,(bpm state))
-        (no-screen? . ,(no-screen? state))))
+        (no-screen? . ,(no-screen? state))
+        (resting . ,(let ((strength (room-music-message-strength state)))
+                      (cond ((not (no-screen? state)) #f)
+                            ((= strength 1) 'message)
+                            ((> strength 0) 'fading)
+                            (else 'moon))))))
 
     (define (change-mode! state new-mode)
       (set-mode! state new-mode)
       (set-blooms! state '()))
 
+    ;; Turning it on when it is already on shows the message again.
     (define (room-music-set-no-screen! state enabled?)
-      (cond (enabled? (change-mode! state 'no-screen))
+      (cond (enabled? (change-mode! state 'no-screen) (set-message-age! state 0))
             ((no-screen? state) (change-mode! state 'play))))
 
     ;; The item after `item`, going around.
@@ -188,6 +205,12 @@
             ((pressed? (char->integer (car keys))) (cons (car keys) (pressed-in (cdr keys) pressed?)))
             (else (pressed-in (cdr keys) pressed?))))
 
+    (define (silent-key? pressed?)
+      (let loop ((code 0))
+        (and (< code 256)
+             (or (and (pressed? code) (not (memv (integer->char code) playable-keys)))
+                 (loop (+ code 1))))))
+
     ;; Call after sticky-input-update!. Tests can pass a list of the key codes pressed this frame,
     ;; and optionally a mouse click as (x . y) or #f.
     (define (room-music-update! state dt sticky . input)
@@ -199,24 +222,23 @@
         (cond ((null? input) (mouse-click))
               ((pair? (cdr input)) (cadr input))
               (else #f)))
-      (let ((was-dark? (no-screen? state)))
-        (set-sounds! state '())
-        (set-blooms! state (age-blooms (blooms state) (max 0 dt)))
-        (advance! state dt)
-        (when (pressed? key-tab) (change-mode! state (next-in '(play no-screen) (mode state))))
-        (let* ((target (and click
-                            (not was-dark?)
-                            (not (no-screen? state))
-                            (target-at (room-music-targets) (car click) (cdr click))))
-               (action (and target (list-ref target 4))))
-          (when (or (pressed? 32) (eq? action 'record)) (toggle-recording! state))
-          (when (or (pressed? 91) (eq? action 'bpm-down)) (adjust-bpm! state -10)) ; [
-          (when (or (pressed? 93) (eq? action 'bpm-up)) (adjust-bpm! state 10))    ; ]
-          (for-each (lambda (key) (press-key! state key))
-                    (pressed-in playable-keys pressed?))
-          ;; After the notes, so that they keep the instrument that was on show when they were pressed.
-          (when (or (pressed? key-f2) (eq? action 'instrument)) (cycle-instrument! state))
-          (when (or (pressed? key-backspace) (eq? action 'clear)) (clear-loop! state)))))
+      (set-sounds! state '())
+      (set-blooms! state (age-blooms (blooms state) (max 0 dt)))
+      (advance! state dt)
+      (when (no-screen? state)
+        (set-message-age! state (if (or click (silent-key? pressed?)) 0 (+ (message-age state) (max 0 dt)))))
+      (let* ((target (and click
+                          (not (no-screen? state))
+                          (target-at (room-music-targets) (car click) (cdr click))))
+             (action (and target (list-ref target 4))))
+        (when (or (pressed? 32) (eq? action 'record)) (toggle-recording! state))
+        (when (or (pressed? 91) (eq? action 'bpm-down)) (adjust-bpm! state -10)) ; [
+        (when (or (pressed? 93) (eq? action 'bpm-up)) (adjust-bpm! state 10))    ; ]
+        (for-each (lambda (key) (press-key! state key))
+                  (pressed-in playable-keys pressed?))
+        ;; After the notes, so that they keep the instrument that was on show when they were pressed.
+        (when (or (pressed? key-f2) (eq? action 'instrument)) (cycle-instrument! state))
+        (when (or (pressed? key-backspace) (eq? action 'clear)) (clear-loop! state))))
 
     ;;; Drawing
 
@@ -292,12 +314,37 @@
                 (qb-draw-pill x y w h "Clear" (qb-palette-color 'muted-ink) paper)))))
          (room-music-targets))))
 
+    (define dark '(10 10 12 255))
+    (define moonlight '(196 190 168))
+
+    ;; A crescent: a disc with a dark disc over part of it.
+    (define (draw-moon x y r alpha)
+      (apply km/circle x y r (faded moonlight alpha))
+      (apply km/circle (+ x (* 0.45 r)) (- y (* 0.25 r)) (* 0.85 r) dark))
+
+    ;; The small moon comes up as the message fades, so the screen is never completely black.
+    (define (draw-resting state)
+      (let* ((strength (room-music-message-strength state))
+             (middle (/ (km/width) 2))
+             (y (/ (km/height) 2))
+             (line (lambda (text dy scale alpha)
+                     (qb-draw-centered text middle (+ y dy)
+                                       (min scale (/ (* 0.9 (km/width)) (* 6 (string-length text))))
+                                       (faded moonlight (* alpha strength))))))
+        (apply km/clear dark)
+        (when (< strength 1) (draw-moon (- (km/width) 36) 36 12 (* 80 (- 1 strength))))
+        (when (> strength 0)
+          (draw-moon middle (- y 90) 32 (* 200 strength))
+          (line "Screen resting" -24 4 220)
+          (line "The keys still play music" 32 2 180)
+          (line "Parents: press F10 to turn the screen back on" 68 2 130))))
+
     (define (room-music-draw state)
       (if (no-screen? state)
-          (km/clear 10 10 12 255)
+          (draw-resting state)
           (let ((paper (qb-palette-color 'canvas-bg)))
             (apply km/clear paper)
             (for-each draw-bloom (reverse (blooms state)))
             (draw-grid state)
-            (qb-draw-room-header "Music" "Play" "Tab: dark  F2: sound  Space: record  Esc: rooms")
+            (qb-draw-room-header "Music" "Play" "F2: sound  Space: record  Esc: rooms")
             (draw-controls state paper))))))
