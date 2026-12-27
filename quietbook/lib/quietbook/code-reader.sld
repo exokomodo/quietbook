@@ -6,6 +6,8 @@
 ;;; Items are nodes. Comments sit among them where they were written, so (label ...) and a quote's list hold one node
 ;;; that is not a comment, and maybe comments too. A quote mark is a list, as 'x is (quote x).
 ;;;
+;;; With a second argument, it calls (note node start) for every node, where start is its place in the text from 0.
+;;;
 ;;; It accepts what Scheme's own `read` accepts, which reads each atom.
 (define-library (quietbook code-reader)
   (export code->nodes code-error? code-error-line code-error-column code-error-message)
@@ -35,11 +37,11 @@
       (or (comment? node)
           (and (eq? (car node) 'atom) (exact-integer? (cadr node)) (<= 0 (cadr node) 255))))
 
-    (define (code->nodes text)
+    (define (code->nodes text . note)
       (guard (e ((code-error? e) e))
-        (read-nodes (string->vector text))))
+        (read-nodes (string->vector text) (if (pair? note) (car note) (lambda (node start) #f)))))
 
-    (define (read-nodes chars)
+    (define (read-nodes chars note)
       (define end (vector-length chars))
       (define pos 0)
       (define fold? #f)
@@ -86,6 +88,10 @@
                   ((string=? word "#!no-fold-case") (set! fold? #f) #t)
                   (else (set! pos start) #f)))))
 
+      (define (noted node start) (note node start) node)
+      (define (noted-comments text start) ; last one first
+        (reverse (map (lambda (node) (noted node start)) (comment-lines text))))
+
       ;; Moves to the next form, closing parenthesis, or end. Returns the comments on the way, last one first,
       ;; followed by `found`.
       (define (skip-space! depth found)
@@ -95,17 +101,17 @@
                 ((char=? ch #\;)
                  (skip! 1)
                  (skip-line!)
-                 (skip-space! depth (cons (list 'comment (text-from (+ start 1))) found)))
+                 (skip-space! depth (cons (noted (list 'comment (text-from (+ start 1))) start) found)))
                 ((not (char=? ch #\#)) found)
                 ((at? 1 #\|)
                  (skip! 2)
                  (skip-block! 1 start)
                  (skip-space! depth
-                              (append (reverse (comment-lines (vector->string chars (+ start 2) (- pos 2)))) found)))
+                              (append (noted-comments (vector->string chars (+ start 2) (- pos 2)) start) found)))
                 ((at? 1 #\;)
                  (skip! 2)
                  (read-one! (+ depth 1) start "This #; needs something after it to skip.")
-                 (skip-space! depth (append (reverse (comment-lines (text-from start))) found)))
+                 (skip-space! depth (append (noted-comments (text-from start) start) found)))
                 ((and (at? 1 #\!) (skip-directive!)) (skip-space! depth found))
                 (else found))))
 
@@ -165,7 +171,9 @@
                 (else (skip-word!) (read-atom! start)))))
 
       ;; Reads the form that starts here.
-      (define (read-form! depth)
+      (define (read-form! depth) (let ((start pos)) (noted (read-any! depth) start)))
+
+      (define (read-any! depth)
         (let ((start pos) (ch (peek 0)))
           (if (> depth max-depth) (fail start "There are too many parentheses inside each other here."))
           (case ch

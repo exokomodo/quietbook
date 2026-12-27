@@ -33,6 +33,8 @@
   (export
     blocks->scheme-string
     scheme-string->blocks
+    blocks-starts
+    blocks-row-at
     (rename code-error? blocks-error?)
     (rename code-error-line blocks-error-line)
     (rename code-error-column blocks-error-column)
@@ -694,8 +696,9 @@
 
     ;; Turns nodes from (quietbook code-reader) into (blocks . names-the-program-binds). An alias stays as it is when
     ;; it, or the name it stands for, is one of `bound`.
+    ;; Calls (made block origin) for each block that is not a comment, where origin is its node, or a block made earlier.
     ;; ponytail: a program's own macros are not expanded, so a name that only such a macro binds is not found.
-    (define (convert nodes bound)
+    (define (convert nodes bound made)
       (define floating '()) ; comments to go before the block being made, last one first
       (define names '())
       (define variables '()) ; defined at the top so far
@@ -754,12 +757,15 @@
             (list node)
             (let ((outer floating))
               (set! floating '())
-              (let* ((block (as-block (slot node 0)))
+              (let* ((block (as-block node))
                      (blocks (reverse (cons block floating))))
                 (set! floating outer)
                 blocks))))
 
-      (define (as-block slot) (if (pair? slot) slot (list 'value slot)))
+      (define (as-block node)
+        (let* ((slot (slot node 0)) (block (if (pair? slot) slot (list 'value slot))))
+          (made block node)
+          block))
 
       (define (statements items)
         (let loop ((items items) (done '()))
@@ -778,7 +784,7 @@
 
       ;; A branch of an if. Undoes branch-node.
       (define (branch node)
-        (let ((block (as-block (slot node 0))))
+        (let ((block (as-block node)))
           (cond ((equal? block '(value #f)) '())
                 ((and (eq? (car block) 'begin) (needs-begin? (cadr block))) (cadr block))
                 (else (list block)))))
@@ -867,7 +873,9 @@
       (define (top-level block)
         (cond ((eq? (car block) 'define)
                (set! variables (cons (cadr block) variables))
-               (cons 'set-var (cdr block)))
+               (let ((new (cons 'set-var (cdr block))))
+                 (made new block)
+                 new))
               (else block)))
 
       (let loop ((nodes nodes) (blocks '()))
@@ -881,8 +889,34 @@
       (let ((nodes (code->nodes text)))
         (if (code-error? nodes)
             nodes
-            (let ((blocks (car (convert nodes (cdr (convert nodes '()))))))
+            (let ((blocks (nodes->blocks nodes (lambda (block origin) #f))))
               (if (equal? blocks (list empty-program)) '() blocks)))))
+
+    (define (nodes->blocks nodes made)
+      (car (convert nodes (cdr (convert nodes '() (lambda (block origin) #f))) made)))
+
+    ;; Where each block starts in a program's text, counting characters from 0, in the order of block-flatten. '() when
+    ;; the text cannot be read. The text that blocks->scheme-string makes can begin with lines that have no block, for
+    ;; the variables it defines, and so have more starts than there are blocks.
+    (define (blocks-starts text)
+      (define starts '()) ; (node . start)
+      (define origins '()) ; (block . origin)
+      (let ((nodes (code->nodes text (lambda (node start) (set! starts (cons (cons node start) starts))))))
+        (define (origin block)
+          (let ((entry (assq block origins))) (if entry (origin (cdr entry)) block)))
+        (if (code-error? nodes)
+            '()
+            (let ((blocks (nodes->blocks nodes
+                                         (lambda (block from)
+                                           (unless (eq? block from) (set! origins (cons (cons block from) origins)))))))
+              (map (lambda (row) (cdr (assq (origin (list-ref row 2)) starts))) (block-flatten blocks))))))
+
+    ;; The place in `starts` of the last block to start at or before `index`, or 0.
+    (define (blocks-row-at starts index)
+      (let loop ((rest starts) (row 0) (best 0) (best-start -1))
+        (cond ((null? rest) best)
+              ((<= best-start (car rest) index) (loop (cdr rest) (+ row 1) row (car rest)))
+              (else (loop (cdr rest) (+ row 1) best best-start)))))
 
     ;; ── Editors ──────────────────────────────────────────────────────────────
 

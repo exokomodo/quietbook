@@ -581,6 +581,19 @@
      "(display (list (list \"one\" 1 (+ 1 2 3)) (list \"two\" 2 (+ 4 5 6)) (list \"three\" 3 (if (> 1 2) \"never happens\" (repeat 2 (lambda () (fd 1)))))))"
      "[a b] {c} a'b (λ x)")))
 
+;; Where each block starts in the text.
+(let ((text "; a\n(define x 1)\n(if x ; b\n  (begin (fd 1) (rt 2))\n  '(3))\n#| c |# x  "))
+  (define (from i) (string-copy text i (+ i 3)))
+  (check "starts" '("; a" "(de" "; b" "(if" "(fd" "(rt" "'(3" "#| " "x  ") (map from (blocks-starts text)))
+  (check "one for each block" (length (block-flatten (scheme-string->blocks text))) (length (blocks-starts text)))
+  (check "the block at a place" '(0 0 1 3 2 4 8 6)
+         (map (lambda (i) (blocks-row-at (blocks-starts text) i)) '(0 3 5 17 24 40 200 58))))
+(check "no starts" '(() ()) (list (blocks-starts "(") (blocks-starts "")))
+(for-each
+ (lambda (code)
+   (check (string-append "starts: " code) (length (block-flatten (scheme-string->blocks code))) (length (blocks-starts code))))
+ corpus)
+
 ;; The same data with every alias turned into its canonical name, for programs that bind none of them.
 (define alias-names
   '((fd . forward) (bk . backward) (rt . turn-right) (right . turn-right) (lt . turn-left) (left . turn-left)
