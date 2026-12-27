@@ -6,7 +6,8 @@
 ;;; Items are nodes. Comments sit among them where they were written, so (label ...) and a quote's list hold one node
 ;;; that is not a comment, and maybe comments too. A quote mark is a list, as 'x is (quote x).
 ;;;
-;;; With a second argument, it calls (note node start) for every node, where start is its place in the text from 0.
+;;; With a second argument, it calls (note node start end) for every node, where start is its place in the text from 0,
+;;; and end is the place just after it.
 ;;;
 ;;; It accepts what Scheme's own `read` accepts, which reads each atom.
 (define-library (quietbook code-reader)
@@ -39,7 +40,7 @@
 
     (define (code->nodes text . note)
       (guard (e ((code-error? e) e))
-        (read-nodes (string->vector text) (if (pair? note) (car note) (lambda (node start) #f)))))
+        (read-nodes (string->vector text) (if (pair? note) (car note) (lambda (node start end) #f)))))
 
     (define (read-nodes chars note)
       (define end (vector-length chars))
@@ -88,7 +89,7 @@
                   ((string=? word "#!no-fold-case") (set! fold? #f) #t)
                   (else (set! pos start) #f)))))
 
-      (define (noted node start) (note node start) node)
+      (define (noted node start) (note node start pos) node) ; call this right after reading it
       (define (noted-comments text start) ; last one first
         (reverse (map (lambda (node) (noted node start)) (comment-lines text))))
 

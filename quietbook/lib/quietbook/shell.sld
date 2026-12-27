@@ -121,8 +121,9 @@
 
     ;; Blocks shows what the sandbox did last. If that was another program, press R to run the blocks again.
     (define (rerun-blocks! s)
-      (room-blocks-close-field! (shell-room-state s 'blocks)) ; it would take the R
-      (room-blocks-update! (shell-room-state s 'blocks) 0 (sticky s) '(114) 0 #f))
+      (room-blocks-close-field! (shell-room-state s 'blocks))
+      (room-blocks-run! (shell-room-state s 'blocks))
+      (room-blocks-update! (shell-room-state s 'blocks) 0 (sticky s) '() 0 #f))
 
     ;; When the kid asks for it, opens the program in Blocks in Code, or the other way around.
     (define (carry-program! s)
@@ -365,6 +366,8 @@
                     (let ((st (shell-room-state s 'scheme)))
                       (or (room-scheme-close-suggestions! st) (room-scheme-close-functions! st))))
                #t)
+              ;; Esc closes the instrument picker first.
+              ((and switcher-key? (eq? (room s) 'music) (room-music-close-picker! (shell-room-state s 'music))) #t)
               ;; Esc closes an open slot first. A ` can be part of what is typed there.
               ((and switcher-key? (eq? (room s) 'blocks) (room-blocks-editing? (shell-room-state s 'blocks)))
                (when (km/key-pressed? key-escape) (room-blocks-close-field! (shell-room-state s 'blocks))))

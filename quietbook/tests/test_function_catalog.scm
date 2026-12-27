@@ -2,6 +2,7 @@
 (import (scheme base)
         (scheme write)
         (quietbook function-catalog)
+        (quietbook host)
         (quietbook scheme-syntax))
 
 (define (check name got want)
@@ -56,6 +57,12 @@
  (lambda (name) (check (string-append name " is there") (and (member name all-names) #t) #t))
  '("repeat" "define" "set!" "if" "when" "unless" "cond" "let" "lambda" "and" "or" "not" "=" "<" ">" "<=" ">="
    "+" "-" "*" "/" "display" "list" "for-each" "map" "vector" "vector-ref"))
+
+;;; Sounds come from the list that the host and Music use
+
+(define (sounds-of name) (cddr (assoc name function-values)))
+(check "drums" (sounds-of "drum") (qb/drums))
+(check "instruments" (cddr instrument-values) (apply append (map cdr (qb/instruments))))
 
 ;;; Calls and search
 

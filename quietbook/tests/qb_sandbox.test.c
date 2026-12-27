@@ -2,6 +2,7 @@
 #define SUMMA_TEST_IMPLEMENTATION
 #include <math.h>
 #include <quietbook/qb_sandbox.h>
+#include <quietbook/qb_sfx.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -277,8 +278,34 @@ static void test_music_and_speech(void) {
         SUMMA_TEST_ASSERT_EQ_STR("2.5", ops[2].text);
         SUMMA_TEST_ASSERT(strlen(ops[3].text) == 254u); /* never half a character */
 
+        /* Every instrument and drum on the shared list works by name. */
+        SUMMA_TEST_ASSERT(qb_sandbox_eval(sb, "(note 'c4 1 'flute) (note 60 2 \"Steel-Drum\")", true));
+        SUMMA_TEST_ASSERT(audio_count(sb) == 2u);
+        SUMMA_TEST_ASSERT(ops[0].midi_note == 60 && near(ops[0].duration_sec, 1.0));
+        SUMMA_TEST_ASSERT_EQ_STR("flute", ops[0].name);
+        SUMMA_TEST_ASSERT_EQ_STR("steel-drum", ops[1].name);
+        const size_t instruments  = qb_sfx_instrument_count();
+        const size_t names        = instruments + qb_sfx_drum_count();
+        char         source[2048] = {};
+        size_t       used         = 0u;
+        for (size_t i = 0u; i < names && used < sizeof(source); ++i) {
+            const char* const name = i < instruments ? qb_sfx_instrument_name(i) : qb_sfx_drum_name(i - instruments);
+            used += (size_t)snprintf(
+                source + used, sizeof(source) - used, i < instruments ? "(note 'c4 1 '%s) " : "(drum '%s) ", name);
+        }
+        SUMMA_TEST_ASSERT_MSG(qb_sandbox_eval(sb, source, true), source);
+        SUMMA_TEST_ASSERT(audio_count(sb) == names);
+        for (size_t i = 0u; i < names; ++i)
+            SUMMA_TEST_ASSERT_EQ_STR(i < instruments ? qb_sfx_instrument_name(i) : qb_sfx_drum_name(i - instruments),
+                                     ops[i].name);
+
         qb_sandbox_clear_audio_ops(sb);
         SUMMA_TEST_ASSERT(audio_count(sb) == 0u);
+        expect_error(sb, "(note 'c4 1 'kazoo)", "I don't know the instrument kazoo");
+        expect_error(sb, "(note 'c4 1 'kazoo)", "steel-drum");
+        expect_error(sb, "(note 'c4 1 7)", "(note 'c4 1 'flute)");
+        expect_error(sb, "(note 'c4 'flute)", "(note 'c4 1 'flute)");
+        expect_error(sb, "(drum 'kazoo)", "cowbell");
         expect_error(sb, "(note 'h4)", "(note 'c4)");
         expect_error(sb, "(note \"c\")", "(note 'c4)");
         expect_error(sb, "(drum 'kazoo)", "bongo");
@@ -458,8 +485,8 @@ static size_t step_count(const QbSandbox* sb) {
 }
 
 /* Runs `source` and requires steps with exactly these spans, written "line:col-line:col" and joined by spaces. */
-static void expect_spans(QbSandbox* sb, const char* source, const char* want) {
-    expect(sb, source, nullptr);
+static void expect_steps(QbSandbox* sb, const char* source, bool ok, const char* want) {
+    SUMMA_TEST_ASSERT(qb_sandbox_eval(sb, source, true) == ok);
     size_t                     n        = 0u;
     const QbSandboxStep* const steps    = qb_sandbox_steps(sb, &n);
     char                       got[512] = {};
@@ -475,6 +502,10 @@ static void expect_spans(QbSandbox* sb, const char* source, const char* want) {
     if (strcmp(want, got) != 0)
         fprintf(stderr, "%s\n  -> %s\n", source, got);
     SUMMA_TEST_ASSERT_EQ_STR(want, got);
+}
+
+static void expect_spans(QbSandbox* sb, const char* source, const char* want) {
+    expect_steps(sb, source, true, want);
 }
 
 static void test_trace_order_and_spans(void) {
@@ -527,6 +558,87 @@ static void test_trace_forms(void) {
         SUMMA_TEST_ASSERT(!qb_sandbox_eval(sb, "(dot 1) (dot 'big) (dot 2)", true));
         SUMMA_TEST_ASSERT(step_count(sb) == 2u);
         SUMMA_TEST_ASSERT(qb_sandbox_reset(sb) && step_count(sb) == 0u);
+    }
+}
+
+/* Runs `source` and requires steps whose repeat passes and answers read like "1/2 yes", joined by commas. */
+static void expect_passes(QbSandbox* sb, const char* source, const char* want) {
+    static const char* const answers[] = {"", " yes", " no"};
+    (void)qb_sandbox_eval(sb, source, true);
+    size_t                     n        = 0u;
+    const QbSandboxStep* const steps    = qb_sandbox_steps(sb, &n);
+    char                       got[512] = {};
+    size_t                     len      = 0u;
+    for (size_t i = 0u; i < n && len < sizeof(got); ++i) {
+        const QbSandboxStep* const s = &steps[i];
+        len += (size_t)snprintf(
+            got + len, sizeof(got) - len, "%s%u/%u%s", i > 0u ? "," : "", s->pass, s->passes, answers[s->answer]);
+    }
+    SUMMA_TEST_ASSERT_EQ_STR(want, got);
+}
+
+static void test_passes_and_answers(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect_passes(sb,
+                      "(define x 0)"
+                      "(repeat 2 (lambda ()"
+                      "  (if (= x 0) (dot 1) (dot 2))"
+                      "  (repeat 3 (lambda () (dot 3)))"
+                      "  (set! x 1)))"
+                      "(dot 4)",
+                      "0/0,1/2 yes,1/2,1/3,2/3,3/3,1/2,2/2 no,2/2,1/3,2/3,3/3,2/2,0/0");
+        /* A condition may itself take steps before its answer is known. */
+        expect_passes(sb, "(if (begin (pen-up) #f) (dot 1))", "0/0 no,0/0");
+        /* What was asked matters, and not whether the steps inside happened. */
+        expect_passes(sb, "(when #t 1) (when #f 1) (unless #t 1) (unless #f 1)", "0/0 yes,0/0 no,0/0 yes,0/0 no");
+        expect_passes(sb, "(cond (#f 1) (#t 2)) (cond (#f 1) (else 2)) (cond (#f 1))", "0/0 yes,0/0 no,0/0 no");
+        expect_passes(sb, "(case 1 ((1) 2)) (repeat 1.5 (lambda () (dot 1)))", "0/0,1/2,2/2");
+        /* Leaving a repeat early does not leave its pass behind. */
+        expect_passes(sb, "(call/cc (lambda (out) (repeat 5 (lambda () (dot 1) (out 1))))) (dot 2)", "1/5,0/0");
+        expect_error(sb, "(%pass 1 2)", "Programs here can't use files or the rest of the computer");
+    }
+}
+
+static void test_the_failing_step_comes_last(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect_steps(sb, "(dot 1) (dot 'big) (dot 2)", false, "1:1-1:8 1:9-1:19");
+        expect_steps(sb, "(dot 1)\n  (foo 2)", false, "1:1-1:8 2:3-2:10");
+        expect_steps(sb, "(define x (car 5))", false, "1:1-1:19 1:11-1:18");
+        expect_steps(sb, "(if nope 1 2)", false, "1:1-1:14");
+        expect_steps(sb, "(define (f n) (car n))\n(repeat 2 (lambda () (f 1)))", false, "1:1-1:23 1:15-1:22");
+        /* No form is to blame when the text cannot be read, or when all is well. */
+        expect_steps(sb, "(dot 1) (dot", false, "none");
+        expect_steps(sb, "(dot 1) (+ 1 2)", true, "1:1-1:8");
+        /* It is there even after a trace that is full. */
+        (void)qb_sandbox_eval(sb, "(let loop () (pen-up) (loop))", true);
+        size_t                     n     = 0u;
+        const QbSandboxStep* const steps = qb_sandbox_steps(sb, &n);
+        SUMMA_TEST_ASSERT(n == QB_SANDBOX_MAX_STEPS + 1u && steps[n - 1u].has_span);
+    }
+}
+
+static void test_spans_count_characters(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect_spans(sb, "(say \"\u00e9\u00e9\") (dot 1)\n(say \"\u00e9\")", "1:1-1:11 1:12-1:19 2:1-2:10");
+    }
+}
+
+static void test_turtle_at_a_step(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb, "(turn-right 90) (forward 10)", nullptr);
+        expect(sb, "(forward 5) (turn-right 90) (home)", nullptr);
+        QbTurtlePose pose = qb_sandbox_turtle_at(sb, 0u);
+        SUMMA_TEST_ASSERT(near(pose.x, 10.0) && near(pose.heading_deg, 0.0));
+        pose = qb_sandbox_turtle_at(sb, 1u);
+        SUMMA_TEST_ASSERT(near(pose.x, 15.0) && near(pose.heading_deg, 0.0));
+        pose = qb_sandbox_turtle_at(sb, 2u);
+        SUMMA_TEST_ASSERT(near(pose.x, 15.0) && near(pose.heading_deg, 90.0));
+        pose = qb_sandbox_turtle_at(sb, 99u);
+        SUMMA_TEST_ASSERT(near(pose.x, 0.0) && near(pose.heading_deg, -90.0));
+        /* Past the end of a full trace it is where the program left it. */
+        expect(sb, "(do ((i 0 (+ i 1))) ((= i 5000)) (pen-up)) (goto 7 8)", nullptr);
+        pose = qb_sandbox_turtle_at(sb, QB_SANDBOX_MAX_STEPS);
+        SUMMA_TEST_ASSERT(near(pose.x, 7.0) && near(pose.y, 8.0));
     }
 }
 
@@ -591,6 +703,10 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_containment);
     SUMMA_TEST_RUN(test_trace_order_and_spans);
     SUMMA_TEST_RUN(test_trace_forms);
+    SUMMA_TEST_RUN(test_passes_and_answers);
+    SUMMA_TEST_RUN(test_the_failing_step_comes_last);
+    SUMMA_TEST_RUN(test_spans_count_characters);
+    SUMMA_TEST_RUN(test_turtle_at_a_step);
     SUMMA_TEST_RUN(test_drawing_at_a_step);
     SUMMA_TEST_RUN(test_trace_limit);
     return summa_test_end();

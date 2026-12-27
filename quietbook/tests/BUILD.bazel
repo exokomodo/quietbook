@@ -33,6 +33,7 @@ cc_test(
     copts = QUIETBOOK_COPTS,
     deps = [
         "//quietbook:qb_sandbox",
+        "//quietbook:qb_sfx",
         "@summa//:summa",
     ],
 )
@@ -114,7 +115,7 @@ quietbook_smoke_test(
         name = src.removesuffix(".scm"),
         srcs = ["//quietbook:scheme_srcs"],
         entry = src,
-        frames = 10,
+        frames = 25,
         lib_paths = ["../lib"],
     )
     for src in glob(

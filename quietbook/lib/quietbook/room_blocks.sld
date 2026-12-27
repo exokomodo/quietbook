@@ -2,7 +2,7 @@
 ;;;
 ;;; Everything that can be clicked is a target, (x y width height action argument ...), with one of these actions:
 ;;;   (palette type) (block row) (else row body) (slot row slot-path) (nudge direction)
-;;;   (run) (starter) (view) (graduate) (code-line n)
+;;;   (run) (pause) (next) (speed name) (starter) (view) (graduate) (code-line n)
 ;;;   (field) (choose n), while a slot is open for editing
 ;;; Clicks and drawing both use the list of targets, so they always agree.
 ;;;
@@ -12,10 +12,11 @@
   (export room-blocks-init room-blocks-update! room-blocks-draw room-blocks-state-summary
           room-blocks-take-program! room-blocks-open! room-blocks-blocks room-blocks-code room-blocks-targets
           room-blocks-history-cursor room-blocks-history-count
+          room-blocks-player room-blocks-highlight room-blocks-run!
           room-blocks-dragging? room-blocks-drop-target room-blocks-editing? room-blocks-close-field!)
   (import (scheme base)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history)
-          (quietbook blocks-compiler) (quietbook scheme-syntax))
+          (quietbook blocks-compiler) (quietbook scheme-syntax) (quietbook playback))
   (begin
     (define max-steps 200)
     ;; The compiler, the evaluator, and the drawing all recurse, so a kid leaning on Enter must not nest without end.
@@ -50,8 +51,12 @@
     (define (untouched? program)
       (let ((source (program-source program))) (and source (equal? (source-blocks source) (program-blocks program)))))
 
-    (define (program-text program)
-      (if (untouched? program) (source-text (program-source program)) (blocks->scheme-string (program-blocks program))))
+    ;; Returns two values: the program's code, and which part of it each block is; see compile-blocks.
+    (define (program-code program)
+      (let ((blocks (program-blocks program)))
+        (if (untouched? program)
+            (let ((text (source-text (program-source program)))) (values text (text-spans text blocks)))
+            (compile-blocks blocks))))
 
     ;; What is being typed or picked for the selected slot. Never changed after it is made.
     (define-record-type <field>
@@ -63,11 +68,11 @@
       (all? field-all?) ; whether all of the text is selected
       (choices field-choices))
 
-    ;; `rows`, `lines`, `categories`, `code`, `code-lines`, `code-tokens`, and `starts` are cached in show!
+    ;; `rows`, `lines`, `categories`, `code`, `code-lines`, `code-tokens`, and `spans` are cached in show!
     ;; so idle frames never re-flatten, re-compile, or re-tokenize.
     (define-record-type <room>
-      (make-room history starter rows lines categories code code-lines code-tokens starts
-                 selected slot field message message-time scroll focus palette view ran run? handoff shared
+      (make-room history starter rows lines categories code code-lines code-tokens spans
+                 selected slot field message message-time scroll focus palette view player lit run? handoff shared
                  drag-kind drag-payload drag-click drag-start-x drag-start-y drag-x drag-y drag-active? drag-drop)
       room?
       (history history)
@@ -78,7 +83,7 @@
       (code room-blocks-code set-code!)
       (code-lines code-lines set-code-lines!)
       (code-tokens code-tokens set-code-tokens!)
-      (starts starts set-starts!) ; where each block starts in the code; see blocks-starts
+      (spans spans set-spans!) ; which part of the code each block is; see text-spans
       (selected selected set-selected!)
       (slot slot set-slot!) ; the slot path of the selected slot of the selected block, or #f
       (field room-blocks-editing? set-field!) ; a field for the selected slot while it is open, or #f
@@ -88,8 +93,9 @@
       (focus focus set-focus!)
       (palette palette set-palette!) ; the highlighted place in (palette-types room)
       (view view set-view!)
-      (ran ran set-ran!)
-      (run? run? set-run!) ; whether to run at the end of this frame
+      (player room-blocks-player)
+      (lit room-blocks-highlight set-lit!) ; the path of the block that is running, or that failed, or #f
+      (run? run? set-run!) ; whether to run at the end of this frame, or `paused` to start paused at the first step
       (handoff handoff set-handoff!)
       (shared shared set-shared!) ; the last text that went to or came from the Code room, or #f
       ;; none, palette with a type, stack with a block's path, or slot with (path slot-path kind contents)
@@ -110,7 +116,7 @@
     (define (room-blocks-init . blocks)
       (let* ((program (if (pair? blocks) (make-program 0 (car blocks) 0 #f) (starter-program 0)))
              (room (make-room (history-new program max-steps) 0 '() '() '() "" '() '() '()
-                              0 #f #f #f 0 0 'stack 0 'split #f #t #f #f
+                              0 #f #f #f 0 0 'stack 0 'split (make-player 'medium) #f #t #f #f
                               'none #f #f 0 0 0 0 #f #f)))
         (show! room program)
         room))
@@ -236,9 +242,15 @@
     ;;; Editing
 
     (define (show! room program)
-      (let* ((blocks (program-blocks program))
-             (code (program-text program))
-             (lines (split-lines code)))
+      (call-with-values
+       (lambda () (program-code program))
+       (lambda (code spans) (show-code! room program code spans))))
+
+    (define (show-code! room program code spans)
+      (let ((blocks (program-blocks program)) (lines (split-lines code)))
+        (unless (string=? code (room-blocks-code room)) ; the steps are of a program that is gone
+          (player-halt! (room-blocks-player room))
+          (set-lit! room #f))
         (set-starter! room (program-starter program))
         (set-rows! room (block-flatten blocks))
         (set-lines! room (make-lines blocks))
@@ -247,14 +259,13 @@
         (set-code! room code)
         (set-code-lines! room lines)
         (set-code-tokens! room (scheme-tokenize-lines lines))
-        (set-starts! room (blocks-starts code))
+        (set-spans! room spans)
         (cancel-drag! room)
         (select! room (program-selected program))))
 
-    ;; Where a block starts in the code. The code can begin with lines that have no block.
+    ;; Where a block starts in the code.
     (define (row-start room row)
-      (let* ((starts (starts room)) (place (+ row (- (length starts) (length (rows room))))))
-        (if (< -1 place (length starts)) (list-ref starts place) 0)))
+      (let ((spans (spans room))) (if (< row (length spans)) (cadr (list-ref spans row)) 0)))
 
     (define (select! room row)
       (let* ((row (clamp row 0 (max 0 (- (length (rows room)) 1)))) (line (row->line room row)))
@@ -547,20 +558,44 @@
 
     ;; Shows a program from the Code room, and selects the block at `index` in its text. What was here is one step back.
     (define (room-blocks-open! room title text blocks index)
-      (let ((row (lambda (starts count) (max 0 (- (blocks-row-at starts index) (- (length starts) count)))))
-            (old (history-current (history room))))
+      (let ((old (history-current (history room))))
         (room-blocks-close-field! room)
         (cond ((string=? text (room-blocks-code room))
-               (select! room (row (starts room) (length (rows room)))))
+               (select! room (spans-row-at (spans room) index)))
               (else
                (let ((work? (not (or (null? (program-blocks old))
                                      (equal? (shared room) (room-blocks-code room))
                                      (equal? (program-blocks old) (program-blocks (starter-program (starter room)))))))
-                     (row (row (blocks-starts text) (length (block-flatten blocks)))))
+                     (row (spans-row-at (text-spans text blocks) index)))
                  (commit! room (make-program (starter room) blocks row (make-source title blocks text row index)))
                  (set-run! room #t)
                  (when work? (say! room "Press [ to see your other blocks" 8)))))
         (set-shared! room text)))
+
+    ;; Asks for the program to run at the end of the next frame, from its start.
+    (define (room-blocks-run! room) (set-run! room #t))
+
+    ;; Does what a button for playback is for.
+    (define (play! room . action)
+      (player-act! (room-blocks-player room) action (lambda (paused?) (set-run! room (if paused? 'paused #t)))))
+
+    ;; Finds the block that is running, and scrolls to it unless the kid is busy there.
+    (define (follow-step! room)
+      (let* ((p (room-blocks-player room)) (span (player-span p)))
+        (define (index line column) ; both from 1
+          (let loop ((lines (code-lines room)) (n line) (start 0))
+            (if (or (= n 1) (null? lines))
+                (+ start column -1)
+                (loop (cdr lines) (- n 1) (+ start 1 (string-length (car lines)))))))
+        (set-lit! room (and span
+                            (spans-path-at (spans room) (index (car span) (cadr span))
+                                           (index (list-ref span 2) (list-ref span 3)))))
+        (when (and (room-blocks-highlight room)
+                   (not (room-blocks-editing? room))
+                   (eq? (drag-kind room) 'none)
+                   (player-take-follow! p))
+          (let ((line (row->line room (path->row (room-blocks-blocks room) (room-blocks-highlight room)))))
+            (set-scroll! room (clamp (scroll room) (- line (- (visible-lines) 1)) line))))))
 
     ;; Highlights a type in the palette.
     (define (point-at! room type)
@@ -590,7 +625,7 @@
            (set-slot! room (list-ref action 2))
            (when (field-for room (assoc (slot room) (selected-slots room))) (open-field! room #f))))
         ((nudge) (tweak! room (cadr action)))
-        ((run) (set-run! room #t))
+        ((run pause next speed) (apply play! room action))
         ((starter) (next-starter! room))
         ((view) (next-view! room))
         ((code-line) (graduate-at-line! room (cadr action)))
@@ -745,15 +780,13 @@
                       (append (map car (line-slots line y)) (list (append rect (list 'block (car line)))))))))))
 
     (define (button-targets)
-      (let* ((width (/ (- (right-width) gap) 2))
+      (let* ((width (/ (- (right-width) (* 2 gap)) 3))
              (left (right-left))
-             (right (+ left width gap))
-             (lower (- (km/height) gap button-height))
-             (upper (- lower gap button-height)))
-        (list (list left upper width button-height 'run)
-              (list right upper width button-height 'starter)
-              (list left lower width button-height 'view)
-              (list right lower width button-height 'graduate))))
+             (lower (- (km/height) gap button-height)))
+        (append (player-targets left (- lower gap button-height) (right-width) button-height)
+                (list (list left lower width button-height 'starter)
+                      (list (+ left width gap) lower width button-height 'view)
+                      (list (+ left (* 2 (+ width gap))) lower width button-height 'graduate)))))
 
     ;; The code is under the canvas in the split view, with a note below it.
     (define note-height 24)
@@ -761,18 +794,20 @@
     (define (code-top) (+ top (split-height) gap))
 
     ;; The scale of the code, the first line that shows, and how many do. All of them show if they can be read then, and
-    ;; if not, those around the selected block.
+    ;; if not, those around the running step, or else the selected block.
     (define (code-layout room)
       (let* ((lines (code-lines room))
              (count (max 1 (length lines)))
              (longest (apply max 1 (map string-length lines)))
              (height (- (split-height) note-height gap))
              (scale (clamp (min (/ (- (right-width) (* 2 gap)) (* 6 longest)) (/ height (* 10 count))) 1 2))
-             (shown (min count (max 1 (exact (floor (/ height (* 10 scale))))))))
+             (shown (min count (max 1 (exact (floor (/ height (* 10 scale)))))))
+             (span (player-span (room-blocks-player room))))
         (list scale
               (if (= shown count)
                   0
-                  (clamp (- (index->line lines (row-start room (selected room))) (quotient shown 2)) 0 (- count shown)))
+                  (clamp (- (if span (- (car span) 1) (index->line lines (row-start room (selected room))))
+                            (quotient shown 2)) 0 (- count shown)))
               shown)))
 
     (define (index->line lines index)
@@ -1046,13 +1081,16 @@
              (mods (if test? (cadr input) (km/mods)))
              (mouse-arg (if test? (list-ref input 2) #f))
              (text (cond ((not test?) (qb/text-input)) ((pair? (list-tail input 3)) (list-ref input 3)) (else "")))
-             (in-palette? (eq? (focus room) 'palette)))
+             (in-palette? (eq? (focus room) 'palette))
+             (player (room-blocks-player room))
+             (old-scroll (scroll room)))
         (define (key? ch) (pressed? (char->integer ch)))
         (define (vertical! mover direction)
           (cond ((or (odd? mods) (sticky-shift-consume! sticky)) (move! room mover direction))
                 (in-palette?
                  (set-palette! room (clamp (+ (palette room) direction) 0 (- (length (palette-types room)) 1))))
                 (else (select! room (+ (selected room) direction)))))
+        (player-update! player dt)
         (unless test?
           (scroll-stack! room (km/scroll-y)))
         (when (message room)
@@ -1077,7 +1115,10 @@
             (when (key? #\]) (show! room (history-forward! (history room)))))
           (when (pressed? key-f2) (next-starter! room))
           (when (pressed? key-tab) (next-view! room))
-          (when (or (key? #\r) (pressed? key-f5)) (set-run! room #t))
+          (when (or (key? #\r) (pressed? key-f5)) (play! room 'run))
+          (when (pressed? key-f6) (play! room 'pause))
+          (when (pressed? key-f7) (play! room 'next))
+          (when (pressed? key-f8) (play! room 'speed))
           (when (key? #\e) (graduate! room))))
         (cond
          ((not test?)
@@ -1095,10 +1136,11 @@
           (handle-pointer! room
                            (car mouse-arg) (cadr mouse-arg)
                            (list-ref mouse-arg 2) (list-ref mouse-arg 3) (list-ref mouse-arg 4))))
+        (unless (= old-scroll (scroll room)) (player-note-scroll! player))
         (when (run? room)
-          (set-run! room #f)
-          (qb/sandbox-run! (room-blocks-code room) #t)
-          (set-ran! room (room-blocks-code room)))))
+          (player-run! player (room-blocks-code room) #t (eq? (run? room) 'paused))
+          (set-run! room #f))
+        (follow-step! room)))
 
     (define (result key) (cdr (assq key (qb/sandbox-result))))
 
@@ -1114,7 +1156,9 @@
                             ((null? (field-choices field)) (field-text field))
                             (else (choice-label (list-ref (field-choices field) (field-at field)))))))
         (message . ,(message room))
-        (running? . ,(or (run? room) (result 'pending?)))))
+        (speed . ,(player-speed (room-blocks-player room)))
+        (highlight . ,(room-blocks-highlight room))
+        (running? . ,(if (run? room) #t (result 'pending?)))))
 
     ;;; Drawing
 
@@ -1215,11 +1259,40 @@
         (apply km/rect (+ x 14) y 16 3 panel)
         (apply km/rect (+ x (if (pair? (block-bodies node)) (+ indent 15) 15)) (+ y h) 14 3 color)
         (apply km/rect-lines x y w h (if (and chosen? (not (slot room))) 3 1) (if chosen? ink border))
-        (draw-items items x y w frame-of)))
+        (draw-items items x y w frame-of)
+        (draw-step room line x y w)))
+
+    ;; Frames the running block, and shows its answer. The pass goes on the repeat around it, or if the repeat is
+    ;; elsewhere, on the block itself.
+    (define (draw-step room line x y w)
+      (let* ((p (room-blocks-player room)) (lit (room-blocks-highlight room)) (path (cadr line))
+             (tag-x (if (= (car line) (selected room)) (- (nudge-left) 68) (nudge-left))))
+        (when (and lit (= (list-ref line 4) 0))
+          (let ((holder (repeat-around room lit)) (here? (equal? path lit)))
+            (when here?
+              (let ((frame (if (player-new-step? p) 7 4)))
+                (apply km/rect-lines (- x frame) (- y 2) (+ w (* 2 frame)) (+ line-height 4) frame (player-color p))))
+            (cond ((and here? (player-answer p)) (draw-tag (player-answer p) tag-x (+ y 6) 64))
+                  ((and (player-pass p) (if holder (equal? path holder) here?))
+                   (draw-tag (player-pass p) tag-x (+ y 6) 64)))))))
+
+    ;; The path of the nearest repeat that holds the block at `path`, or #f.
+    (define (repeat-around room path)
+      (and (> (length path) 2)
+           (let ((up (holder-of (holder-of path))))
+             (if (eq? 'repeat (car (block-at-path (room-blocks-blocks room) up))) up (repeat-around room up)))))
+
+    ;; The friendly error, beside the block that failed.
+    (define (draw-failure room)
+      (when (and (player-failed? (room-blocks-player room)) (room-blocks-highlight room))
+        (map-lines room
+                   (lambda (line y)
+                     (when (and (= (list-ref line 4) 0) (equal? (cadr line) (room-blocks-highlight room)))
+                       (draw-bubble (friendly-error (result 'error)) (+ (stack-left) 8) y (+ y line-height)
+                                    (- (stack-width) 16) (+ top (pane-height))))))))
 
     (define (button-text room action)
       (case action
-        ((run) "Run (R)")
         ((starter) "Starter (F2)")
         ((view) (if (eq? (view room) 'split) "Hide Code (Tab)" "Show Code (Tab)"))
         (else "Open in Code (E)")))
@@ -1239,11 +1312,11 @@
                   (when (> frame 0) (apply km/rect-lines x y w h frame ink))))
            (draw-text (block-palette-label type) (+ x (if kind 16 10)) (+ y (/ (- h 14) 2)) (- w (if kind 30 16))
                       paper)))
+        ((run pause next speed) (apply player-draw-target (room-blocks-player room) x y w h action args))
         ((nudge) (qb-draw-pill x y w h (if (= (car args) 1) ">" "<") paper ink))
         (else
          (qb-draw-pill x y w h (button-text room action)
                        (qb-palette-color (case action
-                                           ((run) 'accent-teal)
                                            ((graduate) 'accent-plum)
                                            (else 'muted-ink)))
                        paper))))
@@ -1257,15 +1330,22 @@
           (let loop ((lines (list-tail (code-lines room) first)) (tokens (list-tail (code-tokens room) first))
                      (n 0))
             (when (and (pair? lines) (pair? tokens) (< n (list-ref layout 2)))
+              (let* ((p (room-blocks-player room)) (span (player-span p))
+                     (part (and span (span-on-line span (+ first n) (car lines)))))
+                (when part
+                  (apply km/rect (+ x gap (* 6 scale (car part))) (+ y gap (* scale (- (* n 10) 1.5)))
+                         (* 6 scale (- (cdr part) (car part))) (* 10 scale)
+                         (with-alpha (player-color p) (if (player-new-step? p) 190 110)))))
               (scheme-draw-highlighted-line (car lines) (car tokens) (+ x gap) (+ y gap (* n 10 scale)) 0
                                             (string-length (car lines)) scale)
               (loop (cdr lines) (cdr tokens) (+ n 1)))))
         (draw-text "Read only. Click a line to edit it in Code" (+ x gap) (- (+ y h) 19) (- w (* 2 gap)) muted)
         (km/pop-clip)))
 
-    ;; The edges of everything the turtle drew, (left top right bottom), always with the middle of its world.
-    (define (drawing-edges ops)
-      (let loop ((ops ops) (left -10) (top -10) (right 10) (bottom 10))
+    ;; The edges of the turtle and everything it drew, (left top right bottom), always with the middle of its world.
+    (define (drawing-edges ops x y)
+      (let loop ((ops ops) (left (min -10 (- x 10))) (top (min -10 (- y 10))) (right (max 10 (+ x 10)))
+                 (bottom (max 10 (+ y 10))))
         (if (null? ops)
             (list left top right bottom)
             (let* ((op (cdr (car ops)))
@@ -1274,8 +1354,8 @@
                     (max right (+ x0 r) x1) (max bottom (+ y0 r) y1))))))
 
     ;; Scales the whole drawing to fit, but never makes a small one more than twice as big.
-    (define (draw-turtle ops x y w h)
-      (let* ((edges (drawing-edges ops))
+    (define (draw-turtle ops turtle x y w h)
+      (let* ((edges (drawing-edges ops (car turtle) (cadr turtle)))
              (left (car edges)) (top (cadr edges)) (right (list-ref edges 2)) (bottom (list-ref edges 3))
              (scale (min 2 (/ (max 1 (- w (* 2 gap))) (- right left)) (/ (max 1 (- h (* 2 gap))) (- bottom top))))
              (dx (- (+ x (/ w 2)) (* scale (/ (+ left right) 2))))
@@ -1289,14 +1369,18 @@
                 (apply km/line x0 y0 (+ dx (* scale (list-ref op 3))) (+ dy (* scale (list-ref op 4))) thick color))
                ((dot) (apply km/circle x0 y0 r color))
                (else (apply km/circle-lines x0 y0 r thick color)))))
-         ops)))
+         ops)
+        (turtle-marker (+ dx (* scale (car turtle))) (+ dy (* scale (cadr turtle))) (list-ref turtle 2))))
 
     (define (status-line room)
-      (let ((status (qb/sandbox-result)))
+      (let ((status (qb/sandbox-result)) (p (room-blocks-player room)))
         (define (get key) (cdr (assq key status)))
         (cond ((get 'pending?) "Running...")
-              ((not (equal? (ran room) (room-blocks-code room))) "Press R to run your blocks")
-              ((not (get 'ok?)) (get 'error))
+              ((not (player-own? p)) "Press R to run your blocks")
+              ((player-failed? p) (error-details (get 'error)))
+              ((player-active? p) (player-status p))
+              ((player-stopped? p) "Stopped")
+              ((not (get 'ok?)) (error-details (get 'error)))
               ((get 'truncated-draw?) "That is a lot of drawing! Here is the first part")
               ((get 'truncated-audio?) "That is a lot of sound! Here is the first part")
               (else "Done"))))
@@ -1305,7 +1389,7 @@
       (let ((status-y (- (+ y h) 26)))
         (draw-panel x y w h paper #f)
         (km/push-clip x y w h)
-        (draw-turtle (qb/sandbox-turtle-ops) x y w (max 40 (- h 30)))
+        (draw-turtle (qb/sandbox-turtle-ops) (cdr (assq 'turtle (qb/sandbox-playback))) x y w (max 40 (- h 30)))
         (draw-text (status-line room) (+ x gap) (+ status-y 4) (- w (* 2 gap)) muted)
         (km/pop-clip)))
 
@@ -1398,6 +1482,7 @@
       (for-each (lambda (target) (apply draw-target room target))
                 (append (palette-targets room) (nudge-targets room) (button-targets)))
       (draw-right room)
+      (draw-failure room)
       (draw-field room)
       (when (message room)
         (qb-draw-pill (+ (stack-left) 8) (- (+ top (pane-height)) 38) (- (stack-width) 16) 28 (message room) ink paper))

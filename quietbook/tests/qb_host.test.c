@@ -245,11 +245,18 @@ static void test_input_sound_and_speech(void) {
         expect(host, "(qb/speak! \"hello\")", "#t");
         expect(host, "(qb/sfx-note! \"bell\" 60 0.5 0.5)", "#t");
         expect(host, "(qb/sfx-drum! 'kick 1)", "#t");
+        expect(host, "(qb/sfx-prepare! \"flute\" 60 0.5)", "#t");
+        SUMMA_TEST_ASSERT(qb_sfx_notes_made(host->sfx) == 0u);
+        expect(host, "(car (qb/instruments))", "(\"Keys\" \"piano\" \"organ\" \"accordion\")");
+        expect(host, "(length (qb/instruments))", "5");
+        expect(host, "(car (qb/drums))", "\"kick\"");
+        expect(host, "(length (qb/drums))", "10");
         for (size_t i = 0u; i < KM_AUDIO_MAX_VOICES; ++i)
             SUMMA_TEST_ASSERT(!host->engine.audio.voices[i].active);
         expect_error(host, "(qb/speak! 5)");
         expect_error(host, "(qb/sfx-note! \"bell\" \"loud\" 0.5 0.5)");
         expect_error(host, "(qb/sfx-drum! \"kick\")");
+        expect_error(host, "(qb/sfx-prepare! \"flute\" 60)");
     }
 }
 
@@ -271,6 +278,8 @@ static void test_sound_when_not_headless(void) {
                     km_cartridge_load_cstr(host->ui_cart, "(import (scheme base) (quietbook host))", err, sizeof(err));
     SUMMA_TEST_ASSERT_MSG(ok, err);
     if (ok) {
+        expect(host, "(qb/sfx-prepare! \"flute\" 60 0.5)", "#t");
+        SUMMA_TEST_ASSERT(active_voices(host) == 0u && qb_sfx_notes_made(host->sfx) == 1u);
         expect(host, "(qb/sfx-note! \"bell\" 1e300 0.5 0.5)", "#t");
         SUMMA_TEST_ASSERT(active_voices(host) == 1u);
         km_audio_stop_all(&host->engine.audio);
@@ -317,7 +326,8 @@ static void test_playback_waits_between_steps(void) {
     WITH_HOST(host, false) {
         expect(host,
                "(qb/sandbox-playback)",
-               "((step . 0) (count . 0) (span . #f) (playing? . #f) (truncated-trace? . #f))");
+               "((step . 0) (count . 0) (span . #f) (playing? . #f) (paused? . #f) (failed? . #f) (pass . #f)"
+               " (answer . #f) (turtle 0.0 0.0 -9e+01) (truncated-trace? . #f))");
         expect(host, "(qb/sandbox-playback-set! 'delay 0.5)", "#t");
         run(host, "(qb/sandbox-run! \"(dot 1)\\n(clear)\\n(dot 2) (dot 3)\")");
         expect(host, PLAYBACK, "(1 4 (1 1 1 8) #t)");
@@ -327,7 +337,9 @@ static void test_playback_waits_between_steps(void) {
         qb_host_drain_sandbox(host, 0.25);
         expect(host, PLAYBACK, "(2 4 (2 1 2 8) #t)");
         expect(host, "(length (qb/sandbox-turtle-ops))", "0");
-        qb_host_drain_sandbox(host, 1.0); /* a slow frame catches up */
+        qb_host_drain_sandbox(host, 1.0);              /* a slow frame catches up */
+        expect(host, PLAYBACK, "(4 4 (3 9 3 16) #t)"); /* the last step gets its time too */
+        qb_host_drain_sandbox(host, 0.5);
         expect(host, PLAYBACK, "(4 4 (3 9 3 16) #f)");
         expect(host, "(length (qb/sandbox-turtle-ops))", "2");
 
@@ -378,6 +390,47 @@ static void test_playback_commands(void) {
         expect_error(host, "(qb/sandbox-playback-set! 'delay \"fast\")");
         expect_error(host, "(qb/sandbox-playback-set! 5)");
         expect_error(host, "(qb/sandbox-playback-set!)");
+    }
+}
+
+static void test_playback_starts_at_a_step(void) {
+    WITH_HOST(host, false) {
+        /* A step right after asking for a run starts it paused at its first step, at any speed. */
+        run(host, "(begin (qb/sandbox-run! \"(dot 1) (dot 2)\" #t) (qb/sandbox-playback-set! 'step))");
+        expect(host, "(map playback '(step playing? paused?))", "(1 #f #t)");
+        expect(host, "(length (qb/sandbox-turtle-ops))", "1");
+        expect(host, "(begin (qb/sandbox-playback-set! 'step) (map playback '(step paused?)))", "(2 #t)");
+        /* One more ends it. */
+        expect(host, "(begin (qb/sandbox-playback-set! 'step) (map playback '(step playing? paused?)))", "(2 #f #f)");
+        run(host, "(qb/sandbox-run! \"(dot 1) (dot 2)\" #t)");
+        expect(host, "(map playback '(step playing? paused?))", "(2 #f #f)");
+
+        run(host, "(begin (qb/sandbox-run! \"(+ 1 2)\" #t) (qb/sandbox-playback-set! 'step))");
+        expect(host, "(map playback '(step playing? paused?))", "(0 #f #f)"); /* nothing to step through */
+
+        /* Pausing with no delay, and then stepping, shows the drawing so far. Going on shows it all. */
+        run(host, "(qb/sandbox-run! \"(note 60 1) (dot 1) (dot 2) (note 60 1)\" #t)");
+        expect(host, "(length (qb/sandbox-turtle-ops))", "2");
+        expect(host, "(begin (qb/sandbox-playback-set! 'step) (length (qb/sandbox-turtle-ops)))", "1");
+        expect(host, "(begin (qb/sandbox-playback-set! 'resume) (length (qb/sandbox-turtle-ops)))", "2");
+    }
+}
+
+static void test_playback_tells_about_the_step(void) {
+    WITH_HOST(host, false) {
+        run(host,
+            "(begin (qb/sandbox-run! \"(repeat 2 (lambda () (forward 5) (if #f 1) (car 5)))\" #t)"
+            " (qb/sandbox-playback-set! 'step))");
+        expect(host, "(map playback '(pass answer failed?))", "((1 2) #f #f)");
+        expect(host, "(map (lambda (n) (exact (round n))) (playback 'turtle))", "(0 -5 -90)");
+        expect(host, "(begin (qb/sandbox-playback-set! 'step) (map playback '(pass answer)))", "((1 2) no)");
+        expect(host,
+               "(begin (qb/sandbox-playback-set! 'step) (map playback '(span answer failed?)))",
+               "((1 44 1 51) #f #t)");
+        run(host, "(qb/sandbox-playback-set! 'resume)");
+        expect(host, "(map playback '(playing? paused? failed?))", "(#f #f #t)");
+        run(host, "(qb/sandbox-run! \"1\")");
+        expect(host, "(playback 'failed?)", "#f");
     }
 }
 
@@ -540,6 +593,8 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_sound_when_not_headless);
     SUMMA_TEST_RUN(test_playback_waits_between_steps);
     SUMMA_TEST_RUN(test_playback_commands);
+    SUMMA_TEST_RUN(test_playback_starts_at_a_step);
+    SUMMA_TEST_RUN(test_playback_tells_about_the_step);
     SUMMA_TEST_RUN(test_sounds_hold_the_next_step);
     SUMMA_TEST_RUN(test_a_long_trace_ends_all_at_once);
     SUMMA_TEST_RUN(test_every_say_is_heard_in_full);
