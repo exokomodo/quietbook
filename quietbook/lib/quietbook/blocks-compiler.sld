@@ -43,10 +43,10 @@
     ;; (default-node category sandbox-name tweak), in palette order. A tweak names the argument that
     ;; blocks-tweak-param changes: (position range step low high) or (position choices value ...).
     (define block-types
-      '(((forward 60) motion fd (1 range 10 10 300))
-        ((backward 60) motion bk (1 range 10 10 300))
-        ((turn-right 90) motion rt (1 range 15 15 180))
-        ((turn-left 90) motion lt (1 range 15 15 180))
+      '(((forward 60) motion forward (1 range 10 10 300))
+        ((backward 60) motion backward (1 range 10 10 300))
+        ((turn-right 90) motion turn-right (1 range 15 15 180))
+        ((turn-left 90) motion turn-left (1 range 15 15 180))
         ((color "teal") motion color
          (1 choices "teal" "terracotta" "plum" "ochre" "sage" "sky" "coral" "gold" "indigo" "ink"))
         ((pen-down) motion pen-down #f)

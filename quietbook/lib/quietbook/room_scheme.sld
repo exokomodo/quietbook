@@ -18,7 +18,7 @@
     (define char-height 14)
     (define line-height 22)
     (define gutter-width 48)
-    (define cheat-height 36)
+    (define cheat-height 52)
     (define max-indent 40)
     (define max-repl-history 32)
     (define shown-repl-history 3)
@@ -47,22 +47,23 @@
                    "(repeat 60"
                    "  (lambda ()"
                    "    (color (vector-ref colors (modulo step 4)))"
-                   "    (fd (* step 4))"
-                   "    (rt 91)"
+                   "    (forward (* step 4))"
+                   "    (turn-right 91)"
                    "    (set! step (+ step 1))))"))
        (cons "Rainbow Flower"
              (code "; One petal, turned around the middle."
                    "(define (petal)"
                    "  (repeat 2"
                    "    (lambda ()"
-                   "      (repeat 9 (lambda () (fd 16) (rt 10)))"
-                   "      (rt 90))))"
+                   "      (repeat 9"
+                   "        (lambda () (forward 16) (turn-right 10)))"
+                   "      (turn-right 90))))"
                    ""
                    "(for-each"
                    "  (lambda (name)"
                    "    (color name)"
                    "    (petal)"
-                   "    (rt 45))"
+                   "    (turn-right 45))"
                    "  '(rose coral gold olive sage teal sky plum))"))
        (cons "Melody"
              (code "; Notes from one run ring out together."
@@ -1033,6 +1034,7 @@
         (draw-canvas st x header-height w ch)
         (draw-console st x con-top w (- ct con-top))
         (apply km/rect x ct w cheat-height (qb-palette-color 'panel-bg))
-        (draw-label "fd rt lt color repeat note drum gate-add" (+ x pad) (+ ct 11) (qb-palette-color 'muted-ink))
+        (draw-label "forward turn-right turn-left color" (+ x pad) (+ ct 8) (qb-palette-color 'muted-ink))
+        (draw-label "repeat note drum gate-add" (+ x pad) (+ ct 30) (qb-palette-color 'muted-ink))
         (qb-draw-room-header "Scheme" (fit-text raw-sub max-sub-w) header-hint)
         (draw-toolbar-pills)))))

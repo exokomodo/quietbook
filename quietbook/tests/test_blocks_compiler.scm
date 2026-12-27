@@ -17,11 +17,17 @@
       (let ((form (read in)))
         (if (eof-object? form) (reverse forms) (loop (cons form forms)))))))
 
+(define aliases '(fd bk lt rt left right pu pd))
+(define (has-alias? form)
+  (if (pair? form)
+      (or (has-alias? (car form)) (has-alias? (cdr form)))
+      (and (memq form aliases) #t)))
+
 ;;; ── Compiling ──────────────────────────────────────────────────────────────
 
 (check "empty" ";; Add a block to begin!\n" (blocks->scheme-string '()))
 (check "flat"
-       "(clear)\n(fd 60)\n(bk 20)\n(rt 90)\n(lt 45)\n(color \"teal\")\n(pen-up)\n(pen-down)\n(dot 10)\n(circle 36)\n"
+       "(clear)\n(forward 60)\n(backward 20)\n(turn-right 90)\n(turn-left 45)\n(color \"teal\")\n(pen-up)\n(pen-down)\n(dot 10)\n(circle 36)\n"
        (blocks->scheme-string
         '((clear) (forward 60) (backward 20) (turn-right 90) (turn-left 45) (color "teal")
           (pen-up) (pen-down) (dot 10) (circle 36))))
@@ -31,7 +37,7 @@
        "(gate-reset!)\n(gate-add \"AND\" 10 -20)\n(gate-wire 0 2 1)\n(gate-set 0 #t)\n(gate-set 1 #f)\n(gate-tick 4)\n"
        (blocks->scheme-string
         '((gate-reset) (gate-add "AND" 10 -20) (gate-wire 0 2 1) (gate-set 0 #t) (gate-set 1 #f) (gate-tick 4))))
-(check "repeat" "(repeat 4 (lambda ()\n  (fd 60)\n  (rt 90)))\n"
+(check "repeat" "(repeat 4 (lambda ()\n  (forward 60)\n  (turn-right 90)))\n"
        (blocks->scheme-string '((repeat 4 ((forward 60) (turn-right 90))))))
 (check "if-gate"
        "(if (gate-out 0)\n  (begin\n    (note \"c5\"))\n  (begin\n    (note \"c4\")))\n"
@@ -54,9 +60,9 @@
 (check "escaped text" "(say \"a\\\"b\\\\c\")\n" (blocks->scheme-string '((say "a\"b\\c"))))
 
 ;; A definition may not follow expressions in a body, so nested variables are defined up front.
-(check "set-var" "(define step 20)\n(fd step)\n" (blocks->scheme-string '((set-var step 20) (forward step))))
+(check "set-var" "(define step 20)\n(forward step)\n" (blocks->scheme-string '((set-var step 20) (forward step))))
 (check "nested set-var"
-       "(define b 0)\n(define a 1)\n(repeat 2 (lambda ()\n  (fd 10)\n  (set! a 2)\n  (set! b 3)\n  (set! b 4)))\n"
+       "(define b 0)\n(define a 1)\n(repeat 2 (lambda ()\n  (forward 10)\n  (set! a 2)\n  (set! b 3)\n  (set! b 4)))\n"
        (blocks->scheme-string
         '((set-var a 1) (repeat 2 ((forward 10) (set-var a 2) (set-var b 3) (set-var b 4))))))
 
@@ -350,12 +356,26 @@
 
 (define starters (block-starters))
 (check "starter names" '("Square" "Rainbow Star" "Drum & Melody" "Logic Gate" "Spiral") (map car starters))
-(check "square" "(clear)\n(color \"teal\")\n(repeat 4 (lambda ()\n  (fd 80)\n  (rt 90)))\n"
+(check "square" "(clear)\n(color \"teal\")\n(repeat 4 (lambda ()\n  (forward 80)\n  (turn-right 90)))\n"
        (blocks->scheme-string (list-ref (car starters) 2)))
 (let ((forms (read-all (blocks->scheme-string (list-ref (list-ref starters 3) 2)))))
   (for-each
    (lambda (name) (check "logic starter" #t (pair? (assq name forms))))
    '(gate-reset! gate-add gate-wire gate-set gate-tick if)))
+
+(for-each
+ (lambda (starter)
+   (check (string-append (car starter) " has no alias") #f
+          (has-alias? (read-all (blocks->scheme-string (list-ref starter 2))))))
+ starters)
+(for-each
+ (lambda (category)
+   (for-each
+    (lambda (type)
+      (check (string-append (symbol->string type) " compiles without an alias") #f
+             (has-alias? (read-all (blocks->scheme-string (list (block-default-node type)))))))
+    (list-ref category 3)))
+ (block-palette-categories))
 
 ;; Programs run between frames: each update checks the previous starter and queues the next.
 (define (result key) (cdr (assq key (qb/sandbox-result))))
