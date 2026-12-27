@@ -3,14 +3,16 @@
 ;;; Everything that can be clicked is a target, (x y width height action argument ...), with one of these actions:
 ;;;   (palette type) (block row) (else row body) (slot row slot-path) (nudge direction)
 ;;;   (run) (starter) (view) (graduate)
+;;;   (field) (choose n), while a slot is open for editing
 ;;; Clicks and drawing both use the list of targets, so they always agree.
 ;;;
-;;; A condition slot has points at its ends and holds a question. A value slot is round and holds a number.
+;;; A condition slot has points at its ends and holds a question. A value slot is round and holds a number. Text and
+;;; choice slots are round too, and no block from the palette goes in them.
 (define-library (quietbook room-blocks)
   (export room-blocks-init room-blocks-update! room-blocks-draw room-blocks-state-summary
           room-blocks-take-graduate-code! room-blocks-blocks room-blocks-code room-blocks-targets
           room-blocks-history-cursor room-blocks-history-count
-          room-blocks-dragging? room-blocks-drop-target)
+          room-blocks-dragging? room-blocks-drop-target room-blocks-editing? room-blocks-close-field!)
   (import (scheme base)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history)
           (quietbook blocks-compiler) (quietbook scheme-syntax))
@@ -21,6 +23,9 @@
     (define max-depth 8)
     (define max-slot-depth 4) ; expressions in one slot
     (define drag-threshold-sq 36) ; 6 px squared
+    (define max-text 60) ; characters that can be typed in a slot
+    (define max-digits 12) ; the same for a number
+    (define message-seconds 3)
 
     ;; One step of history. Never changed after it is made.
     (define-record-type <program>
@@ -30,11 +35,21 @@
       (blocks program-blocks)
       (selected program-selected)) ; a row of (block-flatten blocks), or 0 when there are none
 
+    ;; What is being typed or picked for the selected slot. Never changed after it is made.
+    (define-record-type <field>
+      (make-field kind text at all? choices)
+      field?
+      (kind field-kind) ; number, text, or choice
+      (text field-text)
+      (at field-at) ; the character that the caret is before, or the place of the highlighted choice
+      (all? field-all?) ; whether all of the text is selected
+      (choices field-choices))
+
     ;; `rows`, `lines`, `categories`, `code`, `code-lines`, and `code-tokens` are cached in show!
     ;; so idle frames never re-flatten, re-compile, or re-tokenize.
     (define-record-type <room>
       (make-room history starter rows lines categories code code-lines code-tokens
-                 selected slot scroll focus palette view ran run? handoff
+                 selected slot field message message-time scroll focus palette view ran run? handoff
                  drag-kind drag-payload drag-click drag-start-x drag-start-y drag-x drag-y drag-active? drag-drop)
       room?
       (history history)
@@ -47,6 +62,9 @@
       (code-tokens code-tokens set-code-tokens!)
       (selected selected set-selected!)
       (slot slot set-slot!) ; the slot path of the selected slot of the selected block, or #f
+      (field room-blocks-editing? set-field!) ; a field for the selected slot while it is open, or #f
+      (message message set-message!) ; a short tip, or #f
+      (message-time message-time set-message-time!)
       (scroll scroll set-scroll!) ; the first line that shows
       (focus focus set-focus!)
       (palette palette set-palette!) ; the highlighted place in (palette-types room)
@@ -72,7 +90,7 @@
     (define (room-blocks-init . blocks)
       (let* ((program (if (pair? blocks) (make-program 0 (car blocks) 0) (starter-program 0)))
              (room (make-room (history-new program max-steps) 0 '() '() '() "" '() '()
-                              0 #f 0 'stack 0 'split #f #t #f
+                              0 #f #f #f 0 0 'stack 0 'split #f #t #f
                               'none #f #f 0 0 0 0 #f #f)))
         (show! room program)
         room))
@@ -214,6 +232,7 @@
       (let* ((row (clamp row 0 (max 0 (- (length (rows room)) 1)))) (line (row->line room row)))
         (set-selected! room row)
         (set-slot! room #f)
+        (set-field! room #f)
         (set-scroll! room (clamp (scroll room) (- line (- (visible-lines) 1)) line))))
 
     ;; The slot after the selected one, and after the last one, none.
@@ -322,6 +341,143 @@
                (blocks (blocks-insert (room-blocks-blocks room) place (block-default-node type))))
           (edit! room blocks (path->row blocks place)))))
 
+    ;;; Typing in a slot
+
+    ;; Whether a kid could be on the way to typing a number: a minus, digits, and one point, all of them optional.
+    (define (number-so-far? text)
+      (let loop ((chars (string->list text)) (first? #t) (point? #f))
+        (cond ((null? chars) #t)
+              ((char<=? #\0 (car chars) #\9) (loop (cdr chars) #f point?))
+              ((char=? (car chars) #\.) (and (not point?) (loop (cdr chars) #f #t)))
+              (else (and first? (char=? (car chars) #\-) (loop (cdr chars) #f #f))))))
+
+    ;; The number that was typed, or #f if it is not finished.
+    (define (typed-number text)
+      (let ((size (string-length text)))
+        (and (> size 0)
+             (number-so-far? text)
+             (char<=? #\0 (string-ref text (- size 1)) #\9)
+             (let ((n (string->number text))) (if (integer? n) (exact n) n)))))
+
+    (define (typing-field kind text) (make-field kind text (string-length text) #t '()))
+
+    ;; Highlights what the slot holds now, which comes first if it is not one of the usual choices.
+    (define (choice-field choices contents)
+      (let ((found (member contents choices)))
+        (if found
+            (make-field 'choice "" (- (length choices) (length found)) #f choices)
+            (make-field 'choice "" 0 #f (cons contents choices)))))
+
+    (define (choice-label value) (car (slot-parts value)))
+
+    ;; The field for an entry of selected-slots, or #f if it holds an expression or a name.
+    (define (field-for room entry)
+      (let ((contents (list-ref entry 2)))
+        (cond ((or (pair? contents) (symbol? contents)) #f)
+              ((boolean? contents) (choice-field '(#t #f) contents))
+              ((eq? (cadr entry) 'choice) (choice-field (cdr (slot-spec room (car entry))) contents))
+              ((number? contents) (typing-field 'number (number->string contents)))
+              ((string? contents) (typing-field 'text contents))
+              (else #f))))
+
+    (define (selected-node room) (list-ref (list-ref (rows room) (selected room)) 2))
+    (define (slot-spec room slot-path) (block-slot-spec (selected-node room) slot-path))
+
+    ;; Opens the selected slot, or with next? the one after it. One that cannot be typed in is skipped, and the first
+    ;; slot comes after the last.
+    (define (open-field! room next?)
+      (let* ((entries (selected-slots room))
+             (here (let loop ((rest entries))
+                     (cond ((null? rest) entries)
+                           ((equal? (car (car rest)) (slot room)) (if next? (cdr rest) rest))
+                           (else (loop (cdr rest)))))))
+        (let loop ((rest (append here entries)))
+          (when (pair? rest)
+            (let ((field (field-for room (car rest))))
+              (cond (field
+                     (set-focus! room 'stack)
+                     (set-slot! room (car (car rest)))
+                     (set-field! room field))
+                    (else (loop (cdr rest)))))))))
+
+    ;; Returns whether a slot was open, and leaves it as it was. The shell calls this for Esc.
+    (define (room-blocks-close-field! room)
+      (and (room-blocks-editing? room) (begin (set-field! room #f) #t)))
+
+    (define (say! room text)
+      (set-message! room text)
+      (set-message-time! room message-seconds))
+
+    ;; A number moved to the nearest limit of the selected slot, with a message if that changed it.
+    (define (within-limits! room n)
+      (let* ((spec (slot-spec room (slot room)))
+             (limited (if (and spec (eq? (car spec) 'range)) (clamp n (list-ref spec 2) (list-ref spec 3)) n)))
+        (unless (= n limited)
+          (say! room (string-append (number->string limited)
+                                    (if (< n limited) " is the smallest it can be" " is the biggest it can be"))))
+        limited))
+
+    (define (save-field! room)
+      (let* ((field (room-blocks-editing? room)) (text (field-text field)) (old (selected-contents room))
+             (value (case (field-kind field)
+                      ((choice) (list-ref (field-choices field) (field-at field)))
+                      ((text) text)
+                      (else
+                       (let ((n (and (not (string=? text (number->string old))) (typed-number text))))
+                         (if n (within-limits! room n) old))))))
+        (set-field! room #f)
+        (edit-slot! room
+                    (blocks-set-slot (room-blocks-blocks room) (selected room) (slot room) value)
+                    (selected room)
+                    (slot room))))
+
+    ;; Replaces the characters from `start` to `end`, or all of them if they are selected, when the result can be typed.
+    (define (replace-text! room start end new)
+      (let* ((field (room-blocks-editing? room)) (old (field-text field)) (all? (field-all? field))
+             (start (if all? 0 (max 0 start)))
+             (end (if all? (string-length old) (min end (string-length old))))
+             (text (string-append (string-copy old 0 start) new (string-copy old end))))
+        (when (or (string=? new "")
+                  (if (eq? (field-kind field) 'number)
+                      (and (<= (string-length text) max-digits) (number-so-far? text))
+                      (<= (string-length text) max-text)))
+          (set-field! room (make-field (field-kind field) text (+ start (string-length new)) #f '())))))
+
+    ;; Moves the caret or the highlighted choice.
+    (define (move-in-field! room at)
+      (let* ((field (room-blocks-editing? room)) (choices (field-choices field)))
+        (set-field! room
+                    (make-field (field-kind field) (field-text field)
+                                (clamp at 0 (if (null? choices) (string-length (field-text field)) (- (length choices) 1)))
+                                #f choices))))
+
+    (define (printable? ch) (or (char<=? #\space ch #\~) (> (char->integer ch) 159)))
+
+    ;; One frame of the keyboard while a slot is open. Nothing else in the room gets these keys.
+    (define (use-field! room pressed? text sticky)
+      (define choice? (eq? (field-kind (room-blocks-editing? room)) 'choice))
+      (define (at) (field-at (room-blocks-editing? room)))
+      (define (all?) (field-all? (room-blocks-editing? room)))
+      (cond (choice?
+             (when (or (pressed? key-up) (pressed? key-left)) (move-in-field! room (- (at) 1)))
+             (when (or (pressed? key-down) (pressed? key-right)) (move-in-field! room (+ (at) 1))))
+            (else
+             (string-for-each
+              (lambda (ch)
+                (when (printable? ch)
+                  (replace-text! room (at) (at) (string (sticky-input-apply-shift sticky ch)))))
+              text)
+             (when (pressed? key-backspace) (replace-text! room (- (at) 1) (at) ""))
+             (when (pressed? key-delete) (replace-text! room (at) (+ (at) 1) ""))
+             ;; An arrow goes to one end of what is selected.
+             (when (pressed? key-left) (move-in-field! room (if (all?) 0 (- (at) 1))))
+             (when (pressed? key-right) (move-in-field! room (if (all?) (at) (+ (at) 1))))
+             (when (pressed? key-home) (move-in-field! room 0))
+             (when (pressed? key-end) (move-in-field! room (string-length (field-text (room-blocks-editing? room)))))))
+      (cond ((pressed? key-escape) (room-blocks-close-field! room))
+            ((pressed? key-enter) (save-field! room))
+            ((pressed? key-tab) (save-field! room) (open-field! room #t))))
+
     ;;; Actions
 
     (define (next-starter! room)
@@ -345,13 +501,13 @@
         (set-focus! room 'palette)
         (set-palette! room (- (length types) (length (member type types))))))
 
-    ;; Goes to the palette, and with a slot selected, to the first type that fits it.
+    ;; Goes to the palette, and with a slot selected, to the first type that fits it if there is one.
     (define (open-palette! room)
       (let* ((types (palette-types room))
              (current (and (slot room) (assoc (slot room) (selected-slots room))))
              (kind (and current (cadr current))))
         (set-focus! room 'palette)
-        (when (and kind (not (eq? kind (block-slot-kind (list-ref types (palette room))))))
+        (when (and (memq kind '(condition value)) (not (eq? kind (block-slot-kind (list-ref types (palette room))))))
           (let loop ((types types))
             (if (eq? kind (block-slot-kind (car types))) (point-at! room (car types)) (loop (cdr types)))))))
 
@@ -363,7 +519,9 @@
         ((block else slot)
          (set-focus! room 'stack)
          (select! room (cadr action))
-         (when (eq? (car action) 'slot) (set-slot! room (list-ref action 2))))
+         (when (eq? (car action) 'slot)
+           (set-slot! room (list-ref action 2))
+           (when (field-for room (assoc (slot room) (selected-slots room))) (open-field! room #f))))
         ((nudge) (tweak! room (cadr action)))
         ((run) (set-run! room #t))
         ((starter) (next-starter! room))
@@ -446,14 +604,14 @@
                                       (- width (if (= columns 1) 0 4)) (- line 3) 'palette (car types))
                                 (loop (cdr types) (+ n 1)))))))))))
 
-    (define (tweakable? node)
-      (let ((blocks (list node)))
-        (not (and (equal? (blocks-tweak-param blocks 0 1) blocks) (equal? (blocks-tweak-param blocks 0 -1) blocks)))))
-
+    ;; Whether the nudge buttons change anything.
     (define (tweakable-now? room node)
-      (if (slot room)
-          (let ((contents (selected-contents room))) (or (boolean? contents) (number? contents)))
-          (tweakable? node)))
+      (let ((blocks (list node)))
+        (define (changes? direction)
+          (not (equal? blocks (if (slot room)
+                                  (blocks-tweak-slot blocks 0 (slot room) direction)
+                                  (blocks-tweak-param blocks 0 direction)))))
+        (or (changes? 1) (changes? -1))))
 
     (define (nudge-left) (- (+ (stack-left) (stack-width)) (* 2 (+ nudge-size 4)) 4))
     (define (line-width line) (max 24 (- (nudge-left) (indent-x (list-ref line 2)) 6)))
@@ -500,7 +658,7 @@
       (let ((n (- (row->line room (selected room)) (scroll room))) (y (+ top gap 3)))
         (if (and (pair? (rows room))
                  (< -1 n (visible-lines))
-                 (tweakable-now? room (list-ref (list-ref (rows room) (selected room)) 2)))
+                 (tweakable-now? room (selected-node room)))
             (let ((y (+ y (* n row-height))))
               (list (list (nudge-left) y nudge-size nudge-size 'nudge -1)
                     (list (+ (nudge-left) nudge-size 4) y nudge-size nudge-size 'nudge 1)))
@@ -529,8 +687,69 @@
               (list left lower width button-height 'view)
               (list right lower width button-height 'graduate))))
 
+    ;; The field covers its slot and grows with its text, inside the panel. A list opens below its slot, or above it when
+    ;; there is no room below.
+    (define char-width 12) ; at scale 2
+    (define field-pad 8)
+    (define choice-height 26)
+
+    ;; Where the field is, as (x y width height), or #f when no field is open or its line does not show.
+    (define (field-rect room)
+      (let ((field (room-blocks-editing? room)) (n (- (row->line room (selected room)) (scroll room))))
+        (and field
+             (< -1 n (visible-lines))
+             (let* ((y (+ top gap (* n row-height)))
+                    (line (list-ref (lines room) (+ n (scroll room))))
+                    (end (+ (stack-left) (stack-width) -4))
+                    (place (let loop ((slots (line-slots line y)))
+                             (cond ((null? slots) (list end y 0 0)) ; past the end of its block
+                                   ((equal? (list-ref (car (car slots)) 6) (slot room)) (car (car slots)))
+                                   (else (loop (cdr slots))))))
+                    (letters (apply max (+ (string-length (field-text field)) 1)
+                                    (map (lambda (c) (string-length (choice-label c))) (field-choices field))))
+                    (width (min (- (stack-width) 8)
+                                (max 60 (list-ref place 2) (+ (* 2 field-pad) (* char-width letters))))))
+               (list (max (+ (stack-left) 4) (min (car place) (- end width))) y width line-height)))))
+
+    (define (field-columns rect) (max 1 (exact (floor (/ (- (list-ref rect 2) (* 2 field-pad)) char-width)))))
+
+    ;; How many characters are off to the left, so that the caret shows.
+    (define (field-skip field rect) (max 0 (- (field-at field) (field-columns rect))))
+
+    (define (field-targets room)
+      (let ((field (room-blocks-editing? room)) (rect (field-rect room)))
+        (if (not rect)
+            '()
+            (let* ((count (length (field-choices field)))
+                   (height (min choice-height (/ (- (pane-height) line-height) (max 1 count))))
+                   (below (+ (cadr rect) line-height))
+                   (first (if (<= (+ below (* height count)) (+ top (pane-height)))
+                              below
+                              (max top (- (cadr rect) (* height count))))))
+              (let loop ((n (- count 1)) (targets (list (append rect '(field)))))
+                (if (< n 0)
+                    targets
+                    (loop (- n 1)
+                          (cons (list (car rect) (+ first (* n height)) (list-ref rect 2) height 'choose n)
+                                targets))))))))
+
+    ;; Takes a press at mx while a slot is open, and returns whether that was all it was for. A press anywhere but in the
+    ;; field saves, and then does what it does.
+    (define (press-in-field! room target mx)
+      (let ((field (room-blocks-editing? room)) (action (and target (list-ref target 4))))
+        (cond ((not field) #f)
+              ((and (eq? action 'field) (null? (field-choices field)))
+               (move-in-field! room
+                               (+ (field-skip field (field-rect room))
+                                  (exact (round (/ (- mx (car target) field-pad) char-width)))))
+               #t)
+              (else
+               (when (eq? action 'choose) (move-in-field! room (list-ref target 5)))
+               (save-field! room)
+               (memq action '(field choose))))))
+
     (define (room-blocks-targets room)
-      (append (palette-targets room) (stack-targets room) (button-targets)))
+      (append (field-targets room) (palette-targets room) (stack-targets room) (button-targets)))
 
     (define (target-at targets x y)
       (cond ((null? targets) #f)
@@ -671,7 +890,7 @@
        (left-pressed?
         (cancel-drag! room)
         (let ((target (target-at (room-blocks-targets room) mx my)))
-          (when target
+          (when (and (not (press-in-field! room target mx)) target)
             (let ((action (list-tail target 4)))
               (if (and left-down? (not left-released?) (memq (car action) '(palette block else slot)))
                   (let ((picked (pick-up room action)))
@@ -706,7 +925,7 @@
 
     ;; The wheel scrolls the stack without changing the selected block.
     (define (scroll-stack! room amount)
-      (unless (= amount 0)
+      (unless (or (= amount 0) (room-blocks-editing? room))
         (set-scroll! room (clamp (- (scroll room) (if (> amount 0) 1 -1))
                                  0 (max 0 (- (length (lines room)) (visible-lines)))))))
 
@@ -714,11 +933,13 @@
     ;;   - click-or-mouse as #f
     ;;   - legacy click pair (x . y)
     ;;   - 6-element mouse list (mx my left-pressed? left-down? left-released? scroll-y)
+    ;; and after it, optionally, the typed text.
     (define (room-blocks-update! room dt sticky . input)
       (let* ((test? (pair? input))
              (pressed? (if test? (lambda (code) (memv code (car input))) km/key-pressed?))
              (mods (if test? (cadr input) (km/mods)))
              (mouse-arg (if test? (list-ref input 2) #f))
+             (text (cond ((not test?) (qb/text-input)) ((pair? (list-tail input 3)) (list-ref input 3)) (else "")))
              (in-palette? (eq? (focus room) 'palette)))
         (define (key? ch) (pressed? (char->integer ch)))
         (define (vertical! mover direction)
@@ -728,15 +949,20 @@
                 (else (select! room (+ (selected room) direction)))))
         (unless test?
           (scroll-stack! room (km/scroll-y)))
-        (when (<= mods mod-shift) ; no Ctrl, Alt, or Gui
+        (when (message room)
+          (set-message-time! room (- (message-time room) dt))
+          (when (<= (message-time room) 0) (set-message! room #f)))
+        (cond
+         ((room-blocks-editing? room) (use-field! room pressed? text sticky))
+         ((<= mods mod-shift) ; no Ctrl, Alt, or Gui
           (when (pressed? key-up) (vertical! blocks-move-up -1))
           (when (pressed? key-down) (vertical! blocks-move-down 1))
           (when (pressed? key-left) (tweak! room -1))
           (when (pressed? key-right) (tweak! room 1))
-          (when (or (pressed? key-enter) (key? #\a))
-            (if in-palette?
-                (add! room (list-ref (palette-types room) (palette room)) #f)
-                (add! room (car (palette-types room)) #t)))
+          (cond ((and in-palette? (or (pressed? key-enter) (key? #\a)))
+                 (add! room (list-ref (palette-types room) (palette room)) #f))
+                ((key? #\a) (add! room (car (palette-types room)) #t))
+                ((pressed? key-enter) (open-field! room #f)))
           (when (or (pressed? key-backspace) (pressed? key-delete)) (delete! room))
           (when (key? #\p) (if in-palette? (set-focus! room 'stack) (open-palette! room)))
           (when (key? #\s) (next-slot! room))
@@ -746,7 +972,7 @@
           (when (pressed? key-f2) (next-starter! room))
           (when (pressed? key-tab) (next-view! room))
           (when (or (key? #\r) (pressed? key-f5)) (set-run! room #t))
-          (when (key? #\e) (graduate! room)))
+          (when (key? #\e) (graduate! room))))
         (cond
          ((not test?)
           (handle-pointer! room (km/mouse-x) (km/mouse-y)
@@ -756,7 +982,8 @@
          ((not (pair? (cdr mouse-arg)))
           (cancel-drag! room)
           (let ((target (target-at (room-blocks-targets room) (car mouse-arg) (cdr mouse-arg))))
-            (when target (act! room (list-tail target 4)))))
+            (when (and (not (press-in-field! room target (car mouse-arg))) target)
+              (act! room (list-tail target 4)))))
          (else
           (scroll-stack! room (list-ref mouse-arg 5))
           (handle-pointer! room
@@ -776,6 +1003,11 @@
         (focus-pane . ,(focus room))
         (right-view . ,(view room))
         (selected-slot . ,(slot room))
+        (editing . ,(let ((field (room-blocks-editing? room)))
+                      (cond ((not field) #f)
+                            ((null? (field-choices field)) (field-text field))
+                            (else (choice-label (list-ref (field-choices field) (field-at field)))))))
+        (message . ,(message room))
         (running? . ,(or (run? room) (result 'pending?)))))
 
     ;;; Drawing
@@ -1021,6 +1253,36 @@
               (apply km/rect-lines gx gy gw row-height 2 (with-alpha ink 200)))
             (draw-items items gx gy gw plain-frame)))))
 
+    (define (draw-field room)
+      (let ((field (room-blocks-editing? room)) (rect (field-rect room)))
+        (when rect
+          (let* ((x (car rect)) (y (cadr rect)) (w (list-ref rect 2)) (h (list-ref rect 3))
+                 (text (field-text field))
+                 (skip (field-skip field rect))
+                 (end (min (string-length text) (+ skip (field-columns rect))))
+                 (left (+ x field-pad))
+                 (text-y (+ y (/ (- h 14) 2))))
+            (cond
+             ((null? (field-choices field))
+              (apply km/rect x y w h paper)
+              (when (field-all? field)
+                (apply km/rect left (- text-y 3) (* char-width (- end skip)) 20
+                       (with-alpha (qb-palette-color 'accent-sky) 90)))
+              (apply km/text (string-copy text skip end) left text-y 2 ink)
+              (apply km/rect (+ left -2 (* char-width (- (field-at field) skip))) (- text-y 3) 2 20
+                     (qb-palette-color 'accent-teal))
+              (apply km/rect-lines x y w h 2 ink))
+             (else
+              (for-each
+               (lambda (target)
+                 (when (eq? (list-ref target 4) 'choose)
+                   (let* ((y (cadr target)) (h (list-ref target 3)) (n (list-ref target 5)) (chosen? (= n (field-at field))))
+                     (apply km/rect x y w h (if chosen? border paper))
+                     (draw-text (choice-label (list-ref (field-choices field) n)) left (+ y (/ (- h 14) 2))
+                                (- w (* 2 field-pad)) ink)
+                     (apply km/rect-lines x y w h (if chosen? 2 1) (if chosen? ink border)))))
+               (field-targets room))))))))
+
     (define (room-blocks-draw room)
       (apply km/clear paper)
       (draw-panel gap top (palette-width) (pane-height) panel (eq? (focus room) 'palette))
@@ -1032,6 +1294,11 @@
       (for-each (lambda (target) (apply draw-target room target))
                 (append (palette-targets room) (nudge-targets room) (button-targets)))
       (draw-right room)
+      (draw-field room)
+      (when (message room)
+        (qb-draw-pill (+ (stack-left) 8) (- (+ top (pane-height)) 38) (- (stack-width) 16) 28 (message room) ink paper))
       (draw-drag-overlays room)
       (qb-draw-room-header "Blocks" (starter-name room)
-                           "P: palette  S: slot  Arrows: change  [ ]: time  Esc: rooms"))))
+                           (if (room-blocks-editing? room)
+                               "Enter: save  Tab: next slot  Esc: cancel"
+                               "P: palette  S: slot  Enter: edit  Arrows: change  [ ]: time  Esc: rooms")))))

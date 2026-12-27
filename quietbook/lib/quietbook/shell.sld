@@ -110,7 +110,9 @@
     (define (enter! s name)
       (unless (eq? name (room s))
         (case (room s)
-          ((blocks) (set-blocks-seq! s (programs-run)))
+          ((blocks)
+           (room-blocks-close-field! (shell-room-state s 'blocks))
+           (set-blocks-seq! s (programs-run)))
           ((write) (room-write-flush! (shell-room-state s 'write)))) ; if this fails, it tries again on the next visit
         (set-room! s name)
         ;; Blocks shows what the sandbox did last. If that was a program from Scheme, press R to run the blocks again.
@@ -343,6 +345,9 @@
                     (let ((st (shell-room-state s 'scheme)))
                       (or (room-scheme-close-suggestions! st) (room-scheme-close-functions! st))))
                #t)
+              ;; Esc closes an open slot first. A ` can be part of what is typed there.
+              ((and switcher-key? (eq? (room s) 'blocks) (room-blocks-editing? (shell-room-state s 'blocks)))
+               (when (km/key-pressed? key-escape) (room-blocks-close-field! (shell-room-state s 'blocks))))
               (switcher-key? (open-switcher! s)))))
 
     (define (summary-text summary)

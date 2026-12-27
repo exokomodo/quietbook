@@ -43,6 +43,7 @@
     block-category-colors
     block-palette-label
     block-slot-kind
+    block-slot-spec
     block-parts
     slot-parts
     block-label
@@ -209,8 +210,8 @@
     (define (slot-label slot)
       (if (pair? slot) (or (flat slot 40) "...") (->text slot)))
 
-    ;; What a block says: a list of strings and (position kind) slots, where kind is `condition` or `value`. Only slots
-    ;; that can be edited are there; the rest is text.
+    ;; What a block says: a list of strings and (position kind) slots, where kind is `condition` or `value`, or for slots
+    ;; that take no palette block, `choice` or `text`. Only slots that can be edited are there; the rest is text.
     (define (block-parts node)
       (define (text) (->text (car node)))
       (define (all-values)
@@ -223,6 +224,12 @@
         ((set-var define set!) (list "set" (->text (cadr node)) "to" '(2 value)))
         ((change-by) (list "change" (->text (cadr node)) "by" '(2 value)))
         ((forward backward turn-right turn-left dot circle goto) (cons (text) (all-values)))
+        ((note) (append (list (text) '(1 choice)) (cdr (all-values))))
+        ((color drum say) ; (color 255 136 0) is only text
+         (cons (text)
+               (if (= (length node) 2)
+                   (list (list 1 (if (eq? (car node) 'say) 'text 'choice)))
+                   (map slot-label (cdr node)))))
         (else
          (list
           (case (car node)
@@ -1106,16 +1113,20 @@
     (define (slot-holder node slot-path)
       (if (null? (cdr slot-path)) node (slot-holder (list-ref node (car slot-path)) (cdr slot-path))))
 
-    ;; Changes a number or a true or false in a slot one step up (dir 1) or down (dir -1), and nothing else.
+    ;; What a slot of a block takes, (range step low high) or (choices value ...), or #f when nothing limits it.
+    (define (block-slot-spec node slot-path)
+      (let ((tweak (type-tweak (car node))))
+        (and tweak (equal? slot-path (list (car tweak))) (cdr tweak))))
+
+    ;; Changes a number, a true or false, or one of a few choices in a slot one step up (dir 1) or down (dir -1), and
+    ;; nothing else.
     (define (blocks-tweak-slot blocks index slot-path dir)
       (edit-slot blocks index slot-path
                  (lambda (node old)
-                   (let ((tweak (type-tweak (car node))))
-                     (cond ((boolean? old) (not old))
-                           ((not (number? old)) old)
-                           ((and tweak (equal? slot-path (list (car tweak))) (eq? (cadr tweak) 'range))
-                            (list-ref (apply-tweak node tweak dir) (car tweak)))
-                           (else (+ old dir)))))))
+                   (cond ((boolean? old) (not old))
+                         ((block-slot-spec node slot-path) (list-ref (tweak-node node dir) (car slot-path)))
+                         ((number? old) (+ old dir))
+                         (else old)))))
 
     ;; ── Starters ─────────────────────────────────────────────────────────────
 

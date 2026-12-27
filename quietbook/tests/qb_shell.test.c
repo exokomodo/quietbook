@@ -415,6 +415,31 @@ static void test_suggestions(void) {
     }
 }
 
+static void test_blocks_field(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        press(host, KM_KEY_DOWN);
+        press(host, KM_KEY_DOWN);
+        press(host, KM_KEY_ENTER);
+        SUMMARY(host, "(editing . \\\"4\\\")");
+        press(host, '7');
+        press(host, 'r');
+        press(host, 'e');
+        press(host, 'p');
+        press(host, '`'); /* no room switcher while typing */
+        IN_ROOM(host, "blocks");
+        SUMMARY(host, "(editing . \\\"7\\\")");
+        SUMMARY(host, "(focus-pane . stack)");
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+        press(host, KM_KEY_ESCAPE); /* closes the field, and only then opens the switcher */
+        SUMMARY(host, "(editing . #f)");
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host));
+    }
+}
+
 /* The two rooms share one sandbox, so Blocks runs again if Scheme used it. */
 static void test_blocks_reruns_after_scheme(void) {
     new_data_dir();
@@ -648,6 +673,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_catalog_examples_run);
     SUMMA_TEST_RUN(test_functions_panel);
     SUMMA_TEST_RUN(test_suggestions);
+    SUMMA_TEST_RUN(test_blocks_field);
     SUMMA_TEST_RUN(test_littles);
     SUMMA_TEST_RUN(test_littles_is_remembered);
     SUMMA_TEST_RUN(test_write_room_setting);
