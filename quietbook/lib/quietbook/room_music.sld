@@ -2,10 +2,10 @@
 (define-library (quietbook room-music)
   (export room-music-init room-music-update! room-music-draw room-music-state-summary room-music-tips room-music-set-no-screen!
           room-music-message-strength room-music-sounds room-music-targets room-music-picker-targets
-          room-music-close-picker! music-key->midi music-key->drum)
+          room-music-close-picker! room-music-record-label music-key->midi music-key->drum)
   (import (scheme base) (scheme char) (scheme cxr)
           (quietbook komodo) (quietbook host) (quietbook theme) (quietbook input)
-          (quietbook instrument-pictures))
+          (quietbook instrument-pictures) (quietbook tooltip))
   (begin
     ;;; The keyboard
 
@@ -81,8 +81,6 @@
     (define (event-count state) (+ (length (events state)) (length (waiting state))))
     (define (no-screen? state) (eq? (mode state) 'no-screen))
 
-    (define (room-music-tips state) '()) ; none yet
-
     (define (room-music-state-summary state)
       `((mode . ,(mode state))
         (instrument . ,(instrument state))
@@ -155,8 +153,8 @@
     (define pill-gap 12)
     (define pill-margin 16)
     (define instrument-w 120)
-    (define record-w 120)
-    (define bpm-w 168)
+    (define record-w 376)
+    (define bpm-w 192)
     (define bpm-btn-w 28)
     (define clear-w 84)
 
@@ -185,8 +183,14 @@
     (define (toggle-recording! state)
       (set-recording! state (not (recording? state))))
 
+    ;; What is happening now, and what a click will do.
+    (define (room-music-record-label state)
+      (if (recording? state) "Recording. Click to stop" "Not recording. Click to start"))
+
+    (define slowest 60)
+    (define fastest 140)
     (define (adjust-bpm! state delta)
-      (set-bpm! state (max 60 (min 140 (+ (bpm state) delta)))))
+      (set-bpm! state (max slowest (min fastest (+ (bpm state) delta)))))
 
     (define (clear-loop! state)
       (set-events! state '())
@@ -336,10 +340,54 @@
         (when (and (or (pressed? key-f2) (eq? action 'instrument)) (not (no-screen? state)))
           (set-picked! state (instrument state)))))
 
+    ;;; Tips
+
+    (define (control-tip state target)
+      (let ((rect (list (car target) (cadr target) (caddr target) (cadddr target))))
+        (case (list-ref target 4)
+          ((instrument) (make-tip rect "Instrument" "Choose what plays your notes." "F2"))
+          ((record)
+           (make-tip rect "Record"
+                     (if (recording? state)
+                         "Stop saving what you play. Your loop keeps playing."
+                         "Save what you play. It plays again and again.")
+                     "Space"))
+          ((bpm-down)
+           (make-tip rect "Slower" (if (= (bpm state) slowest) "This is as slow as it goes." "Make your loop slower.") "["))
+          ((bpm-up)
+           (make-tip rect "Faster" (if (= (bpm state) fastest) "This is as fast as it goes." "Make your loop faster.") "]"))
+          (else (make-tip rect "Clear" "Erase your loop and start again." "Backspace")))))
+
+    ;; The open picker covers the keys and the controls.
+    (define (room-music-tips state)
+      (let* ((w (km/width))
+             (notes-y (key-y (/ (+ drums-place top-letters-place) 2)))
+             (grid (list (make-tip (list 0 (grid-top) w (- (grid-floor) (grid-top))) "Beats"
+                                   "Orange bars play notes. Teal bars play only drums. Pale bars are empty." #f)
+                         (make-tip (list 0 (grid-floor) w (- (km/height) (grid-floor))) "Dot"
+                                   "The dot moves along to show which beat is playing." #f))))
+        (if (picked state)
+            (append grid
+                    (map (lambda (tile)
+                           (let ((name (list-ref tile 4)))
+                             (make-tip (list (car tile) (cadr tile) (caddr tile) (cadddr tile)) name
+                                       "Click to hear it and play it."
+                                       (and (string=? name (picked state)) "Enter"))))
+                         (room-music-picker-targets state)))
+            (append (list (make-tip (list 0 notes-y w (- (grid-top) notes-y)) "Notes" "Press a letter to play a note." "A to Z")
+                          (make-tip (list 0 48 w (- notes-y 48)) "Drums" "Press a number to hit a drum." "1 to 0"))
+                    grid
+                    (list (make-tip (list (bpm-x) pill-y bpm-w pill-h) "Speed" "A bigger number is a faster loop." #f))
+                    (map (lambda (target) (control-tip state target)) (room-music-targets))))))
+
     ;;; Drawing
 
     (define (faded color alpha)
       (list (car color) (cadr color) (caddr color) (exact (round (max 0 (min 255 alpha))))))
+
+    (define drums-place 0.14)
+    (define top-letters-place 0.38)
+    (define (key-y place) (+ 48 (* place (- (grid-top) 48))))
 
     ;; Where a key's bloom goes, as fractions of the play area: laid out like the keyboard. Returns (x . y).
     (define key-places
@@ -347,19 +395,20 @@
              (lambda (keys y indent)
                (let loop ((keys (string->list keys)) (x indent))
                  (if (null? keys) '() (cons (cons (car keys) (cons x y)) (loop (cdr keys) (+ x 0.09))))))))
-        (append (place-row "1234567890" 0.14 0.08)
-                (place-row "qwertyuiop" 0.38 0.1)
+        (append (place-row "1234567890" drums-place 0.08)
+                (place-row "qwertyuiop" top-letters-place 0.1)
                 (place-row "asdfghjkl" 0.62 0.13)
                 (place-row "zxcvbnm" 0.86 0.17))))
 
     (define grid-height 120)
     (define (grid-top) (- (km/height) grid-height))
+    (define (grid-floor) (- (km/height) 34)) ; the bars stand on it, and the dot runs below it
 
     ;; A soft circle, with a ribbon running down to the beat grid. Both swell in quickly and fade slowly.
     (define (draw-bloom bloom)
       (let* ((place (cdr (assv (car bloom) key-places)))
              (x (* (car place) (km/width)))
-             (y (+ 48 (* (cdr place) (- (grid-top) 48))))
+             (y (key-y (cdr place)))
              (age (/ (cdr bloom) bloom-seconds))
              (strength (if (< age 0.1) (* age 10) (/ (- 1 age) 0.9)))
              (color (qb-key->color (car bloom))))
@@ -370,7 +419,7 @@
     ;; One bar for each step: linen when empty, terracotta with notes, teal with only drums. Fuller steps are taller.
     (define (draw-grid state)
       (let* ((cell (/ (- (km/width) 64) steps))
-             (floor-y (- (km/height) 34))
+             (floor-y (grid-floor))
              (all (append (waiting state) (events state))))
         (let loop ((step 0))
           (when (< step steps)
@@ -390,7 +439,7 @@
     (define (draw-controls state paper)
       (let ((ink (qb-palette-color 'ink)))
         (qb-draw-pill (bpm-x) pill-y bpm-w pill-h
-                      (string-append (number->string (bpm state)) " BPM")
+                      (string-append "Speed " (number->string (bpm state)))
                       (qb-palette-color 'panel-bg) ink)
         (for-each
          (lambda (t)
@@ -399,9 +448,8 @@
                ((instrument)
                 (qb-draw-pill x y w h (instrument state) (qb-palette-color 'accent-sage) paper))
                ((record)
-                (if (recording? state)
-                    (qb-draw-pill x y w h "recording" (qb-palette-color 'accent-terracotta) paper)
-                    (qb-draw-pill x y w h "playing" (qb-palette-color 'accent-teal) paper)))
+                (qb-draw-pill x y w h (room-music-record-label state)
+                              (qb-palette-color (if (recording? state) 'accent-terracotta 'accent-teal)) paper))
                ((bpm-down)
                 (qb-draw-pill x y w h "-" (qb-palette-color 'panel-border) ink))
                ((bpm-up)
