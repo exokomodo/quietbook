@@ -7,7 +7,7 @@ QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github
 ## Rooms
 
 1. **Art** — Key-color painting with perceptual OKLab chord mixing (`summa/color`), canvas typing with Sticky Shift, simple turtle commands, step-by-step Time Travel rewind, and printable PDF export.
-2. **Music** — Harmonious pentatonic/major keyboard, procedural instruments and drums (`summa/sfx`), 4-bar DJ looper, and screen-dark No-Screen Music mode.
+2. **Music** — Harmonious pentatonic/major keyboard, procedural instruments and drums (`summa/sfx`), 4-bar DJ looper, and a No-Screen Music setting in the Parent Menu that rests the screen while the keys still play.
 3. **Play** — Forgiving word/picture explorer (`summa/fuzzy` + procedural vector illustrations + offline TTS) and forgiving visual math/patterns (`summa/expr` + countable dots/abacus).
 4. **Blocks** — Color-coded visual block programming language that compiles cleanly to readable code with live output canvas, live code view, and one-key graduation into the Code room. Blocks make decisions with `if`, `if / else`, and `unless`, whose slots hold questions (such as `step > 10`) and numbers (sums, variables, and `random`). Fill a slot by dragging a block into it, or by pressing `S` to choose the slot and `P` to go to the palette. Underneath, blocks and code are two views of one program: any program that can be read turns into blocks and back without losing its data or its comments. That includes code with logic gates, which are built in the Logic room and are not in the palette.
 5. **Code** — Calm coding studio that uses R7RS Scheme (`summa/scheme`) with multi-line editor, live REPL, curated starter scripts, suggestions while typing (`Tab` accepts one, `Esc` closes them, and `Ctrl+Space` asks for them), a Functions panel (`F3`) that explains every function with an example to try or insert, and sandboxed turtle/music/logic output canvas. The notes, drums, and speech in a program play one after another, in order.
@@ -15,6 +15,8 @@ QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github
 7. **Write** *(optional, toggled in Parent Menu)* — Distraction-free plain-text notebook for stories and school writing with auto-save and PDF export.
 
 `Esc` or `~` opens the room switcher. `F10` or `Ctrl+Shift+P` opens the Parent Menu, which has kid profiles, Littles Mode (locked to Art or Music), No-Screen Music, the Write room setting, and USB packs.
+
+No-Screen Music turns the Music room dark, and the keys still play. A message says so for 4 seconds and then fades, which leaves a small, dim moon in the corner. Clicking, or pressing a key that plays nothing, shows the message again. Only the Parent Menu turns the setting on or off, and it is remembered.
 
 ## Install
 

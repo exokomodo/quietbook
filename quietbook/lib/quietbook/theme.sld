@@ -1,7 +1,8 @@
 ;;; (quietbook theme) — the calm paper palette, key colors, OKLab mixing, and small shared drawings.
 ;;; A color is a list (r g b a) of integers from 0 to 255, ready for the km/ drawing natives.
 (define-library (quietbook theme)
-  (export qb-hex->color qb-palette-color qb-key->color qb-mix-colors qb-apply-ui-theme! qb-draw-pill qb-draw-room-header)
+  (export qb-hex->color qb-palette-color qb-key->color qb-mix-colors qb-apply-ui-theme! qb-draw-pill qb-draw-centered
+          qb-draw-room-header)
   (import (scheme base) (scheme char) (quietbook komodo) (summa color))
   (begin
     ;; (summa color) uses 0 to 1 for every part, alpha included.
@@ -80,6 +81,10 @@
     (define (text-width text scale) (* scale (max 0 (- (* 6 (string-length text)) 1))))
 
     (define (draw-text text x y scale color) (apply km/text text x y scale color))
+
+    ;; One line of text whose middle is at `x` and whose top is at `y`.
+    (define (qb-draw-centered text x y scale color)
+      (draw-text text (- x (/ (text-width text scale) 2)) y scale color))
 
     ;; A rounded badge with centered text, which shrinks if it does not fit.
     ;; ponytail: the circles overlap the middle, so a see-through `bg` shows seams; draw arcs if that matters.

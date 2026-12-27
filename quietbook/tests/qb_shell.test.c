@@ -109,6 +109,13 @@ static bool shows(const QbHost* host, const char* label) {
     return find_text(host, label) != nullptr;
 }
 
+static size_t count_circles(const QbHost* host) {
+    size_t n = 0u;
+    for (size_t i = 0u; i < host->engine.draw.count; ++i)
+        n += host->engine.draw.cmds[i].kind == KM_CMD_CIRCLE;
+    return n;
+}
+
 static void click_left_of(QbHost* host, const char* label, float distance) {
     const KmDrawCmd* const cmd = find_text(host, label);
     SUMMA_TEST_ASSERT_MSG(cmd != nullptr, label);
@@ -135,6 +142,11 @@ static bool state_has(const QbHost* host, const char* want) {
 #define SUMMARY(host, part) SUMMA_TEST_ASSERT(state_has(host, part))
 #define SWITCHER(host) shows(host, "Where to?")
 #define MENU(host) shows(host, "Parent Menu")
+
+#define NO_SCREEN "No-Screen Music (screen goes dark, keys still play)"
+#define MESSAGE(host)                                                             \
+    (shows(host, "Screen resting") && shows(host, "The keys still play music") && \
+     shows(host, "Parents: press F10 to turn the screen back on"))
 
 /* ── Tests ───────────────────────────────────────────────────────────────── */
 
@@ -439,7 +451,7 @@ static void test_littles(void) {
         SUMMA_TEST_ASSERT(MENU(host));
         click_text(host, "Art");
         IN_ROOM(host, "art");
-        click_text(host, "No-Screen Music");
+        click_text(host, NO_SCREEN);
         click_text(host, "Music");
         IN_ROOM(host, "music");
         press(host, KM_KEY_F10);
@@ -447,10 +459,10 @@ static void test_littles(void) {
         SUMMARY(host, "no-screen? . #t");
         press(host, KM_KEY_TAB); /* a kid cannot turn the screen back on */
         SUMMARY(host, "no-screen? . #t");
-        SUMMA_TEST_ASSERT(!shows(host, "Music"));
+        SUMMA_TEST_ASSERT(!shows(host, "Music") && shows(host, "Screen resting"));
 
         press(host, KM_KEY_F10);
-        click_text(host, "No-Screen Music");
+        click_text(host, NO_SCREEN);
         click_text(host, "Littles Mode, locked to");
         press(host, KM_KEY_ESCAPE);
         SUMMARY(host, ":littles #f");
@@ -477,6 +489,51 @@ static void test_littles_is_remembered(void) {
         frame(host);
         SUMMARY(host, ":littles #t");
         IN_ROOM(host, "music");
+    }
+}
+
+static void run_seconds(QbHost* host, int seconds) {
+    for (int i = 0; i < seconds * 60; ++i)
+        frame(host);
+}
+
+static void test_no_screen_music(void) {
+    new_data_dir();
+    WITH_SHELL(host, "music", false) {
+        press(host, KM_KEY_TAB);
+        SUMMARY(host, "no-screen? . #f");
+        SUMMA_TEST_ASSERT(shows(host, "F2: sound  Space: record  Esc: rooms"));
+
+        press(host, KM_KEY_F10);
+        click_text(host, NO_SCREEN);
+        SUMMARY(host, "no-screen? . #t");
+        run_seconds(host, 6); /* a slow grown-up still sees the message */
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(MESSAGE(host));
+        run_seconds(host, 6);
+        SUMMA_TEST_ASSERT(!shows(host, "Screen resting"));
+        SUMMA_TEST_ASSERT(count_circles(host) > 0u); /* the moon */
+        press(host, 'z');
+        SUMMA_TEST_ASSERT(!shows(host, "Screen resting"));
+        press(host, KM_KEY_TAB);
+        SUMMA_TEST_ASSERT(MESSAGE(host));
+        run_seconds(host, 6);
+        click(host, 40.0f, 300.0f);
+        SUMMA_TEST_ASSERT(MESSAGE(host));
+    }
+    WITH_SHELL(host, "music", false) { /* the setting was saved */
+        frame(host);
+        SUMMARY(host, "no-screen? . #t");
+        SUMMA_TEST_ASSERT(MESSAGE(host));
+        press(host, KM_KEY_F10);
+        click_text(host, NO_SCREEN);
+        press(host, KM_KEY_F10);
+        SUMMARY(host, "no-screen? . #f");
+        SUMMA_TEST_ASSERT(shows(host, "Music") && !shows(host, "Screen resting"));
+    }
+    WITH_SHELL(host, "music", false) {
+        frame(host);
+        SUMMARY(host, "no-screen? . #f");
     }
 }
 
@@ -622,6 +679,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_suggestions);
     SUMMA_TEST_RUN(test_littles);
     SUMMA_TEST_RUN(test_littles_is_remembered);
+    SUMMA_TEST_RUN(test_no_screen_music);
     SUMMA_TEST_RUN(test_write_room_setting);
     SUMMA_TEST_RUN(test_kids);
     SUMMA_TEST_RUN(test_usb_pack);
