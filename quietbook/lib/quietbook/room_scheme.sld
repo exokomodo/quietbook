@@ -1,7 +1,7 @@
 ;;; (quietbook room-scheme) — write Scheme in an editor, try single lines at a prompt, and see what they draw, print, and
 ;;; build. Programs never run here: they are queued with qb/sandbox-run!, and the host runs them between frames.
 (define-library (quietbook room-scheme)
-  (export room-scheme-init room-scheme-update! room-scheme-draw room-scheme-state-summary room-scheme-load-code!
+  (export room-scheme-init room-scheme-update! room-scheme-draw room-scheme-state-summary room-scheme-tips room-scheme-load-code!
           room-scheme-take-program! room-scheme-leave! room-scheme-parts
           room-scheme-title room-scheme-focus room-scheme-lines room-scheme-code room-scheme-cursor
           room-scheme-repl-line room-scheme-repl-history room-scheme-running? room-scheme-message room-scheme-console
@@ -1103,6 +1103,8 @@
                 (set-scroll! b (clamp (- top (quotient (editor-rows) 3))
                                       0 (max 0 (- (vector-length (lines b)) (editor-rows)))))
                 (set-editor-scrolled?! st #t)))))))
+
+    (define (room-scheme-tips st) '()) ; none yet
 
     (define (room-scheme-state-summary st)
       (string-append "starter=" (room-scheme-title st)

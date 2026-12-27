@@ -1,6 +1,6 @@
 ;;; (quietbook room-music) — a keyboard with no wrong notes, drums, a looper, and No-Screen Music.
 (define-library (quietbook room-music)
-  (export room-music-init room-music-update! room-music-draw room-music-state-summary room-music-set-no-screen!
+  (export room-music-init room-music-update! room-music-draw room-music-state-summary room-music-tips room-music-set-no-screen!
           room-music-message-strength room-music-sounds room-music-targets room-music-picker-targets
           room-music-close-picker! music-key->midi music-key->drum)
   (import (scheme base) (scheme char) (scheme cxr)
@@ -80,6 +80,8 @@
 
     (define (event-count state) (+ (length (events state)) (length (waiting state))))
     (define (no-screen? state) (eq? (mode state) 'no-screen))
+
+    (define (room-music-tips state) '()) ; none yet
 
     (define (room-music-state-summary state)
       `((mode . ,(mode state))

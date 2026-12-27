@@ -65,7 +65,7 @@ quietbook/
   src/                        # C23 implementations + qb_summa_impl.c
   cartridges/quietbook/
     main.scm                  # Cartridge entrypoint
-  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, code-reader, blocks-compiler, function-catalog, logic-programs, room-*, shell)
+  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, code-reader, blocks-compiler, function-catalog, logic-programs, tooltip, room-*, shell)
   tests/
     BUILD.bazel               # Auto-discovers test_*.scm via glob(["test_*.scm"])
     *.test.c                  # C23 unit tests
@@ -90,6 +90,7 @@ Every room library (`quietbook/lib/quietbook/room-<name>.sld`) must export:
 - `(room-<name>-update! state dt)` — updates room state for one frame using Komodo input & `(quietbook input)`/`(quietbook host)`.
 - `(room-<name>-draw state)` — draws the room via Komodo draw primitives (or `simplogic/draw-canvas!` for Logic).
 - `(room-<name>-state-summary state)` — returns a deterministic summary string/alist suitable for `km/set-state!` DRON snapshots.
+- `(room-<name>-tips state)` — returns the tips (`make-tip` in `(quietbook tooltip)`) for what is on screen now, from bottom to top, or an empty list if the room has none yet. The shell draws them. A new control in a room with tips needs a tip.
 
 ---
 

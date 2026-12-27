@@ -2,7 +2,7 @@
 ;;; Simplogic simulates, routes, and draws. This room handles circuits, interactive editing, palette placement, the camera,
 ;;; and the Program panel for a memory. (quietbook logic-programs) knows what the words in PROG-ROM mean.
 (define-library (quietbook room-logic)
-  (export room-logic-init room-logic-update! room-logic-draw room-logic-state-summary room-logic-circuit
+  (export room-logic-init room-logic-update! room-logic-draw room-logic-state-summary room-logic-tips room-logic-circuit
           room-logic-world->screen room-logic-targets room-logic-tool room-logic-selected-node
           room-logic-selected-wire room-logic-hover-pin room-logic-hover-wire room-logic-hover-handle
           room-logic-editing? room-logic-set-profile!)
@@ -338,6 +338,8 @@
 
     (define (switch-label state) (and (focus state) (circuit-node-label (room-logic-circuit state) (focus state))))
     (define (switch-on? state) (and (focus state) (circuit-node-state (room-logic-circuit state) (focus state))))
+
+    (define (room-logic-tips state) '()) ; none yet
 
     (define (room-logic-state-summary state)
       (let ((c (room-logic-circuit state)))

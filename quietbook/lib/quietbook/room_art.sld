@@ -5,11 +5,12 @@
 ;;;   (text string x y color) (line x0 y0 x1 y1 color) (ring x y radius color)
 ;;;   (stroke x0 y0 x1 y1 color)
 (define-library (quietbook room-art)
-  (export room-art-init room-art-update! room-art-draw room-art-state-summary
+  (export room-art-init room-art-update! room-art-draw room-art-state-summary room-art-tips
           room-art-mode room-art-bar room-art-message room-art-marks room-art-history-cursor room-art-history-count
           room-art-preview art-parse-command art-chord-color)
-  (import (scheme base) (scheme char) (scheme inexact) (scheme write)
-          (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history))
+  (import (scheme base) (scheme char) (scheme cxr) (scheme inexact) (scheme write)
+          (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history)
+          (quietbook tooltip))
   (begin
     (define header-height 48)
     (define strip-height 40)
@@ -135,6 +136,9 @@
             (qb-palette-color 'accent-plum)
             (qb-key->color #\q)
             (qb-palette-color 'ink)))
+    ;; What to call each one, and the key that paints with it, if there is one.
+    (define swatch-names
+      '(("teal" #f) ("orange" "R") ("gold" "S") ("green" "K") ("blue" "C") ("purple" "M") ("red" "Q") ("black" #f)))
     (define swatch-left 12)
     (define swatch-size 24)
     (define swatch-step 30)
@@ -558,6 +562,39 @@
                        " cursor=" (number (int (picture-x p))) "," (number (int (picture-y p)))
                        " history=" (number (room-art-history-cursor art)) "/" (number (room-art-history-count art))
                        " bar=" (if (room-art-bar art) "open" "closed"))))
+
+    (define (room-art-tips art)
+      (let* ((top (strip-top))
+             (bottom (canvas-bottom art))
+             (bar? (room-art-bar art))
+             (paint? (eq? (room-art-mode art) 'paint))
+             (painting-key (lambda (key) (and paint? (not bar?) key)))) ; elsewhere these keys type
+        (define (capitalized word)
+          (string-append (string (char-upcase (string-ref word 0))) (string-copy word 1)))
+        (append
+         (list (make-tip (list 0 header-height (km/width) (- bottom header-height)) "Paper"
+                         (cond (bar? "Click to move the turtle.")
+                               (paint? "Press here to paint.")
+                               (else "Click where you want to write."))
+                         (painting-key "A to Z"))
+               (if paint?
+                   (make-tip header-mode-rect "Type" "Write words on your picture." "Tab")
+                   (make-tip header-mode-rect "Paint" "Go back to painting." "Tab")))
+         (if bar?
+             (list (make-tip (list 0 bottom (km/width) bar-height) "Turtle"
+                             "Type forward 40 to make the turtle draw a line." "Enter"))
+             '())
+         (let loop ((names swatch-names) (i 0))
+           (if (null? names)
+               '()
+               (let ((name (caar names)))
+                 (cons (make-tip (swatch-hit-rect i top) (capitalized name)
+                                 (string-append "Your color turns " name ".") (painting-key (cadar names)))
+                       (loop (cdr names) (+ i 1))))))
+         (list (make-tip (shape-button-rect top) "Shape" "Change the shape you paint." (painting-key "Space"))
+               (make-tip (rewind-button-rect top) "Back" "Go back in time." "[")
+               (make-tip (scrubber-hit-rect top) "Time" "Slide to see your picture at any time." #f)
+               (make-tip (forward-button-rect top) "Forward" "Go forward in time." "]")))))
 
     ;;; Drawing
 
