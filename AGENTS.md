@@ -80,6 +80,7 @@ flake.nix                     # Nix flake exports
 - `quietbook/tests/BUILD.bazel` auto-discovers `test_*.scm` via `glob(["test_*.scm"])` so independent room PRs do not conflict on `BUILD.bazel`.
 
 - `function-catalog.sld` is the only list of the functions kids can use. A new sandbox native needs an entry there.
+- `qb_sfx.c` holds the only list of instruments and drums. The sandbox reads it from `qb_sfx.h`, and libraries call `(qb/instruments)` and `(qb/drums)` from `(quietbook host)`. A new instrument needs a picture in `instrument-pictures.sld`.
 - A `define-library` body sees only its imports. Libraries get the `km/*` natives from `(quietbook komodo)` and the `simplogic/*` canvas natives from `(simplogic canvas)`.
 
 ### Uniform Room Contract

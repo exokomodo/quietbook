@@ -33,8 +33,10 @@
   (export
     blocks->scheme-string
     scheme-string->blocks
-    blocks-starts
-    blocks-row-at
+    compile-blocks
+    text-spans
+    spans-row-at
+    spans-path-at
     (rename code-error? blocks-error?)
     (rename code-error-line blocks-error-line)
     (rename code-error-column blocks-error-column)
@@ -73,6 +75,7 @@
   (import (scheme base)
           (scheme write)
           (quietbook code-reader)
+          (quietbook host)
           (only (quietbook scheme-syntax) scheme-builtin-aliases))
 
   (begin
@@ -91,7 +94,7 @@
     ;; (type default-node category sandbox-name tweak), in palette order. A tweak names the argument that
     ;; blocks-tweak-param changes: (position range step low high) or (position choices value ...).
     (define block-types
-      '((forward (forward 60) motion forward (1 range 10 10 300))
+      `((forward (forward 60) motion forward (1 range 10 10 300))
         (backward (backward 60) motion backward (1 range 10 10 300))
         (turn-right (turn-right 90) motion turn-right (1 range 15 15 180))
         (turn-left (turn-left 90) motion turn-left (1 range 15 15 180))
@@ -103,7 +106,7 @@
         (circle (circle 36) motion circle (1 range 6 6 160))
         (clear (clear) motion clear #f)
         (note (note "c4") music note (1 choices "c4" "d4" "e4" "g4" "a4" "c5" "d5" "e5"))
-        (drum (drum "bongo") music drum (1 choices "kick" "snare" "hihat" "bongo" "woodblock" "chime"))
+        (drum (drum "bongo") music drum (1 choices ,@(qb/drums)))
         (say (say "hello") music say (1 choices "hello" "quietbook" "ta-da" "star" "beep" "wow"))
         (repeat (repeat 4 ()) control repeat (1 range 1 1 24))
         (if (if #t ()) control if (1 choices #t #f))
@@ -894,13 +897,12 @@
     (define (nodes->blocks nodes made)
       (car (convert nodes (cdr (convert nodes '() (lambda (block origin) #f))) made)))
 
-    ;; Where each block starts in a program's text, counting characters from 0, in the order of block-flatten. '() when
-    ;; the text cannot be read. The text that blocks->scheme-string makes can begin with lines that have no block, for
-    ;; the variables it defines, and so have more starts than there are blocks.
-    (define (blocks-starts text)
-      (define starts '()) ; (node . start)
+    ;; Where each block starts and ends in a program's text, as (start . end), counting characters from 0, in the order
+    ;; of block-flatten. '() when the text cannot be read.
+    (define (block-places text)
+      (define places '()) ; (node start . end)
       (define origins '()) ; (block . origin)
-      (let ((nodes (code->nodes text (lambda (node start) (set! starts (cons (cons node start) starts))))))
+      (let ((nodes (code->nodes text (lambda (node start end) (set! places (cons (cons node (cons start end)) places))))))
         (define (origin block)
           (let ((entry (assq block origins))) (if entry (origin (cdr entry)) block)))
         (if (code-error? nodes)
@@ -908,14 +910,34 @@
             (let ((blocks (nodes->blocks nodes
                                          (lambda (block from)
                                            (unless (eq? block from) (set! origins (cons (cons block from) origins)))))))
-              (map (lambda (row) (cdr (assq (origin (list-ref row 2)) starts))) (block-flatten blocks))))))
+              (map (lambda (row) (cdr (assq (origin (list-ref row 2)) places))) (block-flatten blocks))))))
 
-    ;; The place in `starts` of the last block to start at or before `index`, or 0.
-    (define (blocks-row-at starts index)
-      (let loop ((rest starts) (row 0) (best 0) (best-start -1))
+    ;; Which part of its text each block of a program is, as (path start end), in the order of block-flatten. `text` is
+    ;; what the blocks came from, or what blocks->scheme-string made of them. That can begin with lines that have no
+    ;; block, for the variables it defines, or for a program with no blocks.
+    (define (text-spans text blocks)
+      (let* ((places (block-places text)) (rows (block-flatten blocks)) (extra (- (length places) (length rows))))
+        (if (< extra 0)
+            '()
+            (map (lambda (row place) (list (car row) (car place) (cdr place))) rows (list-tail places extra)))))
+
+    ;; Returns two values: the code for a program, and which part of it each block is, as in text-spans.
+    (define (compile-blocks blocks)
+      (let ((code (blocks->scheme-string blocks))) (values code (text-spans code blocks))))
+
+    ;; The row of the last block to start at or before `index`, or 0.
+    (define (spans-row-at spans index)
+      (let loop ((rest spans) (row 0) (best 0) (best-start -1))
         (cond ((null? rest) best)
-              ((<= best-start (car rest) index) (loop (cdr rest) (+ row 1) row (car rest)))
+              ((<= best-start (cadr (car rest)) index) (loop (cdr rest) (+ row 1) row (cadr (car rest))))
               (else (loop (cdr rest) (+ row 1) best best-start)))))
+
+    ;; The path of the innermost block that holds the text from `start` to `end`, or #f.
+    (define (spans-path-at spans start end)
+      (let loop ((rest spans) (path #f)) ; what is inside a block comes after it
+        (cond ((null? rest) path)
+              ((<= (cadr (car rest)) start end (list-ref (car rest) 2)) (loop (cdr rest) (car (car rest))))
+              (else (loop (cdr rest) path)))))
 
     ;; ── Editors ──────────────────────────────────────────────────────────────
 

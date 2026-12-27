@@ -60,25 +60,43 @@ typedef struct {
     bool    value;
 } QbSandboxGateSnapshot;
 
+/* Whether the question in an if, cond, when, or unless came out true. For a cond, that is any question but else. */
+typedef enum {
+    QB_SANDBOX_ANSWER_NONE = 0, /* not a question, or the program ended before there was an answer */
+    QB_SANDBOX_ANSWER_YES,
+    QB_SANDBOX_ANSWER_NO,
+} QbSandboxAnswer;
+
+typedef struct {
+    double x, y;
+    double heading_deg;
+} QbTurtlePose;
+
 /* One thing the last program did: a call to one of the natives below, a define, a set!, or an if, cond,
- * case, when, or unless. A form that runs many times makes a step each time.
+ * case, when, or unless. A form that runs many times makes a step each time. If the program failed, the last step is
+ * the form that failed.
  *
  * The ranges count what the program has made so far, from start up to but not including end. They are empty for a
  * step that made nothing. */
 typedef struct {
     bool     has_span;               /* false if no form in this program led here */
     uint32_t start_line, end_line;   /* from 1 */
-    uint32_t start_col, end_col;     /* from 1; the end column is just past the last character */
+    uint32_t start_col, end_col;     /* from 1, in characters; the end column is just past the last one */
     size_t   draw_start, draw_end;   /* drawings from earlier programs count too, and (clear) takes nothing away */
     size_t   audio_start, audio_end; /* these index qb_sandbox_audio_ops */
     size_t   logic_start, logic_end;
+    uint32_t pass, passes; /* of the innermost repeat, from 1; both 0 outside of one */
+
+    QbSandboxAnswer answer;
+    QbTurtlePose    turtle; /* after the step */
 } QbSandboxStep;
 
 typedef struct {
-    bool   ok;
-    bool   truncated_draw;
-    bool   truncated_audio;
-    bool   truncated_trace; /* there were more than QB_SANDBOX_MAX_STEPS steps; the rest are not listed */
+    bool ok;
+    bool truncated_draw;
+    bool truncated_audio;
+    bool truncated_trace; /* there were more than QB_SANDBOX_MAX_STEPS steps; the rest, but for one that failed,
+                           * are not listed */
     char   result[2048];
     char   stdout_text[4096];
     char   stderr_text[2048];
@@ -108,6 +126,8 @@ const QbSandboxStatus* qb_sandbox_status(const QbSandbox* sb);
 const QbTurtleOp*      qb_sandbox_turtle_ops(const QbSandbox* sb, size_t* out_count);
 /* The drawing as it was after this many steps of the last program. 0 means before it began. */
 const QbTurtleOp* qb_sandbox_turtle_ops_at(const QbSandbox* sb, size_t steps, size_t* out_count);
+/* Where the turtle was after that many steps. */
+QbTurtlePose qb_sandbox_turtle_at(const QbSandbox* sb, size_t steps);
 /* The last program's steps, in the order they happened. */
 const QbSandboxStep*         qb_sandbox_steps(const QbSandbox* sb, size_t* out_count);
 const QbSandboxAudioOp*      qb_sandbox_audio_ops(const QbSandbox* sb, size_t* out_count);

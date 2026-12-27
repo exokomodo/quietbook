@@ -10,10 +10,11 @@
           room-scheme-targets
           room-scheme-close-functions! room-scheme-functions room-scheme-function room-scheme-functions-targets
           room-scheme-suggestions room-scheme-suggestion room-scheme-suggestion-targets room-scheme-close-suggestions!
-          scheme-starters scheme-find-matching-paren scheme-friendly-error)
-  (import (scheme base) (scheme inexact)
+          room-scheme-player room-scheme-highlight
+          scheme-starters scheme-find-matching-paren (rename friendly-error scheme-friendly-error))
+  (import (scheme base)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input)
-          (quietbook scheme-syntax) (quietbook function-catalog)
+          (quietbook scheme-syntax) (quietbook function-catalog) (quietbook playback)
           (only (quietbook blocks-compiler)
                 scheme-string->blocks blocks-error? blocks-error-line blocks-error-column blocks-error-message))
   (begin
@@ -296,12 +297,14 @@
     ;; `outcome` is the last (qb/sandbox-result), or #f, and `ops` and `gates` are what it left behind.
     ;; `seen` is the number of the last program that finished, while `running?` is waiting for a later one.
     ;; Syntax tokens and undefined-symbol spans are cached against the buffer line vectors via `eq?`.
+    ;; `ran-lines` is what the editor held when its program ran, or #f after an edit or for a program from elsewhere.
     ;; `panel` is the open Functions panel, or #f, and `menu` is the open list of suggestions, or #f.
     (define-record-type <studio>
       (make-studio profile title editor others match focus prompt history recalled running? seen outcome ops gates
                    shortcut? message message-time
                    cached-lines editor-tokens undef-spans cached-repl-lines repl-tokens
-                   sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel menu shared handoff)
+                   sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel menu shared handoff
+                   player ran-lines)
       studio?
       (profile profile)
       (title room-scheme-title set-title!)
@@ -333,7 +336,9 @@
       (panel panel set-panel!)
       (menu menu set-menu!)
       (shared shared set-shared!) ; the last text that went to or came from the Blocks room, or #f
-      (handoff handoff set-handoff!))
+      (handoff handoff set-handoff!)
+      (player room-scheme-player)
+      (ran-lines ran-lines set-ran-lines!))
 
     (define (sync-editor-cache! st)
       (let ((cur (lines (editor st))))
@@ -355,7 +360,8 @@
              (st (make-studio (if (pair? profile) (car profile) "explorer")
                               (car first) (text->buffer (cdr first)) (cdr scheme-starters) #f 'editor (text->buffer "")
                               '() 0 #f 0 #f '() '() #f #f 0
-                              #f '() '() #f '() #f #f 0 #f 0 #f #f #f #f)))
+                              #f '() '() #f '() #f #f 0 #f 0 #f #f #f #f
+                              (make-player 'instant) #f)))
         (sync-editor-cache! st)
         (sync-repl-cache! st)
         st))
@@ -433,11 +439,11 @@
     (define (get result key) (cdr (assq key result)))
 
     ;; Returns whether there was room in the queue.
-    (define (run! st source fresh?)
+    (define (run! st source fresh? paused?)
       (set-seen! st (get (qb/sandbox-result) 'seq))
-      (let ((queued? (qb/sandbox-run! source fresh?)))
+      (let ((queued? (player-run! (room-scheme-player st) source fresh? paused?)))
         (if queued?
-            (set-running! st #t)
+            (begin (set-running! st #t) (set-ran-lines! st #f))
             (say! st "One moment..."))
         queued?))
 
@@ -452,7 +458,19 @@
             (set-gates! st (qb/sandbox-logic-state))
             (set-console-scroll! st 0)))))
 
-    (define (run-editor! st) (run! st (room-scheme-code st) #t))
+    (define (run-editor! st paused?)
+      (when (run! st (room-scheme-code st) #t paused?) (set-ran-lines! st (lines (editor st)))))
+
+    ;; Does what a button for playback is for.
+    (define (play! st . action)
+      (player-act! (room-scheme-player st) action (lambda (paused?) (run-editor! st paused?))))
+
+    ;; Whether the steps being shown are from the program in the editor, as it is now.
+    (define (editor-runs? st) (eq? (ran-lines st) (lines (editor st))))
+
+    ;; The part of the editor's text that is running, or that failed, as (start-line start-column end-line end-column),
+    ;; all from 1 with the end just past it, or #f.
+    (define (room-scheme-highlight st) (and (editor-runs? st) (player-span (room-scheme-player st))))
 
     ;;; Programs
 
@@ -484,7 +502,7 @@
       (set-editor-scrolled?! st #f)
       (sync-editor-cache! st)
       (set-match! st (find-match st))
-      (run-editor! st))
+      (run-editor! st #f))
 
     ;; Whether a kid made this program and has it nowhere else.
     (define (work? st program)
@@ -576,7 +594,7 @@
 
     (define (submit! st)
       (let ((text (room-scheme-repl-line st)))
-        (when (and (not (blank? text)) (run! st text #f))
+        (when (and (not (blank? text)) (run! st text #f #f))
           (set-history! st (take (cons text (room-scheme-repl-history st)) max-repl-history))
           (set-recalled! st 0)
           (set-prompt-text! st ""))))
@@ -677,7 +695,7 @@
     ;; Runs the example by itself, as a fresh program.
     (define (try-function! st)
       (let ((entry (room-scheme-function st)))
-        (when (and entry (function-example entry)) (run! st (function-example entry) #t))))
+        (when (and entry (function-example entry)) (run! st (function-example entry) #t #f))))
 
     (define (update-panel! st sticky pressed? text)
       (let* ((p (panel st)) (query (panel-query p)) (typed (typed-text sticky text)))
@@ -861,8 +879,8 @@
                 ((suggestion)
                  (set-menu-chosen! (menu st) (list-ref target 5))
                  (accept-suggestion! st))
-                ((run) (run-editor! st))
-                ((next) (next-program! st))
+                ((run pause next speed) (apply play! st (list-tail target 4)))
+                ((program) (next-program! st))
                 ((save) (save! st))
                 ((blocks) (open-in-blocks! st))
                 ((functions) (toggle-panel! st))
@@ -921,7 +939,12 @@
              (old-active (active st))
              (old-text (lines old-active))
              (old-at (cons (row old-active) (col old-active)))
+             (player (room-scheme-player st))
+             (old-scroll (scroll (editor st)))
              (suggest? #f)) ; asked for with Ctrl+Space
+        (define was-active? #f)
+        (player-update! player dt)
+        (set! was-active? (player-active? player))
         (collect! st)
         (when (room-scheme-message st)
           (set-message-time! st (- (message-time st) dt))
@@ -929,12 +952,15 @@
         (when mouse (handle-mouse! st mouse))
         ;; While Ctrl is down, Komodo reports a held key as pressed again and again. Act on the first one only.
         (when (and (= mods mod-ctrl) (not (shortcut? st)))
-          (cond ((pressed? key-enter) (run-editor! st))
+          (cond ((pressed? key-enter) (play! st 'run))
                 ((pressed? 115) (save! st)) ; s
                 ((and (pressed? 32) (not (panel st))) (set! suggest? #t))))
         (set-shortcut! st (or (down? 115) (down? key-enter) (down? 32)))
         (when (<= mods mod-shift) ; no Ctrl, Alt, or Gui
-          (cond ((pressed? key-f5) (run-editor! st))
+          (cond ((pressed? key-f5) (play! st 'run))
+                ((pressed? key-f6) (play! st 'pause))
+                ((pressed? key-f7) (play! st 'next))
+                ((pressed? key-f8) (play! st 'speed))
                 ((pressed? key-f2) (next-program! st))
                 ((pressed? key-f3) (set-menu! st #f) (toggle-panel! st))
                 ((pressed? key-f4) (open-in-blocks! st))
@@ -968,8 +994,20 @@
         (let ((b (editor st)))
           (unless (and (eq? old-lines (lines b)) (= old-row (row b)) (= old-col (col b)))
             (set-match! st (find-match st))))
+        (when (and (ran-lines st) (not (editor-runs? st))) ; the kid edited the program
+          (player-halt! player)
+          (set-ran-lines! st #f))
+        (when (or was-active? (player-active? player)) (set-ops! st (qb/sandbox-turtle-ops)))
         (unless (editor-scrolled? st)
-          (keep-cursor-visible! (editor st)))))
+          (keep-cursor-visible! (editor st)))
+        (let ((b (editor st)) (span (room-scheme-highlight st)))
+          (when (and (eq? old-lines (lines b)) (not (= old-scroll (scroll b)))) (player-note-scroll! player))
+          (when (and span (not (dragging? st)) (player-take-follow! player))
+            (let ((top (- (car span) 1)))
+              (unless (<= (scroll b) top (+ (scroll b) (editor-rows) -1))
+                (set-scroll! b (clamp (- top (quotient (editor-rows) 3))
+                                      0 (max 0 (- (vector-length (lines b)) (editor-rows)))))
+                (set-editor-scrolled?! st #t)))))))
 
     (define (room-scheme-state-summary st)
       (string-append "starter=" (room-scheme-title st)
@@ -983,52 +1021,13 @@
                                         " chosen=" (let ((entry (room-scheme-function st)))
                                                      (if entry (function-name entry) "none")))
                          "")
+                     (let ((p (room-scheme-player st)))
+                       (if (player-active? p)
+                           (string-append " step=" (number->string (player-step p)) (if (player-paused? p) " paused" ""))
+                           ""))
                      (if (menu st) (string-append " suggest=" (suggestion-name (room-scheme-suggestion st))) "")))
 
     ;;; The console
-
-    ;; The index just after `part` in `text`, or #f.
-    (define (after text part)
-      (let ((n (string-length part)))
-        (let loop ((end n))
-          (cond ((> end (string-length text)) #f)
-                ((string=? part (string-copy text (- end n) end)) end)
-                (else (loop (+ end 1)))))))
-
-    ;; Each hint goes with the errors that contain its first string.
-    (define hints
-      '(("input ended inside" . "Almost there! A ( still needs a ) to close it.")
-        ("unbalanced close" . "So close! There is one ) too many.")
-        ("string was not closed" . "Some text needs another \" at its end.")
-        ("block comment" . "A comment that starts with #| ends with |#.")
-        ("rong type to apply" . "The first thing after ( should be a command. To repeat steps, put them in (lambda () ...).")
-        ("argument(s), got" . "That command got too many things, or too few.")
-        ("must be" . "That command needs another kind of thing there. Is it a number, or text?")
-        ("expects numeric" . "Math needs numbers. Is one of those text?")
-        ("division by zero" . "Nothing can be shared into 0 parts. Try another number.")
-        ("ran for too long" . "Is there a loop that never ends?")
-        ("Try it like this" . "Good try! One piece needs a small change.")))
-
-    ;; A calm tip for an error message from the sandbox. Show the message too.
-    (define (scheme-friendly-error message)
-      (let ((name (after message "nbound variable: ")))
-        (if name
-            (string-append "I don't know \"" (string-copy message name)
-                           "\" yet. Check the spelling, or use define to make it.")
-            (let loop ((hints hints))
-              (cond ((null? hints) "That didn't work yet, and that's okay. Change one small thing and try again.")
-                    ((after message (car (car hints))) (cdr (car hints)))
-                    (else (loop (cdr hints))))))))
-
-    ;; Rows of at most `cols` characters, broken at a space where there is one.
-    (define (wrap text cols)
-      (if (<= (string-length text) cols)
-          (list text)
-          (let loop ((i cols))
-            (cond ((= i 0) (cons (string-copy text 0 cols) (wrap (string-copy text cols) cols)))
-                  ((char=? (string-ref text i) #\space)
-                   (cons (string-copy text 0 i) (wrap (string-copy text (+ i 1)) cols)))
-                  (else (loop (- i 1)))))))
 
     ;; What the last program said, as (kind . row), where kind is output, result, hint, or note.
     (define (console-rows st cols)
@@ -1036,7 +1035,7 @@
         (apply append
                (map (lambda (line) (map (lambda (row) (cons kind row)) (wrap line cols)))
                     (vector->list (lines (text->buffer text))))))
-      (let ((result (outcome st)))
+      (let ((result (outcome st)) (player (room-scheme-player st)))
         (if (not result)
             (rows 'note "Press F5 to run your program.")
             (let* ((printed (get result 'stdout))
@@ -1048,10 +1047,13 @@
                                 (string-copy printed 0 (- n 1))
                                 printed)))
               (append (if (= n 0) '() (rows 'output printed))
-                      (cond ((not (get result 'ok?))
-                             (let* ((message (get result 'error)) (start (and (after message "summa_scheme_") (after message " - "))))
-                               (append (rows 'hint (scheme-friendly-error message))
-                                       (rows 'note (if start (string-copy message start) message)))))
+                      ;; How it ends is not told before the step where it does.
+                      (cond ((and (player-active? player) (not (player-failed? player)))
+                             (rows 'note (player-status player)))
+                            ((player-stopped? player) (rows 'note "Stopped."))
+                            ((not (get result 'ok?))
+                             (let ((message (get result 'error)))
+                               (append (rows 'hint (friendly-error message)) (rows 'note (error-details message)))))
                             ((not nothing?) (rows 'result (string-append "=> " value)))
                             ((= n 0) (rows 'note "Done!"))
                             (else '()))
@@ -1075,8 +1077,10 @@
     (define (right-x) (left-width))
     (define (right-width) (- (km/width) (right-x)))
     (define (cheat-top) (- (km/height) cheat-height))
-    (define (canvas-height) (exact (floor (* 0.6 (- (cheat-top) header-height)))))
-    (define (console-top) (+ header-height (canvas-height)))
+    (define play-height 44) ; the buttons above the canvas
+    (define canvas-top (+ header-height play-height))
+    (define (console-top) (+ header-height (exact (floor (* 0.6 (- (cheat-top) header-height))))))
+    (define (canvas-height) (- (console-top) canvas-top))
     (define (console-height) (- (cheat-top) (console-top)))
     (define (console-cols) (columns (- (right-width) (* 2 pad))))
     (define (console-visible-rows) (max 1 (quotient (- (console-height) (* 2 pad)) line-height)))
@@ -1086,7 +1090,6 @@
     (define pill-y 10)
     (define pill-h 28)
     (define pill-gap 8)
-    (define run-pill-w 108)
     (define next-pill-w 120)
     (define save-pill-w 168)
     (define blocks-pill-w 188)
@@ -1098,14 +1101,15 @@
     (define (room-scheme-targets)
       (let* ((right (- (km/width) 16 (text-width header-hint 2) 14))
              (save-x (- right save-pill-w))
-             (next-x (- save-x pill-gap next-pill-w))
-             (run-x (- next-x pill-gap run-pill-w)))
-        (list (list (- run-x pill-gap blocks-pill-w) pill-y blocks-pill-w pill-h 'blocks)
-              (list run-x pill-y run-pill-w pill-h 'run)
-              (list next-x pill-y next-pill-w pill-h 'next)
-              (list save-x pill-y save-pill-w pill-h 'save)
-              (list (- (km/width) pad functions-pill-w) (+ (cheat-top) (/ (- cheat-height pill-h) 2))
-                    functions-pill-w pill-h 'functions))))
+             (next-x (- save-x pill-gap next-pill-w)))
+        (append
+         (list (list (- next-x pill-gap blocks-pill-w) pill-y blocks-pill-w pill-h 'blocks)
+               (list next-x pill-y next-pill-w pill-h 'program)
+               (list save-x pill-y save-pill-w pill-h 'save)
+               (list (- (km/width) pad functions-pill-w) (+ (cheat-top) (/ (- cheat-height pill-h) 2))
+                     functions-pill-w pill-h 'functions))
+         (player-targets (+ (right-x) pad) (+ header-height (/ (- play-height pill-h) 2)) (- (right-width) (* 2 pad))
+                         pill-h))))
 
     ;; The Functions panel, from the top: the search box, the categories beside the list, and the chosen function.
     (define panel-row 28)
@@ -1206,6 +1210,40 @@
 
     (define (draw-caret x y) (apply km/rect (- x 2) (- y 3) 2 (+ char-height 6) (qb-palette-color 'accent-teal)))
 
+    ;; Marks the running expression behind the code, with its pass or answer after its first line.
+    (define (draw-step st x skip cols start-row end-row row-y)
+      (let* ((p (room-scheme-player st)) (span (room-scheme-highlight st)) (color (player-color p)))
+        (when span
+          (let loop ((r (max start-row (- (car span) 1))))
+            (when (<= r (min end-row (- (list-ref span 2) 1)))
+              (let ((part (span-on-line span r (line-at (editor st) r))))
+                (when part
+                  (let ((from (max (car part) skip)) (to (min (cdr part) (+ skip cols))))
+                    (when (< from to)
+                      (apply km/rect (+ x (* char-width (- from skip))) (- (row-y r) 4)
+                             (* char-width (- to from)) line-height
+                             (list (car color) (cadr color) (list-ref color 2) (if (player-new-step? p) 190 110)))))))
+              (loop (+ r 1))))
+          (let ((r (- (car span) 1)))
+            (when (<= start-row r end-row)
+              (let loop ((tags (filter-true (list (player-pass p) (player-answer p))))
+                         (left (min (+ x 12 (* char-width (max 0 (- (string-length (line-at (editor st) r)) skip))))
+                                    (- (left-width) 160))))
+                (when (pair? tags)
+                  (draw-tag (car tags) left (- (row-y r) 4) 72)
+                  (loop (cdr tags) (+ left 76)))))))))
+
+    (define (filter-true items) (apply append (map (lambda (item) (if item (list item) '())) items)))
+
+    ;; The friendly error, beside the step that failed.
+    (define (draw-failure st)
+      (let* ((span (room-scheme-highlight st)) (b (editor st)) (row (and span (- (car span) 1))))
+        (when (and span (player-failed? (room-scheme-player st)) (<= (scroll b) row (+ (scroll b) (editor-rows) -1)))
+          (let* ((end (min (- (list-ref span 2) 1) (+ (scroll b) (editor-rows) -1)))
+                 (y (lambda (row) (+ header-height pad (* line-height (- row (scroll b)))))))
+            (draw-bubble (friendly-error (get (outcome st) 'error)) gutter-width (y row) (y (+ end 1))
+                         (- (left-width) gutter-width pad) (prompt-top))))))
+
     (define (draw-editor st)
       (let* ((b (editor st))
              (x gutter-width)
@@ -1236,6 +1274,7 @@
                              (+ char-height 6)
                              sel-color)))
                   (loop (+ r 1)))))))
+        (draw-step st x skip cols start-row end-row row-y)
         ;; Matching parenthesis highlight.
         (for-each
          (lambda (place)
@@ -1404,14 +1443,8 @@
                ((dot) (apply km/circle x0 y0 radius color))
                (else (apply km/circle-lines x0 y0 radius thickness color)))))
          (ops st))
-        (let* ((result (outcome st))
-               (tx (px (if result (get result 'turtle-x) 0)))
-               (ty (py (if result (get result 'turtle-y) 0)))
-               (angle (* (/ (acos -1.0) 180) (if result (get result 'turtle-heading) -90)))
-               (corner-x (lambda (turn r) (+ tx (* r (cos (+ angle turn))))))
-               (corner-y (lambda (turn r) (+ ty (* r (sin (+ angle turn)))))))
-          (apply km/triangle (corner-x 0 12) (corner-y 0 12) (corner-x 2.5 10) (corner-y 2.5 10)
-                 (corner-x -2.5 10) (corner-y -2.5 10) (qb-palette-color 'accent-teal)))))
+        (let ((turtle (player-turtle (room-scheme-player st))))
+          (turtle-marker (px (car turtle)) (py (cadr turtle)) (list-ref turtle 2)))))
 
     (define led-width 92)
     (define led-height 24)
@@ -1455,18 +1488,18 @@
                                             (else 'muted-ink))))
             (loop (cdr rows) (+ y line-height))))))
 
-    (define (draw-toolbar-pills)
+    (define (draw-toolbar-pills st)
       (let ((paper (qb-palette-color 'canvas-bg)))
         (for-each
          (lambda (t)
            (let ((tx (car t)) (ty (cadr t)) (tw (list-ref t 2)) (th (list-ref t 3)) (action (list-ref t 4)))
              (case action
-               ((run) (qb-draw-pill tx ty tw th "Run (F5)" (qb-palette-color 'accent-teal) paper))
                ((blocks)
                 (qb-draw-pill tx ty tw th "Open in Blocks (F4)" (qb-palette-color 'accent-sky) paper))
-               ((next) (qb-draw-pill tx ty tw th "Next (F2)" (qb-palette-color 'muted-ink) paper))
+               ((program) (qb-draw-pill tx ty tw th "Next (F2)" (qb-palette-color 'muted-ink) paper))
                ((save) (qb-draw-pill tx ty tw th "Save (Ctrl+S)" (qb-palette-color 'accent-sage) paper))
-               ((functions) (qb-draw-pill tx ty tw th "Functions (F3)" (qb-palette-color 'accent-plum) paper)))))
+               ((functions) (qb-draw-pill tx ty tw th "Functions (F3)" (qb-palette-color 'accent-plum) paper))
+               (else (apply player-draw-target (room-scheme-player st) t)))))
          (room-scheme-targets))))
 
     (define (room-scheme-draw st)
@@ -1482,12 +1515,13 @@
         (apply km/clear (qb-palette-color 'canvas-bg))
         (if (panel st)
             (draw-panel st)
-            (begin (draw-editor st) (draw-prompt st) (draw-message st) (draw-suggestions st)))
-        (draw-canvas st x header-height w ch)
+            (begin (draw-editor st) (draw-prompt st) (draw-failure st) (draw-message st) (draw-suggestions st)))
+        (apply km/rect x header-height w play-height (qb-palette-color 'panel-bg))
+        (draw-canvas st x canvas-top w ch)
         (draw-console st x con-top w (- ct con-top))
         (apply km/rect x ct w cheat-height (qb-palette-color 'panel-bg))
         (let ((cheat-w (- w functions-pill-w (* 3 pad))))
           (draw-label (fit-text "forward turn-right color" cheat-w) (+ x pad) (+ ct 8) (qb-palette-color 'muted-ink))
           (draw-label (fit-text "repeat note drum gate-add" cheat-w) (+ x pad) (+ ct 30) (qb-palette-color 'muted-ink)))
         (qb-draw-room-header "Code" (fit-text raw-sub max-sub-w) header-hint)
-        (draw-toolbar-pills)))))
+        (draw-toolbar-pills st)))))

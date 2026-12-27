@@ -4,8 +4,8 @@
 (define-library (quietbook function-catalog)
   (export function-categories function-catalog make-function-entry
           function-name function-aliases function-category function-args function-about function-example
-          function-call function-search function-values)
-  (import (scheme base) (scheme char))
+          function-call function-search function-values instrument-values)
+  (import (scheme base) (scheme char) (quietbook host))
   (begin
     ;; `args` are the names of the arguments, as strings that go into a call as they are. `about` is one sentence that a
     ;; 7-year-old can follow. `example` is a short program, or #f for a function the kid made.
@@ -62,9 +62,9 @@
        (draw "clear" '() '() "Wipes the drawing away and leaves the turtle where it is."
              "(forward 50)" "(clear)" "(dot 10)")
 
-       (sound "note" '() '("name" "beats") "Plays a note, such as c4, for as many beats as you say."
-              "(note 'c4 1)" "(note 'e4 1)" "(note 'g4 2)")
-       (sound "drum" '() '("name") "Plays a kick, snare, hihat, bongo, woodblock, or chime."
+       (sound "note" '() '("name" "beats") "Plays a note, such as c4, for some beats, on an instrument if you add one."
+              "(note 'c4 1)" "(note 'e4 1 'flute)" "(note 'g4 2 'guitar)")
+       (sound "drum" '() '("name") "Plays a drum, such as a kick, bongo, tom, clap, or cowbell."
               "(drum 'bongo)")
        (sound "say" '() '("words") "Says your words out loud."
               "(say \"Hello, turtle!\")")
@@ -158,8 +158,11 @@
          '("color" #\" "teal" "coral" "plum" "gold" "rose" "olive" "sage" "sky" "ochre" "terracotta" "indigo" "ink" "paper")
          (cons "note" (cons #\' (append (in-octaves '("c" "d" "e" "f" "g" "a" "b"))
                                         (in-octaves '("c#" "d#" "f#" "g#" "a#")))))
-         '("drum" #\' "kick" "snare" "hihat" "bongo" "woodblock" "chime")
+         (cons "drum" (cons #\' (qb/drums)))
          '("gate-add" #\" "INPUT" "LED" "AND" "OR" "NOT" "XOR" "NAND" "CLOCK" "DFF"))))
+
+    ;; The same for the third argument of `note`.
+    (define instrument-values (cons "note" (cons #\' (apply append (map cdr (qb/instruments))))))
 
     ;; A call with the argument names where the arguments go, such as "(forward steps)".
     (define (function-call entry)

@@ -4,6 +4,7 @@
 #include <komodo/km_engine.h>
 #include <math.h>
 #include <quietbook/qb_sandbox.h>
+#include <quietbook/qb_sfx.h>
 #include <simplogic/simplogic_kernel.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -17,6 +18,7 @@ static constexpr uint64_t MAX_EVENTS =
     3'000'000u; /* evaluator events per eval; at most about a second in a release build */
 static constexpr size_t MAX_NATIVES = 40u;
 static constexpr size_t MAX_FORMS   = 4096u; /* nested; the evaluator gives up at about 2000 */
+static constexpr size_t MAX_PASSES  = 512u;  /* nested repeats that are counted */
 /* Drawn before the program, during its trace, and after its trace is full. See kid_clear. */
 static constexpr size_t MAX_KEPT_DRAW = 2u * QB_SANDBOX_MAX_DRAW_OPS + QB_SANDBOX_MAX_STEPS;
 static constexpr size_t MAX_GATES     = 128u;     /* the kernel's own limit */
@@ -76,13 +78,21 @@ struct QbSandbox {
     int64_t               ticks;     /* since the last gate-reset! */
     QbSandboxStatus       status;
     size_t                step_count;
-    size_t                form_count; /* forms being evaluated now */
+    size_t                form_count;    /* forms being evaluated now */
+    size_t                pass_count;    /* repeats being done now */
+    bool                  native_failed; /* and nothing has happened since */
+    const char*           source;        /* while a program runs */
+    QbTurtlePose          turtle_before; /* where the turtle was when the last program began */
     QbTurtleOp            draw[MAX_KEPT_DRAW];
     QbSandboxAudioOp      audio[QB_SANDBOX_MAX_AUDIO_OPS];
     QbSandboxGateSnapshot snapshots[MAX_GATES];
-    QbSandboxStep         trace[QB_SANDBOX_MAX_STEPS];
-    size_t                trace_draw_first[QB_SANDBOX_MAX_STEPS]; /* draw_first after each step */
-    SummaSchemeSourceSpan forms[MAX_FORMS]; /* outermost first; start_line is 0 for a form with no span */
+    QbSandboxStep         trace[QB_SANDBOX_MAX_STEPS + 1u];            /* the last one is for a step that fails */
+    size_t                trace_draw_first[QB_SANDBOX_MAX_STEPS + 1u]; /* draw_first after each step */
+    SummaSchemeSourceSpan forms[MAX_FORMS];      /* outermost first; start_line is 0 for a form with no span */
+    size_t                form_steps[MAX_FORMS]; /* the number of the step that each form is, from 1, or 0 */
+    struct {
+        uint32_t pass, passes;
+    } passes[MAX_PASSES]; /* outermost first */
 };
 
 /* ── Arguments ───────────────────────────────────────────────────────────── */
@@ -313,35 +323,63 @@ static bool parse_pitch(const char* name, double* out) {
     return true;
 }
 
+/* Finds a name on one of the lists in qb_sfx.h, whatever its capitals. */
+static const char* find_sound(const char* wanted, const char* (*name_at)(size_t index)) {
+    const char* name = nullptr;
+    for (size_t i = 0u; wanted && (name = name_at(i)); ++i) {
+        if (strcasecmp(wanted, name) == 0)
+            return name;
+    }
+    return nullptr;
+}
+
+static bool unknown_sound(const Call* c, const char* what, const char* wanted, const char* (*name_at)(size_t index)) {
+    char   names[256] = {};
+    size_t used       = 0u;
+    for (size_t i = 0u; name_at(i) && used < sizeof(names); ++i) {
+        const char* const joint = i == 0u ? "" : name_at(i + 1u) ? ", " : ", or ";
+        used += (size_t)snprintf(names + used, sizeof(names) - used, "%s%s", joint, name_at(i));
+    }
+    return fail(c, "I don't know the %s %.20s. Try %s", what, wanted, names);
+}
+
 static bool kid_note(const Call* c) {
-    const char* const name  = text_of(&c->argv[0]);
-    double            pitch = 0.0;
-    double            beats = 0.5;
+    const char* const name       = text_of(&c->argv[0]);
+    const char*       instrument = "marimba";
+    double            pitch      = 0.0;
+    double            beats      = 0.5;
     if (!(name ? parse_pitch(name, &pitch) : number(&c->argv[0], &pitch)))
         return false;
     if (c->argc > 1u && !number(&c->argv[1], &beats))
         return false;
-    queue_audio(c->sb,
-                &(const QbSandboxAudioOp){.kind         = QB_SANDBOX_AUDIO_NOTE,
-                                          .name         = "marimba",
-                                          .midi_note    = (int)clamp(pitch, 0.0, 127.0),
-                                          .duration_sec = clamp(beats, 0.05, 4.0),
-                                          .volume       = VOLUME});
+    if (c->argc > 2u) {
+        const char* const wanted = text_of(&c->argv[2]);
+        if (!wanted)
+            return false;
+        instrument = find_sound(wanted, qb_sfx_instrument_name);
+        if (!instrument)
+            return unknown_sound(c, "instrument", wanted, qb_sfx_instrument_name);
+    }
+    QbSandboxAudioOp op = {.kind         = QB_SANDBOX_AUDIO_NOTE,
+                           .midi_note    = (int)clamp(pitch, 0.0, 127.0),
+                           .duration_sec = clamp(beats, 0.05, 4.0),
+                           .volume       = VOLUME};
+    snprintf(op.name, sizeof(op.name), "%s", instrument);
+    queue_audio(c->sb, &op);
     return true;
 }
 
 static bool kid_drum(const Call* c) {
-    static const char* const drums[] = {"kick", "snare", "hihat", "bongo", "woodblock", "chime"};
-    const char* const        name    = text_of(&c->argv[0]);
-    for (size_t i = 0u; name && i < sizeof(drums) / sizeof(drums[0]); ++i) {
-        if (strcasecmp(name, drums[i]) == 0) {
-            QbSandboxAudioOp op = {.kind = QB_SANDBOX_AUDIO_DRUM, .volume = VOLUME};
-            snprintf(op.name, sizeof(op.name), "%s", drums[i]);
-            queue_audio(c->sb, &op);
-            return true;
-        }
-    }
-    return fail(c, "The drums are kick, snare, hihat, bongo, woodblock, and chime. Try it like this: (drum 'kick)");
+    const char* const wanted = text_of(&c->argv[0]);
+    if (!wanted)
+        return false;
+    const char* const name = find_sound(wanted, qb_sfx_drum_name);
+    if (!name)
+        return unknown_sound(c, "drum", wanted, qb_sfx_drum_name);
+    QbSandboxAudioOp op = {.kind = QB_SANDBOX_AUDIO_DRUM, .volume = VOLUME};
+    snprintf(op.name, sizeof(op.name), "%s", name);
+    queue_audio(c->sb, &op);
+    return true;
 }
 
 static bool kid_say(const Call* c) {
@@ -522,6 +560,30 @@ static bool kid_random_between(const Call* c) {
     return true;
 }
 
+/* ── Repeats ─────────────────────────────────────────────────────────────── */
+
+/* (%pass i times) says that `repeat` begins pass i, counted from 0, and (%pass) that it is done. */
+static bool note_pass([[maybe_unused]] size_t       argc,
+                      const KmHostValue*            argv,
+                      [[maybe_unused]] KmHostValue* out,
+                      [[maybe_unused]] char*        err_buf,
+                      [[maybe_unused]] size_t       err_cap,
+                      void*                         userdata) {
+    QbSandbox* const sb    = userdata;
+    double           i     = 0.0;
+    double           times = 0.0;
+    if (argc != 2u || !number(&argv[0], &i) || !number(&argv[1], &times)) {
+        sb->pass_count -= sb->pass_count > 0u;
+        return true;
+    }
+    sb->pass_count += i <= 0.0;
+    if (sb->pass_count > 0u && sb->pass_count <= MAX_PASSES) {
+        sb->passes[sb->pass_count - 1u].pass   = (uint32_t)i + 1u;
+        sb->passes[sb->pass_count - 1u].passes = (uint32_t)ceil(clamp(times, 0.0, 512.0));
+    }
+    return true;
+}
+
 /* ── The kid's interpreter ───────────────────────────────────────────────── */
 
 static const KidNative NATIVES[] = {
@@ -546,7 +608,7 @@ static const KidNative NATIVES[] = {
     {"dot", kid_dot, 1u, 1u, "(dot 5)"},
     {"circle", kid_circle, 1u, 1u, "(circle 20)"},
     {"clear", kid_clear, 0u, 0u, "(clear)"},
-    {"note", kid_note, 1u, 2u, "(note 'c4) or (note 60 1)"},
+    {"note", kid_note, 1u, 3u, "(note 'c4) or (note 'c4 1 'flute)"},
     {"drum", kid_drum, 1u, 1u, "(drum 'kick)"},
     {"say", kid_say, 1u, 1u, "(say \"hello\")"},
     {"random-between", kid_random_between, 2u, 2u, "(random-between 1 10)"},
@@ -561,15 +623,20 @@ static const KidNative NATIVES[] = {
 static constexpr size_t NATIVE_COUNT = sizeof(NATIVES) / sizeof(NATIVES[0]);
 static_assert(NATIVE_COUNT <= MAX_NATIVES);
 
-/* `import` does nothing because every standard name is already there, and a real one would bring back the
+/* `repeat` keeps the real %pass, which BLOCKED then hides.
+ * `import` does nothing because every standard name is already there, and a real one would bring back the
  * procedures in BLOCKED. Closing the input port keeps (read-line) from waiting on the computer's stdin. */
 static const char PRELUDE[] =
-    "(define (repeat n thunk)"
-    "  (let loop ((i 0))"
-    "    (if (and (< i n) (< i 512))"
-    "        (begin (thunk) (loop (+ i 1)))"
-    "        (cond ((> n 512) \"That is a lot! I repeated it 512 times, which is the most I can do.\")"
-    "              ((< n 0) \"I can't repeat something less than 0 times, so I did nothing.\")))))"
+    "(define repeat"
+    "  (let ((note %pass))"
+    "    (define (repeat n thunk)"
+    "      (let loop ((i 0))"
+    "        (cond ((and (< i n) (< i 512)) (note i n) (thunk) (loop (+ i 1)))"
+    "              (else"
+    "               (if (> i 0) (note))"
+    "               (cond ((> n 512) \"That is a lot! I repeated it 512 times, which is the most I can do.\")"
+    "                     ((< n 0) \"I can't repeat something less than 0 times, so I did nothing.\"))))))"
+    "    repeat))"
     "(define-syntax import (syntax-rules () ((_ . sets) (if #f #f))))"
     "(define-syntax include (syntax-rules () ((_ . files) (load))))"
     "(define-syntax include-ci (syntax-rules () ((_ . files) (load))))"
@@ -578,6 +645,7 @@ static const char PRELUDE[] =
 
 /* Everything here reaches outside the sandbox or can recover something that does. The km/ natives go too. */
 static const char* const BLOCKED[] = {
+    "%pass",
     "%sandbox-env",
     "call-with-input-file",
     "call-with-output-file",
@@ -600,25 +668,53 @@ static const char* const BLOCKED[] = {
 
 /* ── The trace ───────────────────────────────────────────────────────────── */
 
+static QbTurtlePose pose_now(const QbSandbox* sb) {
+    const QbSandboxStatus* const st = &sb->status;
+    return (QbTurtlePose){.x = st->turtle_x, .y = st->turtle_y, .heading_deg = st->turtle_heading_deg};
+}
+
+/* The reader counts columns in bytes. This gives the column in characters of a byte in the program. */
+static uint32_t column_of(const QbSandbox* sb, uint32_t byte) {
+    uint32_t column = 1u;
+    for (uint32_t i = byte; i > 0u && sb->source[i - 1u] != '\n' && sb->source[i - 1u] != '\r'; --i)
+        column += ((unsigned char)sb->source[i - 1u] & 0xC0u) != 0x80u;
+    return column;
+}
+
+/* Fills in the next place in the trace with a step that has made nothing yet. */
+static QbSandboxStep* put_step(QbSandbox* sb, const SummaSchemeSourceSpan* span) {
+    sb->trace_draw_first[sb->step_count] = sb->draw_first;
+
+    QbSandboxStep* const step     = &sb->trace[sb->step_count++];
+    const bool           has_span = span->start_line > 0u;
+    const size_t         pass     = sb->pass_count < MAX_PASSES ? sb->pass_count : MAX_PASSES;
+
+    *step = (QbSandboxStep){
+        .has_span    = has_span,
+        .start_line  = span->start_line,
+        .start_col   = has_span ? column_of(sb, span->byte_start) : 0u,
+        .end_line    = span->end_line,
+        .end_col     = has_span ? column_of(sb, span->byte_end) : 0u,
+        .draw_start  = sb->draw_count,
+        .draw_end    = sb->draw_count,
+        .audio_start = sb->audio_count,
+        .audio_end   = sb->audio_count,
+        .logic_start = sb->logic_ops,
+        .logic_end   = sb->logic_ops,
+        .pass        = pass > 0u ? sb->passes[pass - 1u].pass : 0u,
+        .passes      = pass > 0u ? sb->passes[pass - 1u].passes : 0u,
+        .turtle      = pose_now(sb),
+    };
+    return step;
+}
+
 /* Adds a step that has made nothing yet, or returns null if the trace is full. */
 static QbSandboxStep* add_step(QbSandbox* sb, const SummaSchemeSourceSpan* span) {
     if (sb->step_count == QB_SANDBOX_MAX_STEPS) {
         sb->status.truncated_trace = true;
         return nullptr;
     }
-    sb->trace_draw_first[sb->step_count] = sb->draw_first;
-
-    QbSandboxStep* const step = &sb->trace[sb->step_count++];
-
-    step->has_span   = span->start_line > 0u;
-    step->start_line = span->start_line;
-    step->start_col  = span->start_col;
-    step->end_line   = span->end_line;
-    step->end_col    = span->end_col;
-    step->draw_start = step->draw_end = sb->draw_count;
-    step->audio_start = step->audio_end = sb->audio_count;
-    step->logic_start = step->logic_end = sb->logic_ops;
-    return step;
+    return put_step(sb, span);
 }
 
 /* The innermost form that is in this program's text. The call itself may be in the prelude, or in a procedure that
@@ -630,6 +726,15 @@ static const SummaSchemeSourceSpan* current_span(const QbSandbox* sb) {
             return &sb->forms[i - 1u];
     }
     return &none;
+}
+
+/* Ends the trace of a program that failed with the form that did not work, unless that is the last step already. */
+static void add_failing_step(QbSandbox* sb) {
+    const size_t depth = sb->form_count;
+    if (sb->step_count == 0u || !sb->native_failed) {
+        if (depth == 0u || sb->form_steps[depth - 1u] == 0u || sb->form_steps[depth - 1u] != sb->step_count)
+            (void)put_step(sb, current_span(sb));
+    }
 }
 
 /* The first word of a form such as (define x 1), or an empty string. */
@@ -663,18 +768,41 @@ static void trace_inner_defines(QbSandbox* sb, const SummaSchemeDebugContext* db
     }
 }
 
+/* The answer that a branch label from the evaluator stands for. */
+static QbSandboxAnswer answer_of(const char* label) {
+    static const char* const yes[] = {"if:then", "when:taken", "unless:skipped"};
+    static const char* const no[]  = {"if:else", "if:none", "when:skipped", "unless:taken", "cond:else", "cond:none"};
+    for (size_t i = 0u; i < sizeof(yes) / sizeof(yes[0]); ++i) {
+        if (strcmp(label, yes[i]) == 0)
+            return QB_SANDBOX_ANSWER_YES;
+    }
+    for (size_t i = 0u; i < sizeof(no) / sizeof(no[0]); ++i) {
+        if (strcmp(label, no[i]) == 0)
+            return QB_SANDBOX_ANSWER_NO;
+    }
+    return strncmp(label, "cond:#", 6u) == 0 ? QB_SANDBOX_ANSWER_YES : QB_SANDBOX_ANSWER_NONE;
+}
+
 static void on_event(SummaSchemeDebugContext* dbg, const SummaSchemeDebugEvent* event, void* userdata) {
     QbSandbox* const sb = userdata;
     if (++sb->events > MAX_EVENTS)
         summa_scheme_debug_request_abort(dbg);
+    sb->native_failed = false;
     switch (event->kind) {
     case SUMMA_SCHEME_DBG_BEFORE_FORM:
+        if (event->depth == 0u)
+            sb->pass_count = 0u; /* the last form may have left a repeat early */
         sb->form_count = event->depth < MAX_FORMS ? event->depth + 1u : MAX_FORMS;
         if (event->depth < MAX_FORMS)
             sb->forms[event->depth] = event->has_span ? event->span : (SummaSchemeSourceSpan){};
         /* The prelude has no spans, and neither do procedures from an earlier program. */
-        if (event->has_span && is_step_form(event->form))
-            (void)add_step(sb, &event->span);
+        const bool added = event->has_span && is_step_form(event->form) && add_step(sb, &event->span);
+        if (event->depth < MAX_FORMS)
+            sb->form_steps[event->depth] = added ? sb->step_count : 0u;
+        break;
+    case SUMMA_SCHEME_DBG_BRANCH: /* one level inside its form */
+        if (event->label && event->depth > 0u && event->depth <= MAX_FORMS && sb->form_steps[event->depth - 1u] > 0u)
+            sb->trace[sb->form_steps[event->depth - 1u] - 1u].answer = answer_of(event->label);
         break;
     case SUMMA_SCHEME_DBG_AFTER_FORM:
         sb->form_count = event->depth < MAX_FORMS ? event->depth : MAX_FORMS;
@@ -703,10 +831,12 @@ call_native(size_t argc, const KmHostValue* argv, KmHostValue* out, char* err_bu
         step->draw_end                            = sb->draw_count;
         step->audio_end                           = sb->audio_count;
         step->logic_end                           = sb->logic_ops;
+        step->turtle                              = pose_now(sb);
         sb->trace_draw_first[sb->step_count - 1u] = sb->draw_first;
     }
     if (ok)
         return true;
+    sb->native_failed = step != nullptr;
     return err_buf[0] != '\0' ? false : fail(&call, "Try it like this: %s", def->usage);
 }
 
@@ -752,6 +882,7 @@ static bool reset_cart(QbSandbox* sb) {
     SummaSchemeEnvironment env      = nullptr;
     char                   err[256] = {};
     ok                              = ok && km_cartridge_define_native(cart, "%sandbox-env", take_env, &env);
+    ok                              = ok && km_cartridge_define_native(cart, "%pass", note_pass, sb);
     ok                              = ok && km_cartridge_load_cstr(cart, PRELUDE, err, sizeof(err));
     ok = ok && km_cartridge_load_cstr(cart, "(%sandbox-env (lambda () 0))", err, sizeof(err));
     ok = ok && env;
@@ -820,6 +951,8 @@ bool qb_sandbox_reset(QbSandbox* sb) {
     sb->audio_count = 0u;
     sb->step_count  = 0u;
     sb->status      = (QbSandboxStatus){.ok = true, .turtle_heading_deg = HEADING_UP, .pen_down = true};
+
+    sb->turtle_before = pose_now(sb);
     return true;
 }
 
@@ -848,6 +981,10 @@ bool qb_sandbox_eval(QbSandbox* sb, const char* source, bool clear_audio_first) 
     sb->events                = 0u;
     sb->step_count            = 0u;
     sb->form_count            = 0u;
+    sb->pass_count            = 0u;
+    sb->native_failed         = false;
+    sb->source                = source;
+    sb->turtle_before         = pose_now(sb);
     st->truncated_trace       = false;
     /* The last program's steps are gone, so nothing can ask for what it cleared. */
     sb->draw_count -= sb->draw_first;
@@ -888,6 +1025,9 @@ bool qb_sandbox_eval(QbSandbox* sb, const char* source, bool clear_audio_first) 
         snprintf(st->error_text, sizeof(st->error_text), "This program ran for too long, so I stopped it");
     else
         snprintf(st->error_text, sizeof(st->error_text), "%s", error.message);
+    if (!st->ok)
+        add_failing_step(sb);
+    sb->source = nullptr;
     summa_scheme_value_free(&value);
     summa_scheme_debug_context_free(dbg);
 
@@ -912,6 +1052,12 @@ const QbTurtleOp* qb_sandbox_turtle_ops_at(const QbSandbox* sb, size_t steps, si
     if (out_count)
         *out_count = !sb ? 0u : n > 0u ? sb->trace[n - 1u].draw_end - first : sb->draw_before;
     return sb ? sb->draw + first : nullptr;
+}
+
+QbTurtlePose qb_sandbox_turtle_at(const QbSandbox* sb, size_t steps) {
+    if (!sb)
+        return (QbTurtlePose){.heading_deg = HEADING_UP};
+    return steps >= sb->step_count ? pose_now(sb) : steps > 0u ? sb->trace[steps - 1u].turtle : sb->turtle_before;
 }
 
 const QbSandboxStep* qb_sandbox_steps(const QbSandbox* sb, size_t* out_count) {

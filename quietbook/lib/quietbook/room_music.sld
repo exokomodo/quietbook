@@ -1,9 +1,11 @@
 ;;; (quietbook room-music) — a keyboard with no wrong notes, drums, a looper, and No-Screen Music.
 (define-library (quietbook room-music)
   (export room-music-init room-music-update! room-music-draw room-music-state-summary room-music-set-no-screen!
-          room-music-message-strength room-music-sounds room-music-targets music-key->midi music-key->drum)
+          room-music-message-strength room-music-sounds room-music-targets room-music-picker-targets
+          room-music-close-picker! music-key->midi music-key->drum)
   (import (scheme base) (scheme char) (scheme cxr)
-          (quietbook komodo) (quietbook host) (quietbook theme) (quietbook input))
+          (quietbook komodo) (quietbook host) (quietbook theme) (quietbook input)
+          (quietbook instrument-pictures))
   (begin
     ;;; The keyboard
 
@@ -13,7 +15,7 @@
         ("asdfghjkl" 64 67 69 72 74 76 79 81 84)
         ("zxcvbnm" 60 62 64 67 69 72 74)))
     (define key-notes (apply append (map (lambda (row) (map cons (string->list (car row)) (cdr row))) rows)))
-    (define key-drums (map cons (string->list "12345") '("kick" "snare" "hihat" "bongo" "chime")))
+    (define key-drums (map cons (string->list "1234567890") (qb/drums)))
 
     ;; `key` is a character or a key code. These return #f for any other key.
     (define (lookup key table)
@@ -23,6 +25,13 @@
         (let ((entry (assv ch table))) (and entry (cdr entry)))))
     (define (music-key->midi key) (lookup key key-notes))
     (define (music-key->drum key) (lookup key key-drums))
+
+    ;; Every note that the keys play, once.
+    (define key-midis
+      (let loop ((notes (map cdr key-notes)) (seen '()))
+        (cond ((null? notes) (reverse seen))
+              ((memv (car notes) seen) (loop (cdr notes) seen))
+              (else (loop (cdr notes) (cons (car notes) seen))))))
 
     (define playable-keys (map car (append key-notes key-drums)))
 
@@ -38,8 +47,11 @@
     ;; `waiting` holds events rounded up to the next step. They were just heard, so they skip that step once.
     ;; `sounds` is what the last update started. `blooms` is a list of (key . age in seconds).
     ;; `message-age` is how many seconds ago the No-Screen message was last called up.
+    ;; `picked` is the instrument that the picker points at, or #f while it is closed.
+    ;; `unmade` holds the notes of the instrument that are still to be made ahead of time.
     (define-record-type <music>
-      (make-music mode instrument recording? bpm position last-step events waiting sounds blooms message-age)
+      (make-music mode instrument recording? bpm position last-step events waiting sounds blooms message-age
+                  picked unmade)
       music?
       (mode mode set-mode!)
       (instrument instrument set-instrument!)
@@ -51,9 +63,11 @@
       (waiting waiting set-waiting!)
       (sounds room-music-sounds set-sounds!)
       (blooms blooms set-blooms!)
-      (message-age message-age set-message-age!))
+      (message-age message-age set-message-age!)
+      (picked picked set-picked!)
+      (unmade unmade set-unmade!))
 
-    (define (room-music-init) (make-music 'play "marimba" #f 100 0.0 0 '() '() '() '() 0))
+    (define (room-music-init) (make-music 'play "marimba" #f 100 0.0 0 '() '() '() '() 0 #f key-midis))
 
     (define message-seconds 4)
     (define fade-seconds 1)
@@ -74,6 +88,7 @@
         (loop-event-count . ,(event-count state))
         (beat . ,(last-step state))
         (bpm . ,(bpm state))
+        (picker . ,(picked state))
         (no-screen? . ,(no-screen? state))
         (resting . ,(let ((strength (room-music-message-strength state)))
                       (cond ((not (no-screen? state)) #f)
@@ -83,6 +98,7 @@
 
     (define (change-mode! state new-mode)
       (set-mode! state new-mode)
+      (set-picked! state #f)
       (set-blooms! state '()))
 
     ;; Turning it on when it is already on shows the message again.
@@ -90,20 +106,26 @@
       (cond (enabled? (change-mode! state 'no-screen) (set-message-age! state 0))
             ((no-screen? state) (change-mode! state 'play))))
 
-    ;; The item after `item`, going around.
-    (define (next-in cycle item)
-      (let ((rest (cdr (member item cycle)))) (if (null? rest) (car cycle) (car rest))))
-
     ;;; Sound
 
     (define (add-sound! state sound) (set-sounds! state (append (room-music-sounds state) (list sound))))
+
+    (define note-seconds 0.5)
+    (define (play-note! state voice midi)
+      (qb/sfx-note! voice midi note-seconds 0.5)
+      (add-sound! state (list 'note voice midi)))
+
+    ;; Makes one note of the instrument ahead of time. One in each frame is quick enough to go unnoticed.
+    (define (make-next-note! state)
+      (unless (null? (unmade state))
+        (qb/sfx-prepare! (instrument state) (car (unmade state)) note-seconds)
+        (set-unmade! state (cdr (unmade state)))))
 
     ;; Plays a key and starts its bloom. `voice` is the instrument, or #f for a drum.
     (define (play! state key voice)
       (if voice
           (let ((midi (music-key->midi key)))
-            (qb/sfx-note! voice midi 0.5 0.5)
-            (add-sound! state (list 'note voice midi)))
+            (play-note! state voice midi))
           (let ((drum (music-key->drum key)))
             (qb/sfx-drum! drum 0.5)
             (add-sound! state (list 'drum drum))))
@@ -158,9 +180,6 @@
              (car targets))
             (else (target-at (cdr targets) x y))))
 
-    (define (cycle-instrument! state)
-      (set-instrument! state (next-in '("marimba" "bell" "synth") (instrument state))))
-
     (define (toggle-recording! state)
       (set-recording! state (not (recording? state))))
 
@@ -173,6 +192,74 @@
 
     (define (mouse-click)
       (and (km/mouse-pressed? 0) (cons (km/mouse-x) (km/mouse-y))))
+
+    ;;; The instrument picker
+
+    (define groups (qb/instruments)) ; a list of (title instrument ...)
+    (define picker-columns (apply max (map (lambda (group) (length (cdr group))) groups)))
+    (define picker-label-h 22)
+
+    (define (picker-row-height) (/ (- (grid-top) 56) (length groups)))
+
+    ;; Clickable instruments as (x y width height name), a row for each group. Shared with draw-picker.
+    (define (picker-rows)
+      (let* ((row-h (picker-row-height))
+             (tile-w (min 200 (/ (- (km/width) 32) picker-columns)))
+             (left (/ (- (km/width) (* tile-w picker-columns)) 2)))
+        (let next-row ((rest groups) (y (+ 52 picker-label-h)))
+          (if (null? rest)
+              '()
+              (cons (let next-tile ((names (cdar rest)) (x left))
+                      (if (null? names)
+                          '()
+                          (cons (list x y (- tile-w 8) (- row-h picker-label-h 4) (car names))
+                                (next-tile (cdr names) (+ x tile-w)))))
+                    (next-row (cdr rest) (+ y row-h)))))))
+
+    (define (room-music-picker-targets state)
+      (if (picked state) (apply append (picker-rows)) '()))
+
+    ;; Returns whether it was open.
+    (define (room-music-close-picker! state)
+      (let ((open? (picked state)))
+        (set-picked! state #f)
+        (and open? #t)))
+
+    ;; Where the picker points, as (row . column).
+    (define (picked-place state)
+      (let next-row ((rest groups) (row 0))
+        (let ((found (member (picked state) (cdar rest))))
+          (if found
+              (cons row (- (length (cdar rest)) (length found)))
+              (next-row (cdr rest) (+ row 1))))))
+
+    ;; Left and Right go on into the next group. Up and Down stay in the column if the group has one there.
+    (define (move-picked! state across down)
+      (let* ((place (picked-place state)) (row (car place)) (column (+ (cdr place) across)) (to (+ row down)))
+        (define (point-at! row column)
+          (when (< -1 row (length groups))
+            (let ((names (cdr (list-ref groups row))))
+              (set-picked! state (list-ref names (max 0 (min column (- (length names) 1))))))))
+        (cond ((< column 0) (point-at! (- row 1) picker-columns))
+              ((and (= down 0) (>= column (length (cdr (list-ref groups row))))) (point-at! (+ row 1) 0))
+              (else (point-at! to column)))))
+
+    ;; The sample is not a key, so it has no bloom and the looper does not record it.
+    (define (choose-instrument! state name)
+      (set-instrument! state name)
+      (set-unmade! state key-midis)
+      (set-picked! state #f)
+      (play-note! state name 72))
+
+    (define (use-picker! state pressed? click)
+      (let ((target (and click (target-at (room-music-picker-targets state) (car click) (cdr click)))))
+        (when (pressed? key-left) (move-picked! state -1 0))
+        (when (pressed? key-right) (move-picked! state 1 0))
+        (when (pressed? key-up) (move-picked! state 0 -1))
+        (when (pressed? key-down) (move-picked! state 0 1))
+        (cond (target (choose-instrument! state (list-ref target 4)))
+              ((pressed? key-enter) (choose-instrument! state (picked state)))
+              ((or (pressed? key-escape) (pressed? key-f2)) (room-music-close-picker! state)))))
 
     ;;; The looper
 
@@ -227,6 +314,12 @@
       (advance! state dt)
       (when (no-screen? state)
         (set-message-age! state (if (or click (silent-key? pressed?)) 0 (+ (message-age state) (max 0 dt)))))
+      (make-next-note! state)
+      (if (picked state)
+          (use-picker! state pressed? click)
+          (use-keys! state pressed? click)))
+
+    (define (use-keys! state pressed? click)
       (let* ((target (and click
                           (not (no-screen? state))
                           (target-at (room-music-targets) (car click) (cdr click))))
@@ -236,9 +329,10 @@
         (when (or (pressed? 93) (eq? action 'bpm-up)) (adjust-bpm! state 10))    ; ]
         (for-each (lambda (key) (press-key! state key))
                   (pressed-in playable-keys pressed?))
-        ;; After the notes, so that they keep the instrument that was on show when they were pressed.
-        (when (or (pressed? key-f2) (eq? action 'instrument)) (cycle-instrument! state))
-        (when (or (pressed? key-backspace) (eq? action 'clear)) (clear-loop! state))))
+        (when (or (pressed? key-backspace) (eq? action 'clear)) (clear-loop! state))
+        ;; There is nothing to see in the dark.
+        (when (and (or (pressed? key-f2) (eq? action 'instrument)) (not (no-screen? state)))
+          (set-picked! state (instrument state)))))
 
     ;;; Drawing
 
@@ -251,7 +345,7 @@
              (lambda (keys y indent)
                (let loop ((keys (string->list keys)) (x indent))
                  (if (null? keys) '() (cons (cons (car keys) (cons x y)) (loop (cdr keys) (+ x 0.09))))))))
-        (append (place-row "12345" 0.14 0.08)
+        (append (place-row "1234567890" 0.14 0.08)
                 (place-row "qwertyuiop" 0.38 0.1)
                 (place-row "asdfghjkl" 0.62 0.13)
                 (place-row "zxcvbnm" 0.86 0.17))))
@@ -314,6 +408,26 @@
                 (qb-draw-pill x y w h "Clear" (qb-palette-color 'muted-ink) paper)))))
          (room-music-targets))))
 
+    (define (draw-picker state)
+      (let ((ink (qb-palette-color 'ink)) (top 48))
+        (apply km/rect 0 top (km/width) (- (grid-top) top) (qb-palette-color 'canvas-bg))
+        (for-each
+         (lambda (group tiles)
+           (let ((x (car (car tiles))) (y (cadr (car tiles))))
+             (apply km/text (car group) x (- y 17) 2 (qb-palette-color 'muted-ink))
+             (for-each
+              (lambda (tile)
+                (let* ((x (car tile)) (y (cadr tile)) (w (list-ref tile 2)) (h (list-ref tile 3)) (name (list-ref tile 4))
+                       (picked? (string=? name (picked state)))
+                       (scale (min 2 (/ (- w 8) (* 6 (string-length name))) (/ h 28)))
+                       (size (min (- w 12) (- h (* 8 scale) 14))))
+                  (apply km/rect x y w h (qb-palette-color (if (string=? name (instrument state)) 'panel-border 'panel-bg)))
+                  (draw-instrument-picture name (+ x (/ (- w size) 2)) (+ y 5) size)
+                  (qb-draw-centered name (+ x (/ w 2)) (- (+ y h) (* 7 scale) 7) scale ink)
+                  (when picked? (apply km/rect-lines x y w h 4 (qb-palette-color 'accent-teal)))))
+              tiles)))
+         groups (picker-rows))))
+
     (define dark '(10 10 12 255))
     (define moonlight '(196 190 168))
 
@@ -346,5 +460,9 @@
             (apply km/clear paper)
             (for-each draw-bloom (reverse (blooms state)))
             (draw-grid state)
-            (qb-draw-room-header "Music" "Play" "F2: sound  Space: record  Esc: rooms")
-            (draw-controls state paper))))))
+            (cond ((picked state)
+                   (draw-picker state)
+                   (qb-draw-room-header "Music" "Instruments" "Arrows: look  Enter: choose  Esc: close"))
+                  (else
+                   (qb-draw-room-header "Music" "Play" "F2: instruments  Space: record  Esc: rooms")
+                   (draw-controls state paper))))))))
