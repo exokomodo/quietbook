@@ -7,10 +7,11 @@
           room-scheme-tokens room-scheme-undefined-spans room-scheme-undef-hint room-scheme-repl-tokens
           room-scheme-repl-cursor room-scheme-selection room-scheme-editor-scroll room-scheme-console-scroll
           room-scheme-targets
+          room-scheme-close-functions! room-scheme-functions room-scheme-function room-scheme-functions-targets
           scheme-starters scheme-find-matching-paren scheme-friendly-error)
   (import (scheme base) (scheme inexact)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input)
-          (quietbook scheme-syntax))
+          (quietbook scheme-syntax) (quietbook function-catalog))
   (begin
     (define header-height 48)
     (define pad 12)
@@ -291,11 +292,12 @@
     ;; `outcome` is the last (qb/sandbox-result), or #f, and `ops` and `gates` are what it left behind.
     ;; `seen` is the number of the last program that finished, while `running?` is waiting for a later one.
     ;; Syntax tokens and undefined-symbol spans are cached against the buffer line vectors via `eq?`.
+    ;; `panel` is the open Functions panel, or #f.
     (define-record-type <studio>
       (make-studio profile title editor others match focus prompt history recalled running? seen outcome ops gates
                    shortcut? message message-time
                    cached-lines editor-tokens undef-spans cached-repl-lines repl-tokens
-                   sel-anchor dragging? drag-skip editor-scrolled? console-scroll)
+                   sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel)
       studio?
       (profile profile)
       (title room-scheme-title set-title!)
@@ -323,7 +325,8 @@
       (dragging? dragging? set-dragging?!)
       (drag-skip drag-skip set-drag-skip!)
       (editor-scrolled? editor-scrolled? set-editor-scrolled?!)
-      (console-scroll room-scheme-console-scroll set-console-scroll!))
+      (console-scroll room-scheme-console-scroll set-console-scroll!)
+      (panel panel set-panel!))
 
     (define (sync-editor-cache! st)
       (let ((cur (lines (editor st))))
@@ -345,7 +348,7 @@
              (st (make-studio (if (pair? profile) (car profile) "explorer")
                               (car first) (text->buffer (cdr first)) (cdr scheme-starters) #f 'editor (text->buffer "")
                               '() 0 #f 0 #f '() '() #f #f 0
-                              #f '() '() #f '() #f #f 0 #f 0)))
+                              #f '() '() #f '() #f #f 0 #f 0 #f)))
         (sync-editor-cache! st)
         (sync-repl-cache! st)
         st))
@@ -467,6 +470,7 @@
       (set-editor! st (text->buffer code))
       (set-others! st others)
       (set-focus! st 'editor)
+      (set-panel! st #f)
       (clear-selection! st)
       (set-dragging?! st #f)
       (set-editor-scrolled?! st #f)
@@ -504,6 +508,111 @@
         (unless (= n (recalled st))
           (set-recalled! st n)
           (set-prompt-text! st (if (= n 0) "" (list-ref history (- n 1)))))))
+
+    ;;; The Functions panel
+
+    ;; It covers the editor and the prompt. `mine` holds the entries for the functions that the open program makes. A
+    ;; `query` that is not empty looks in every category. `shown` is the list that fits, and `chosen` is an index in it.
+    (define-record-type <panel>
+      (make-panel mine category query shown chosen top)
+      panel?
+      (mine panel-mine)
+      (category panel-category set-panel-category!)
+      (query panel-query set-panel-query!)
+      (shown panel-shown set-panel-shown!)
+      (chosen panel-chosen set-panel-chosen!)
+      (top panel-top set-panel-top!))
+
+    (define panel-categories (append function-categories '("Mine")))
+
+    (define (show! p category query)
+      (let ((entries (append (panel-mine p) function-catalog)))
+        (set-panel-category! p category)
+        (set-panel-query! p query)
+        (set-panel-shown! p (if (blank? query)
+                                (let loop ((entries entries))
+                                  (cond ((null? entries) '())
+                                        ((string=? category (function-category (car entries)))
+                                         (cons (car entries) (loop (cdr entries))))
+                                        (else (loop (cdr entries)))))
+                                (function-search entries query)))
+        (set-panel-chosen! p 0)
+        (set-panel-top! p 0)))
+
+    (define (toggle-panel! st)
+      (if (panel st)
+          (set-panel! st #f)
+          (let ((p (make-panel (map (lambda (made)
+                                      (make-function-entry (car made) '() "Mine" (cdr made)
+                                                           "You made this one in your program." #f))
+                                    (scheme-defined-functions (room-scheme-lines st)))
+                               "" "" '() 0 0)))
+            (show! p (car panel-categories) "")
+            (set-dragging?! st #f)
+            (set-panel! st p))))
+
+    ;; Returns whether it was open. The shell calls this for Esc.
+    (define (room-scheme-close-functions! st)
+      (and (panel st) (begin (set-panel! st #f) #t)))
+
+    ;; The names in the open panel's list, or #f.
+    (define (room-scheme-functions st) (and (panel st) (map function-name (panel-shown (panel st)))))
+
+    ;; The entry chosen in the open panel, or #f.
+    (define (room-scheme-function st)
+      (let ((p (panel st)))
+        (and p (pair? (panel-shown p)) (list-ref (panel-shown p) (panel-chosen p)))))
+
+    (define (choose-entry! p i)
+      (let ((i (clamp i 0 (max 0 (- (length (panel-shown p)) 1)))))
+        (set-panel-chosen! p i)
+        (set-panel-top! p (clamp (panel-top p) (max 0 (- i (panel-rows) -1)) i))))
+
+    (define (scroll-panel! p scroll-y)
+      (let ((steps (max 1 (exact (round (* 3 (abs scroll-y)))))))
+        (set-panel-top! p (clamp (+ (panel-top p) (if (> scroll-y 0) (- steps) steps))
+                                 0 (max 0 (- (length (panel-shown p)) (panel-rows)))))))
+
+    (define (next-category! p step)
+      (let loop ((names panel-categories) (i 0))
+        (if (string=? (car names) (panel-category p))
+            (show! p (list-ref panel-categories (modulo (+ i step) (length panel-categories))) "")
+            (loop (cdr names) (+ i 1)))))
+
+    ;; Puts a call where the cursor was. In the editor, its first argument is selected, so that typing replaces it.
+    (define (insert-function! st)
+      (let ((entry (room-scheme-function st)))
+        (when entry
+          (set-panel! st #f)
+          (if (eq? (room-scheme-focus st) 'repl)
+              (insert! (prompt st) (function-call entry))
+              (let ((b (editor st)) (args (function-args entry)))
+                (delete-selection! st)
+                (clear-selection! st)
+                (let ((start (+ (col b) 2 (string-length (function-name entry)))))
+                  (insert! b (function-call entry))
+                  (when (pair? args)
+                    (set-sel-anchor! st (cons (row b) start))
+                    (move! b (row b) (+ start (string-length (car args))))))
+                (set-editor-scrolled?! st #f))))))
+
+    ;; Runs the example by itself, as a fresh program.
+    (define (try-function! st)
+      (let ((entry (room-scheme-function st)))
+        (when (and entry (function-example entry)) (run! st (function-example entry) #t))))
+
+    (define (update-panel! st sticky pressed? text)
+      (let* ((p (panel st)) (query (panel-query p)) (typed (typed-text sticky text)))
+        (when (pressed? key-up) (choose-entry! p (- (panel-chosen p) 1)))
+        (when (pressed? key-down) (choose-entry! p (+ (panel-chosen p) 1)))
+        (when (pressed? key-left) (next-category! p -1))
+        (when (pressed? key-right) (next-category! p 1))
+        (when (and (pressed? key-backspace) (not (string=? query "")))
+          (show! p (panel-category p) (string-copy query 0 (- (string-length query) 1))))
+        (unless (string=? typed "")
+          (show! p (panel-category p) (string-append (panel-query p) typed)))
+        (cond ((pressed? key-tab) (try-function! st))
+              ((pressed? key-enter) (insert-function! st)))))
 
     ;;; One frame
 
@@ -604,14 +713,20 @@
             (scroll-y (list-ref mouse 5)))
         (cond
          (left-pressed?
-          (let ((target (target-at (room-scheme-targets) mx my)))
+          (let ((target (target-at (append (room-scheme-targets) (room-scheme-functions-targets st)) mx my)))
             (cond
              (target
               (set-dragging?! st #f)
               (case (list-ref target 4)
                 ((run) (run-editor! st))
                 ((next) (next-program! st))
-                ((save) (save! st))))
+                ((save) (save! st))
+                ((functions) (toggle-panel! st))
+                ((category) (show! (panel st) (list-ref target 5) ""))
+                ((entry) (choose-entry! (panel st) (list-ref target 5)))
+                ((insert) (insert-function! st))
+                ((try) (try-function! st))))
+             ((panel st) #f)
              ((editor-hit? mx my)
               (set-focus! st 'editor)
               (let* ((skip (skip-for (editor st) (editor-cols)))
@@ -638,7 +753,8 @@
             (when (equal? (sel-anchor st) (room-scheme-cursor st))
               (clear-selection! st)))))
         (unless (= scroll-y 0)
-          (cond ((editor-hit? mx my) (scroll-editor! st scroll-y))
+          (cond ((and (panel st) (< mx (left-width))) (scroll-panel! (panel st) scroll-y))
+                ((editor-hit? mx my) (scroll-editor! st scroll-y))
                 ((console-hit? mx my) (scroll-console! st scroll-y))))))
 
     ;; `sticky` must already be updated for this frame. Tests can pass the key codes pressed this frame, the key codes
@@ -671,6 +787,8 @@
         (when (<= mods mod-shift) ; no Ctrl, Alt, or Gui
           (cond ((pressed? key-f5) (run-editor! st))
                 ((pressed? key-f2) (next-program! st))
+                ((pressed? key-f3) (toggle-panel! st))
+                ((panel st) (update-panel! st sticky pressed? text))
                 ((pressed? key-tab)
                  (clear-selection! st)
                  (set-dragging?! st #f)
@@ -690,7 +808,13 @@
                      " focus=" (symbol->string (room-scheme-focus st))
                      " lines=" (number->string (vector-length (lines (editor st))))
                      " repl=" (number->string (length (room-scheme-repl-history st)))
-                     " last-ok=" (cond ((not (outcome st)) "none") ((get (outcome st) 'ok?) "#t") (else "#f"))))
+                     " last-ok=" (cond ((not (outcome st)) "none") ((get (outcome st) 'ok?) "#t") (else "#f"))
+                     (if (panel st)
+                         (string-append " functions=" (panel-category (panel st))
+                                        " find=" (panel-query (panel st))
+                                        " chosen=" (let ((entry (room-scheme-function st)))
+                                                     (if entry (function-name entry) "none")))
+                         "")))
 
     ;;; The console
 
@@ -796,10 +920,11 @@
     (define run-pill-w 108)
     (define next-pill-w 120)
     (define save-pill-w 168)
+    (define functions-pill-w 188)
 
     (define (text-width text scale) (* scale (max 0 (- (* 6 (string-length text)) 1))))
 
-    ;; Clickable toolbar pills as (x y w h action), shared between drawing and hit-testing.
+    ;; Clickable pills as (x y w h action), shared between drawing and hit-testing.
     (define (room-scheme-targets)
       (let* ((right (- (km/width) 16 (text-width header-hint 2) 14))
              (save-x (- right save-pill-w))
@@ -807,7 +932,37 @@
              (run-x (- next-x pill-gap run-pill-w)))
         (list (list run-x pill-y run-pill-w pill-h 'run)
               (list next-x pill-y next-pill-w pill-h 'next)
-              (list save-x pill-y save-pill-w pill-h 'save))))
+              (list save-x pill-y save-pill-w pill-h 'save)
+              (list (- (km/width) pad functions-pill-w) (+ (cheat-top) (/ (- cheat-height pill-h) 2))
+                    functions-pill-w pill-h 'functions))))
+
+    ;; The Functions panel, from the top: the search box, the categories beside the list, and the chosen function.
+    (define panel-row 28)
+    (define panel-find-y (+ header-height pad))
+    (define panel-list-y (+ panel-find-y pill-h pad))
+    (define panel-list-x 240)
+    (define panel-about-height 274)
+    (define (panel-about-y) (- (km/height) panel-about-height))
+    (define (panel-rows) (max 1 (quotient (- (panel-about-y) panel-list-y pad) panel-row)))
+
+    ;; What can be clicked in the open panel, as (x y w h action [value]).
+    (define (room-scheme-functions-targets st)
+      (define (rows x w action values)
+        (let loop ((values values) (y panel-list-y))
+          (if (null? values)
+              '()
+              (cons (list x y w panel-row action (car values)) (loop (cdr values) (+ y panel-row))))))
+      (define (indexes from to) (if (< from to) (cons from (indexes (+ from 1) to)) '()))
+      (let ((p (panel st)) (entry (room-scheme-function st)) (y (- (km/height) pad pill-h)))
+        (if (not p)
+            '()
+            (append
+             (list (list (- (left-width) pad 156) panel-find-y 156 pill-h 'functions))
+             (rows pad (- panel-list-x (* 2 pad)) 'category panel-categories)
+             (rows panel-list-x (- (left-width) panel-list-x pad) 'entry
+                   (indexes (panel-top p) (min (length (panel-shown p)) (+ (panel-top p) (panel-rows)))))
+             (if entry (list (list pad y 196 pill-h 'insert)) '())
+             (if (and entry (function-example entry)) (list (list (+ pad 196 pill-gap) y 172 pill-h 'try)) '())))))
 
     (define (target-at targets x y)
       (cond ((null? targets) #f)
@@ -929,6 +1084,68 @@
         (when (eq? (room-scheme-focus st) 'repl) (draw-caret (+ x (* char-width (- (col b) skip))) y))
         (draw-frame 0 top (left-width) (prompt-height) (eq? (room-scheme-focus st) 'repl))))
 
+    (define (draw-panel st)
+      (let* ((p (panel st))
+             (entry (room-scheme-function st))
+             (w (left-width))
+             (cols (columns (- w (* 2 pad))))
+             (ink (qb-palette-color 'ink))
+             (muted (qb-palette-color 'muted-ink))
+             (paper (qb-palette-color 'canvas-bg))
+             (searching? (not (blank? (panel-query p))))
+             (find-x (+ pad (* 6 char-width)))
+             (find-w (- w find-x 156 (* 2 pad)))
+             (query (let* ((text (panel-query p)) (n (string-length text)))
+                      (string-copy text (max 0 (- n (columns (- find-w 18)))))))
+             (about-y (panel-about-y)))
+        ;; One row of text, or a list of them, in order down the page. Returns the next y.
+        (define (put-rows rows x y color)
+          (if (null? rows)
+              y
+              (begin (draw-label (car rows) x y color) (put-rows (cdr rows) x (+ y line-height) color))))
+        (km/push-clip 0 header-height w (- (km/height) header-height))
+        (draw-label "Find:" pad (+ panel-find-y 7) muted)
+        (draw-frame find-x panel-find-y find-w pill-h #t)
+        (draw-label query (+ find-x 8) (+ panel-find-y 7) ink)
+        (draw-caret (+ find-x 8 (* char-width (string-length query))) (+ panel-find-y 7))
+        (apply km/rect 0 about-y w panel-about-height (qb-palette-color 'panel-bg))
+        (for-each
+         (lambda (t)
+           (let ((x (car t)) (y (cadr t)) (tw (list-ref t 2)) (th (list-ref t 3)))
+             (define (row text chosen?)
+               (when chosen? (apply km/rect x y tw th (qb-palette-color 'panel-border)))
+               (draw-label (fit-text text (- tw 12)) (+ x 6) (+ y 7) (if chosen? ink muted)))
+             (case (list-ref t 4)
+               ((functions) (qb-draw-pill x y tw th "Close (Esc)" muted paper))
+               ((category)
+                (row (list-ref t 5) (and (not searching?) (string=? (list-ref t 5) (panel-category p)))))
+               ((entry)
+                (row (function-name (list-ref (panel-shown p) (list-ref t 5))) (= (list-ref t 5) (panel-chosen p))))
+               ((insert) (qb-draw-pill x y tw th "Insert (Enter)" (qb-palette-color 'accent-teal) paper))
+               ((try) (qb-draw-pill x y tw th "Try it (Tab)" (qb-palette-color 'accent-sage) paper)))))
+         (room-scheme-functions-targets st))
+        (if (not entry)
+            (put-rows (wrap (if searching?
+                                "Nothing has that name. Try a shorter word."
+                                "Use define in your program to make your own functions.")
+                            cols)
+                      pad (+ about-y pad) muted)
+            (let* ((y (put-rows (wrap (function-call entry) cols) pad (+ about-y pad) (qb-palette-color 'accent-teal)))
+                   (y (put-rows (wrap (function-about entry) cols) pad (+ y 4) ink))
+                   (y (if (null? (function-aliases entry))
+                          y
+                          (put-rows (list (apply string-append "Also:"
+                                                 (map (lambda (name) (string-append " " name)) (function-aliases entry))))
+                                    pad y muted))))
+              (when (function-example entry)
+                (let ((lines (vector->list (lines (text->buffer (function-example entry))))))
+                  (let loop ((lines lines) (tokens (scheme-tokenize-lines lines)) (y (+ y 10)))
+                    (when (pair? lines)
+                      (scheme-draw-highlighted-line (car lines) (car tokens) (* 2 pad) y 0 (- cols 1) 2)
+                      (loop (cdr lines) (cdr tokens) (+ y line-height))))))))
+        (km/pop-clip)
+        (draw-frame 0 header-height w (- (km/height) header-height) #t)))
+
     ;; The farthest any drawing is from the middle, sideways and up or down.
     (define (extent ops)
       (let loop ((ops ops) (across 1) (along 1))
@@ -1015,7 +1232,8 @@
              (case action
                ((run) (qb-draw-pill tx ty tw th "Run (F5)" (qb-palette-color 'accent-teal) paper))
                ((next) (qb-draw-pill tx ty tw th "Next (F2)" (qb-palette-color 'muted-ink) paper))
-               ((save) (qb-draw-pill tx ty tw th "Save (Ctrl+S)" (qb-palette-color 'accent-sage) paper)))))
+               ((save) (qb-draw-pill tx ty tw th "Save (Ctrl+S)" (qb-palette-color 'accent-sage) paper))
+               ((functions) (qb-draw-pill tx ty tw th "Functions (F3)" (qb-palette-color 'accent-plum) paper)))))
          (room-scheme-targets))))
 
     (define (room-scheme-draw st)
@@ -1029,12 +1247,14 @@
              (max-sub-w (max 0 (- (car (car targets)) 16 sub-x)))
              (raw-sub (or (room-scheme-message st) (room-scheme-undef-hint st) (room-scheme-title st))))
         (apply km/clear (qb-palette-color 'canvas-bg))
-        (draw-editor st)
-        (draw-prompt st)
+        (if (panel st)
+            (draw-panel st)
+            (begin (draw-editor st) (draw-prompt st)))
         (draw-canvas st x header-height w ch)
         (draw-console st x con-top w (- ct con-top))
         (apply km/rect x ct w cheat-height (qb-palette-color 'panel-bg))
-        (draw-label "forward turn-right turn-left color" (+ x pad) (+ ct 8) (qb-palette-color 'muted-ink))
-        (draw-label "repeat note drum gate-add" (+ x pad) (+ ct 30) (qb-palette-color 'muted-ink))
+        (let ((cheat-w (- w functions-pill-w (* 3 pad))))
+          (draw-label (fit-text "forward turn-right color" cheat-w) (+ x pad) (+ ct 8) (qb-palette-color 'muted-ink))
+          (draw-label (fit-text "repeat note drum gate-add" cheat-w) (+ x pad) (+ ct 30) (qb-palette-color 'muted-ink)))
         (qb-draw-room-header "Code" (fit-text raw-sub max-sub-w) header-hint)
         (draw-toolbar-pills)))))

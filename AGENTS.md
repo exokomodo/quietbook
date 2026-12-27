@@ -64,7 +64,7 @@ quietbook/
   src/                        # C23 implementations + qb_summa_impl.c
   cartridges/quietbook/
     main.scm                  # Cartridge entrypoint
-  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, code-reader, blocks-compiler, room-*, shell)
+  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, code-reader, blocks-compiler, function-catalog, room-*, shell)
   tests/
     BUILD.bazel               # Auto-discovers test_*.scm via glob(["test_*.scm"])
     *.test.c                  # C23 unit tests
@@ -79,6 +79,7 @@ flake.nix                     # Nix flake exports
 - A library's file name must match its import name exactly: `(quietbook room-art)` loads only from `quietbook/room-art.sld`.
 - `quietbook/tests/BUILD.bazel` auto-discovers `test_*.scm` via `glob(["test_*.scm"])` so independent room PRs do not conflict on `BUILD.bazel`.
 
+- `function-catalog.sld` is the only list of the functions kids can use. A new sandbox native needs an entry there.
 - A `define-library` body sees only its imports. Libraries get the `km/*` natives from `(quietbook komodo)` and the `simplogic/*` canvas natives from `(simplogic canvas)`.
 
 ### Uniform Room Contract

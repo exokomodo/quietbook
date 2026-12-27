@@ -218,6 +218,7 @@ static void test_no_library_draws_scheme(void) {
                                             "room_play",
                                             "room_blocks",
                                             "room_scheme",
+                                            "function-catalog",
                                             "room_logic",
                                             "room_write"};
     for (size_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); ++i) {
@@ -291,6 +292,98 @@ static void test_blocks_graduate(void) {
         host->engine.input.keys_down['e'] = false;
         frame(host);
         SUMMARY(host, "last-ok=#t");
+    }
+}
+
+/* ── The function catalog ────────────────────────────────────────────────── */
+
+static void expect_ui(QbHost* host, const char* source, const char* want) {
+    char       out[256] = {};
+    char       err[512] = {};
+    const bool ok       = km_cartridge_eval(host->ui_cart, source, out, sizeof(out), err, sizeof(err));
+    SUMMA_TEST_ASSERT_MSG(ok, err);
+    if (strcmp(out, want) != 0)
+        fprintf(stderr, "%s gave %s, not %s\n", source, out, want);
+    SUMMA_TEST_ASSERT(strcmp(out, want) == 0);
+}
+
+static size_t catalog_size(QbHost* host) {
+    char out[32] = {};
+    SUMMA_TEST_ASSERT(km_cartridge_eval(host->ui_cart,
+                                        "(begin (import (quietbook function-catalog) (quietbook host))"
+                                        "  (length function-catalog))",
+                                        out,
+                                        sizeof(out),
+                                        nullptr,
+                                        0u));
+    return strtoul(out, nullptr, 10);
+}
+
+static void test_catalog_has_every_native(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        SUMMA_TEST_ASSERT(catalog_size(host) > 0u);
+        /* Every name in the categories that hold only natives, aliases included. */
+        expect_ui(host,
+                  "(begin (define native-names (apply append (map (lambda (e)"
+                  "    (if (member (function-category e) '(\"Draw\" \"Sound\" \"Circuits\"))"
+                  "        (cons (function-name e) (function-aliases e)) '())) function-catalog))) #t)",
+                  "#t");
+        size_t count = 0u;
+        for (const char* name; (name = qb_sandbox_native_name(count)); ++count) {
+            char source[128];
+            snprintf(source, sizeof(source), "(if (member \"%s\" native-names) #t \"%s\")", name, name);
+            expect_ui(host, source, "#t");
+        }
+        char want[32];
+        snprintf(want, sizeof(want), "%zu", count);
+        expect_ui(host, "(length native-names)", want);
+    }
+}
+
+static void test_catalog_examples_run(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        const size_t count = catalog_size(host);
+        for (size_t i = 0u; i < count; ++i) {
+            char source[128];
+            snprintf(
+                source, sizeof(source), "(qb/sandbox-run! (function-example (list-ref function-catalog %zu)) #t)", i);
+            expect_ui(host, source, "#t");
+            qb_host_drain_sandbox(host, 1.0 / 60.0);
+            const QbSandboxStatus* const st = qb_sandbox_status(host->sandbox);
+            if (!st->ok)
+                fprintf(stderr, "example %zu: %s\n", i, st->error_text);
+            SUMMA_TEST_ASSERT(st->ok && !st->truncated_draw && !st->truncated_audio);
+        }
+    }
+}
+
+static void test_functions_panel(void) {
+    new_data_dir();
+    WITH_SHELL(host, "code", false) {
+        frame(host);
+        const uint64_t first = host->eval_seq;
+        click_text(host, "Functions (F3)");
+        SUMMARY(host, "functions=Draw");
+        SUMMA_TEST_ASSERT(shows(host, "Try it (Tab)") && shows(host, "Also: fd"));
+        press(host, KM_KEY_TAB);
+        SUMMA_TEST_ASSERT(host->eval_seq == first + 1u);
+        SUMMARY(host, "last-ok=#t functions=Draw");
+
+        press(host, KM_KEY_ESCAPE); /* closes the panel, and only then opens the switcher */
+        SUMMA_TEST_ASSERT(!SWITCHER(host) && !shows(host, "Try it (Tab)"));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host));
+        press(host, KM_KEY_ESCAPE);
+
+        press(host, KM_KEY_F3);
+        press(host, 'f');
+        press(host, 'd');
+        SUMMARY(host, "find=fd chosen=forward");
+        press(host, KM_KEY_ENTER);
+        SUMMA_TEST_ASSERT(shows(host, "steps"));
+        SUMMA_TEST_ASSERT(host->eval_seq == first + 1u);
     }
 }
 
@@ -507,6 +600,9 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_held_keys_stay_out_of_the_new_room);
     SUMMA_TEST_RUN(test_blocks_graduate);
     SUMMA_TEST_RUN(test_blocks_reruns_after_scheme);
+    SUMMA_TEST_RUN(test_catalog_has_every_native);
+    SUMMA_TEST_RUN(test_catalog_examples_run);
+    SUMMA_TEST_RUN(test_functions_panel);
     SUMMA_TEST_RUN(test_littles);
     SUMMA_TEST_RUN(test_littles_is_remembered);
     SUMMA_TEST_RUN(test_write_room_setting);
