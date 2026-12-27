@@ -3,12 +3,13 @@
 ;;;   ((kind . empty))
 ;;;   ((kind . word) (word . "dino") (picture . dino)), or kind `color` for a paint splash
 ;;;   ((kind . math) (value . 6) (expr . "2 * 3") (icon . star) (grid . (2 . 3)) (noun . "stars") (items 2 * 3))
+;;;   ((kind . math) (value . 5) (expr . "2 + 3") (things (2 dog "dogs") (3 cat "cats")) (items 2 + 3)), for different things
 ;;;   ((kind . pattern) (numbers 2 4 6 8) (step . 2) (next 10 12 14))
 ;;;   ((kind . sentence) (text . "the dog") (pictures dog))
 (define-library (quietbook room-play)
   (export room-play-init room-play-update! room-play-draw room-play-state-summary room-play-merge-custom-words!
           room-play-input room-play-result room-play-recent
-          play-vocabulary play-evaluate-input play-detect-pattern play-normalize-math play-spoken-text)
+          play-vocabulary play-evaluate-input play-detect-pattern play-normalize-math play-spoken-text play-caption)
   (import (scheme base) (scheme char) (scheme inexact) (summa color) (summa expr) (summa fuzzy)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input))
   (begin
@@ -159,13 +160,41 @@
       (let ((n (- (string-length word) (string-length ending))))
         (and (> n 0) (string=? (string-copy word n) ending) (string-copy word 0 n))))
 
+    (define odd-plurals
+      '(("fish" . "fish") ("music" . "music") ("sheep" . "sheep") ("deer" . "deer") ("moose" . "moose") ("mouse" . "mice") ("goose" . "geese")
+        ("foot" . "feet") ("tooth" . "teeth") ("child" . "children") ("person" . "people") ("man" . "men")
+        ("woman" . "women") ("snowman" . "snowmen") ("leaf" . "leaves") ("wolf" . "wolves")
+        ("potato" . "potatoes") ("tomato" . "tomatoes")))
+    (define (plural word)
+      (define (ends? . endings)
+        (and (pair? endings) (or (without-ending word (car endings)) (apply ends? (cdr endings)))))
+      (cond ((assoc word odd-plurals) => cdr)
+            ((ends? "fish") word)
+            ((ends? "ss" "us" "x" "z" "ch" "sh") (string-append word "es"))
+            ((ends? "s") word) ; most likely a plural already, such as a family's "cheerios"
+            ((and (ends? "y") (not (ends? "ay" "ey" "oy" "uy"))) (string-append (without-ending word "y") "ies"))
+            (else (string-append word "s"))))
+
+    (define number-words
+      (let loop ((words '("zero" "one" "two" "three" "four" "five" "six" "seven" "eight" "nine" "ten" "eleven" "twelve"
+                          "thirteen" "fourteen" "fifteen" "sixteen" "seventeen" "eighteen" "nineteen" "twenty"))
+                 (n 0))
+        (if (null? words) '(("a" . 1) ("an" . 1)) (cons (cons (car words) n) (loop (cdr words) (+ n 1))))))
+
     ;; These take a lowercase word and return its (word . picture) entry, or #f.
     (define (known-word typed vocab)
-      (let ((one (without-ending typed "s")) (each (without-ending typed "es")))
-        (or (assoc typed vocab) (and one (assoc one vocab)) (and each (assoc each vocab)))))
+      (define (known word) (and word (assoc word vocab)))
+      (or (known typed)
+          (known (without-ending typed "s"))
+          (known (without-ending typed "es"))
+          (let ((stem (without-ending typed "ies"))) (and stem (known (string-append stem "y"))))
+          (let ((odd (keep (lambda (entry) (string=? (cdr entry) typed)) odd-plurals)))
+            (and (pair? odd) (known (caar odd))))))
     (define (match-word typed vocab)
       (let ((one (without-ending typed "s")))
-        (or (known-word typed vocab) (closest typed vocab) (and one (closest one vocab)))))
+        (or (known-word typed vocab)
+            (and (not (assoc typed number-words)) ; three is not a tree
+                 (or (closest typed vocab) (and one (closest one vocab)))))))
 
     ;;; Numbers
 
@@ -182,6 +211,8 @@
                  (let ((digit (- (char->integer (car chars)) 48)) (place (and place (/ place 10))))
                    (loop (cdr chars) (if place (+ value (* digit place)) (+ (* 10 value) digit)) place (+ digits 1))))
                 (else #f)))))
+
+    (define (word->number word) (let ((entry (assoc word number-words))) (and entry (cdr entry))))
 
     (define (number->label n) (number->string (if (integer? n) (exact n) (inexact n))))
     (define (nearest-hundredth n) (/ (round (* 100 (exact n))) 100))
@@ -205,7 +236,8 @@
 
     ;; Three or more numbers with the same step between them, or #f.
     (define (play-detect-pattern text)
-      (let ((numbers (map parse-number (split text #t))))
+      (let ((numbers (map (lambda (piece) (or (word->number piece) (parse-number piece)))
+                          (split (string-downcase text) #t))))
         (and (>= (length numbers) 3)
              (not (memv #f numbers))
              (let ((step (- (cadr numbers) (car numbers))))
@@ -255,36 +287,101 @@
                        (and (not (known-word word vocab)) (closest word operator-words)))))
         (and entry (cdr entry))))
 
-    (define (all-same? items)
-      (or (null? items) (null? (cdr items)) (and (eq? (car items) (cadr items)) (all-same? (cdr items)))))
+    ;; A noun is (picture one many), with how to write one of it and many. An unknown one has no picture, and is
+    ;; written as typed. Of several known words the last is the thing, and the others stay around it: 3 red fish.
+    (define (read-noun words vocab)
+      (let ((whole (match-word (join words " ") vocab)))
+        (if whole
+            (list (cdr whole) (car whole) (plural (car whole)))
+            (let loop ((after '()) (before (reverse words)))
+              (if (null? before)
+                  (list #f (join words " ") (join words " "))
+                  (let ((entry (match-word (car before) vocab)))
+                    (if entry
+                        (let ((phrase (lambda (word) (join (append (reverse (cdr before)) (list word) after) " "))))
+                          (list (cdr entry) (phrase (car entry)) (phrase (plural (car entry)))))
+                        (loop (cons (car before) after) (cdr before)))))))))
+    (define (noun-text noun count) (if (= (abs count) 1) (cadr noun) (list-ref noun 2)))
 
-    ;; Reads `text` as a sum, or returns #f. Extra operators are dropped: the first of a run counts, and none of those
-    ;; at either end. Words after a number say what is being counted: `noun` is the last such words, as typed.
+    (define (same-nouns? nouns)
+      (or (null? nouns) (null? (cdr nouns))
+          (let ((a (car nouns)) (b (cadr nouns)))
+            (and (eq? (car a) (car b)) (or (not (car a)) (string=? (cadr a) (cadr b))) (same-nouns? (cdr nouns))))))
+
+    ;; Operators (symbols) and operands, each (number . noun) with #f for a missing one, or #f if `text` is not a sum.
+    ;; Extra operators are dropped: the first of a run counts, and none of those at either end.
+    (define (read-operands text vocab)
+      (define (plain? token) (and (string? token) (not (word->number token)) (not (word->operator token vocab))))
+      (let loop ((rest (or (tokens (string-downcase text)) '())) (items '())) ; newest first
+        (let* ((token (and (pair? rest) (car rest)))
+               (number (if (string? token) (word->number token) (and (number? token) token)))
+               (operator (cond ((symbol? token) token) ((and token (not number)) (word->operator token vocab)) (else #f)))
+               (start? (or (null? items) (symbol? (car items)))))
+          (cond ((null? rest) (reverse (if (and start? (pair? items)) (cdr items) items)))
+                (operator (loop (cdr rest) (if start? items (cons operator items))))
+                ((not start?) #f)
+                (else
+                 (let* ((after (if number (cdr rest) rest))
+                        (words (span after plain?))
+                        (noun (and (pair? words) (read-noun words vocab))))
+                   (and (cond ((not number) (match-word (join words " ") vocab))
+                              ;; "a big dog" is one dog, but "a cat in the hat" is a sentence.
+                              ((and noun (member token '("a" "an")))
+                               (or (match-word (join words " ") vocab) (match-word (car (reverse words)) vocab)))
+                              (else #t))
+                        (loop (list-tail after (length words)) (cons (cons number noun) items)))))))))
+
+    (define (nouns-in items) (keep values (map cdr (keep pair? items))))
+    (define (bare? item) (and (pair? item) (not (car item)))) ; a noun without a number
+
+    ;; Splits `items` after its first term, the part up to a + or -, and returns (term . rest).
+    (define (split-term items)
+      (let ((term (span items (lambda (item) (not (memq item '(+ -))))))) (cons term (list-tail items (length term)))))
+
+    ;; Gives every bare noun its number: `3 * dog` is 3 dogs, and a dog on its own is 1. #f if that makes no sense,
+    ;; as in `dog * cat` and `dog / 2`.
+    (define (count-bare items)
+      (let* ((split (split-term items)) (term (car split)) (rest (cdr split))
+             (counted (cond ((null? (keep bare? term)) term)
+                            ((or (memq '/ term) (pair? (cdr (nouns-in term)))) #f)
+                            ((null? (cdr term)) (list (cons 1 (cdar term))))
+                            ;; Only * is left, so the noun can go to the first number.
+                            (else (let ((numbers (map car (keep (lambda (item) (and (pair? item) (car item))) term))))
+                                    (cons (cons (car numbers) (car (nouns-in term)))
+                                          (apply append (map (lambda (n) (list '* (cons n #f))) (cdr numbers))))))))
+             (others (if (null? rest) '() (let ((more (count-bare (cdr rest)))) (and more (cons (car rest) more))))))
+        (and counted others (append counted others))))
+
+    ;; The (count . noun) of every term, or #f unless `items` adds up whole numbers of known things.
+    (define (count-things items)
+      (let* ((split (split-term items)) (term (car split)) (rest (cdr split))
+             (nouns (nouns-in term)) (count (apply * (map car (keep pair? term)))))
+        (and (= (length nouns) 1) (caar nouns) (not (memq '/ term)) (integer? count) (>= count 0)
+             (if (null? rest)
+                 (list (cons count (car nouns)))
+                 (and (eq? (car rest) '+)
+                      (let ((more (count-things (cdr rest)))) (and more (cons (cons count (car nouns)) more))))))))
+
+    ;; Reads `text` as a sum, or returns #f. `noun` is (picture one many) for what is counted, if that is one thing, and
+    ;; `things` is a list of (count picture name) if there are different ones.
     (define (play-normalize-math text vocab)
-      (let loop ((rest (or (tokens (string-downcase text)) '())) (items '()) (nouns '()) (icons '()) (after-noun? #f))
-        ;; `items` is newest first, and so is `icons`, with one for every number that has a noun.
-        (define (next items after-noun?) (loop (cdr rest) items nouns icons after-noun?))
-        (define (operator op)
-          (if (or (null? items) (symbol? (car items))) (next items #f) (next (cons op items) #f)))
-        (cond ((null? rest)
-               (let ((items (reverse (if (and (pair? items) (symbol? (car items))) (cdr items) items))))
-                 (and (pair? items)
-                      (sum items (and (pair? icons) (all-same? icons) (car icons))
-                           (and (pair? nouns) (all-same? icons) (join (reverse nouns) " "))))))
-              ((number? (car rest))
-               (and (or (null? items) (symbol? (car items))) (next (cons (car rest) items) #f)))
-              ((symbol? (car rest)) (operator (car rest)))
-              ((word->operator (car rest) vocab) => operator)
-              ((and (pair? items) (number? (car items)))
-               (let* ((entry (match-word (car rest) vocab)) (icon (and entry (cdr entry))))
-                 (if after-noun?
-                     (loop (cdr rest) items (cons (car rest) nouns) (if icon (cons icon (cdr icons)) icons) #t)
-                     (loop (cdr rest) items (list (car rest)) (cons icon icons) #t))))
-              (else #f))))
+      (let* ((typed (read-operands text vocab))
+             (items (and (pair? typed)
+                         (not (and (null? (cdr typed)) (bare? (car typed)))) ; only a word
+                         (count-bare typed)))
+             (nouns (if items (nouns-in items) '()))
+             (same? (same-nouns? nouns))
+             (things (and items (not same?) (count-things items))))
+        (and items
+             (or same? things (null? (keep bare? typed)))
+             (sum (map (lambda (item) (if (pair? item) (car item) item)) items)
+                  (and same? (pair? nouns) (car (reverse nouns)))
+                  (and things (map (lambda (thing) (list (car thing) (cadr thing) (noun-text (cdr thing) (car thing))))
+                                   things))))))
 
-    (define (sum items icon noun)
+    (define (sum items noun things)
       `((expr . ,(join (map (lambda (item) (if (symbol? item) (symbol->string item) (number->label item))) items) " "))
-        (items . ,items) (icon . ,icon) (noun . ,noun)
+        (items . ,items) (icon . ,(and noun (car noun))) (noun . ,noun) (things . ,things)
         (grid . ,(and (= (length items) 3) (eq? (cadr items) '*)
                       (let ((rows (car items)) (columns (list-ref items 2)))
                         (and (integer? rows) (integer? columns) (> rows 0) (> columns 0) (cons rows columns)))))))
@@ -301,9 +398,12 @@
     (define (evaluate-math text vocab)
       (let* ((math (play-normalize-math text vocab))
              (expr (and math (field 'expr math)))
-             (value (and expr (answerable? text (field 'items math)) (expr-valid? expr) (expr-eval expr))))
+             (value (and expr (answerable? text (field 'items math)) (expr-valid? expr) (expr-eval expr)))
+             (noun (and value (field 'noun math))))
         (and value
-             `((kind . math) (value . ,(if (and (not (huge? value)) (integer? value)) (exact value) value)) ,@math))))
+             `((kind . math) (value . ,(if (and (not (huge? value)) (integer? value)) (exact value) value))
+               (noun . ,(and noun (string-append (if (huge? value) "of " "") (noun-text noun value))))
+               ,@(keep (lambda (entry) (not (eq? (car entry) 'noun))) math)))))
 
     ;;; Reading a line
 
@@ -314,11 +414,14 @@
         (list->string (reverse (skip (reverse chars) '(#\space #\. #\, #\? #\! #\=))))))
 
     (define (play-evaluate-input text vocab)
-      (let* ((line (string-downcase (trim text))) (word (and (not (string=? line "")) (match-word line vocab))))
+      (let* ((line (string-downcase (trim text))) (word (known-word line vocab)))
+        (define (picture word)
+          `((kind . ,(if (memq (cdr word) color-names) 'color 'word)) (word . ,(car word)) (picture . ,(cdr word))))
         (cond ((string=? line "") '((kind . empty)))
-              (word `((kind . ,(if (memq (cdr word) color-names) 'color 'word)) (word . ,(car word)) (picture . ,(cdr word))))
+              (word (picture word))
               ((play-detect-pattern line))
-              ((evaluate-math line vocab))
+              ((evaluate-math line vocab)) ; before the forgiving match, which would take "3 stars" for "star"
+              ((match-word line vocab) => picture)
               (else
                `((kind . sentence) (text . ,(trim text))
                  (pictures . ,(map cdr (keep pair? (map (lambda (word) (match-word (trim word) vocab)) (split line #t))))))))))
@@ -328,6 +431,13 @@
     (define (spoken-answer n)
       (let ((label (answer->label (abs n))))
         (if (and (< n 0) (not (huge? n))) (string-append "minus " label) label)))
+
+    ;; "2 dogs, 1 cat and 3 birds, 6 in all"
+    (define (things-text result)
+      (let ((names (reverse (map (lambda (thing) (string-append (number->label (car thing)) " " (list-ref thing 2)))
+                                 (field 'things result)))))
+        (string-append (join (reverse (cdr names)) ", ") " and " (car names)
+                       ", " (answer->label (field 'value result)) " in all")))
 
     (define (play-spoken-text result)
       (case (field 'kind result)
@@ -341,11 +451,33 @@
                               (if op (cdr op) (spoken-number item))))
                           items))
                 (noun (field 'noun result)))
-           (join (append sum
-                         (if (pair? (cdr items)) (list "is" (spoken-answer (field 'value result))) '())
-                         (if noun (list noun) '()))
-                 " ")))
+           (if (field 'things result)
+               (things-text result)
+               (join (append sum
+                             (if (pair? (cdr items)) (list "is" (spoken-answer (field 'value result))) '())
+                             (if noun (list noun) '()))
+                     " "))))
         (else (field 'text result))))
+
+    ;; What is written under a sum.
+    (define (play-caption result)
+      (let* ((value (field 'value result))
+             (items (field 'items result))
+             (noun (field 'noun result))
+             (answer (answer->label value))
+             (equation (if (null? (cdr items))
+                           answer
+                           (string-append (join (map (lambda (item)
+                                                       (cond ((eq? item '*) "x")
+                                                             ((symbol? item) (symbol->string item))
+                                                             (else (number->label item))))
+                                                     items)
+                                                " ")
+                                          (if (string=? answer (number->label value)) " = " " is ")
+                                          answer))))
+        (cond ((field 'things result) (things-text result))
+              (noun (string-append equation " " noun))
+              (else equation))))
 
     ;;; The room
 
@@ -527,19 +659,20 @@
 
     (define (draw-caption text y) (draw-text text (/ (km/width) 2) y 4 (- (km/width) 80) 'muted-ink))
 
-    ;; `count` things in rows of `columns`, each in its own square.
-    (define (draw-things icon count columns x y width height)
-      (let* ((rows (quotient (+ count columns -1) columns))
+    ;; One thing for each of `icons`, or a dot for #f, in rows of `columns`, each in its own square.
+    (define (draw-things icons columns x y width height)
+      (let* ((count (length icons))
+             (rows (quotient (+ count columns -1) columns))
              (cell (min 110 (/ width columns) (/ height rows)))
              (left (- x (* cell (/ (- columns 1) 2))))
              (top (- y (* cell (/ (- rows 1) 2)))))
-        (let loop ((n 0))
-          (when (< n count)
-            (let ((cx (+ left (* cell (remainder n columns)))) (cy (+ top (* cell (quotient n columns)))))
+        (let loop ((icons icons) (n 0))
+          (when (pair? icons)
+            (let ((icon (car icons)) (cx (+ left (* cell (remainder n columns)))) (cy (+ top (* cell (quotient n columns)))))
               (if icon
                   (draw-picture icon cx cy (* 0.85 cell))
                   (apply km/circle cx cy (* 0.36 cell) (color 'accent-sage))))
-            (loop (+ n 1))))))
+            (loop (cdr icons) (+ n 1))))))
 
     ;; Three wires of ten beads for hundreds, tens, and ones. The beads that count are pushed to the left.
     (define (draw-abacus n x y width height)
@@ -599,26 +732,16 @@
 
     (define (draw-math result x y width height caption-y)
       (let* ((value (field 'value result))
-             (items (field 'items result))
-             (icon (field 'icon result))
-             (answer (answer->label value))
-             (equation (if (null? (cdr items))
-                           answer
-                           (string-append (join (map (lambda (item)
-                                                       (cond ((eq? item '*) "x")
-                                                             ((symbol? item) (symbol->string item))
-                                                             (else (number->label item))))
-                                                     items)
-                                                " ")
-                                          (if (string=? answer (number->label value)) " = " " is ")
-                                          answer)))
-             (equation (if (field 'noun result) (string-append equation " " (field 'noun result)) equation))
+             (things (or (field 'things result) (list (list value (field 'icon result)))))
+             (equation (play-caption result))
              (whole? (integer? value)))
         (cond ((and whole? (= value 0))
                (apply km/circle-lines x y 60 4 (color 'panel-border))
                (draw-caption equation caption-y))
               ((and whole? (<= 1 value 24))
-               (draw-things icon value (cond ((field 'grid result) => cdr) (else (min 5 value))) x y width height)
+               (draw-things (apply append (map (lambda (thing) (make-list (car thing) (cadr thing))) things))
+                            (cond ((field 'grid result) => cdr) (else (min 5 value)))
+                            x y width height)
                (draw-caption equation caption-y))
               ((and whole? (<= 25 value 999))
                (draw-abacus value x y (- width 280) (- height 40))
@@ -635,7 +758,7 @@
              (y (+ top (/ height 2))))
         (case (field 'kind result)
           ((empty)
-           (draw-things 'star 1 1 x (- y 60) 110 110)
+           (draw-things '(star) 1 x (- y 60) 110 110)
            (draw-text "Type a word, a sum, or a number pattern" x (+ y 30) 4 width 'muted-ink)
            (draw-text "dino     2 + 3     2 x 3 stars     2 4 6 8" x (+ y 80) 3 width 'muted-ink))
           ((word color)
