@@ -338,9 +338,10 @@
               ((menu-open? s) (when (and switcher-key? (km/key-pressed? key-escape)) (set-menu! s #f)))
               ((littles? s) #f)
               ((selected s) (if switcher-key? (set-selected! s #f) (use-switcher! s)))
-              ;; Esc closes the Functions panel first.
+              ;; Esc closes the suggestions or the Functions panel first.
               ((and switcher-key? (eq? (room s) 'scheme)
-                    (room-scheme-close-functions! (shell-room-state s 'scheme)))
+                    (let ((st (shell-room-state s 'scheme)))
+                      (or (room-scheme-close-suggestions! st) (room-scheme-close-functions! st))))
                #t)
               (switcher-key? (open-switcher! s)))))
 

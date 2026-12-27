@@ -4,7 +4,7 @@
 (define-library (quietbook function-catalog)
   (export function-categories function-catalog make-function-entry
           function-name function-aliases function-category function-args function-about function-example
-          function-call function-search)
+          function-call function-search function-values)
   (import (scheme base) (scheme char))
   (begin
     ;; `args` are the names of the arguments, as strings that go into a call as they are. `about` is one sentence that a
@@ -146,6 +146,20 @@
                  "(define a (gate-add \"INPUT\" 0 0))" "(gate-out a)")
        (circuits "gate-count" '() '() "Counts the gates you have."
                  "(gate-add \"AND\" 0 0)" "(gate-add \"OR\" 0 80)" "(gate-count)")))
+
+    ;; The functions whose first argument is one of a few names, as (function quote-char value ...). `quote-char` is how to
+    ;; write the values: " for a string, or ' for a symbol. qb_sandbox.c takes more: hex colors, and other octaves.
+    (define function-values
+      (let ((in-octaves (lambda (letters)
+                          (apply append
+                                 (map (lambda (octave) (map (lambda (letter) (string-append letter octave)) letters))
+                                      '("4" "5" "3"))))))
+        (list
+         '("color" #\" "teal" "coral" "plum" "gold" "rose" "olive" "sage" "sky" "ochre" "terracotta" "indigo" "ink" "paper")
+         (cons "note" (cons #\' (append (in-octaves '("c" "d" "e" "f" "g" "a" "b"))
+                                        (in-octaves '("c#" "d#" "f#" "g#" "a#")))))
+         '("drum" #\' "kick" "snare" "hihat" "bongo" "woodblock" "chime")
+         '("gate-add" #\" "INPUT" "LED" "AND" "OR" "NOT" "XOR" "NAND" "CLOCK" "DFF"))))
 
     ;; A call with the argument names where the arguments go, such as "(forward steps)".
     (define (function-call entry)
