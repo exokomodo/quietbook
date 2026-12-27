@@ -115,6 +115,41 @@ NATIVE(host_sfx_drum) {
     return true;
 }
 
+NATIVE(host_sfx_prepare) {
+    QbHost* const host = userdata;
+    double        midi = 0.0, seconds = 0.0;
+    if (argc != 3u || !strings(argc, argv, 1u) || !number(&argv[1], &midi) || !number(&argv[2], &seconds))
+        return fail(err, err_cap, "qb/sfx-prepare! expects (instrument midi-note seconds)");
+    if (!host->cfg.headless) {
+        const int note = (int)fmin(fmax(midi, 0.0), 127.0);
+        qb_sfx_prepare_note(host->sfx, &host->engine.audio, argv[0].as.string, note, seconds);
+    }
+    *out = km_host_bool(true);
+    return true;
+}
+
+NATIVE(host_instruments) {
+    (void)userdata;
+    *out = km_host_list_new(8u);
+    for (size_t i = 0u; qb_sfx_instrument_name(i);) {
+        const char* const group = qb_sfx_instrument_group(i);
+        KmHostValue       row   = km_host_list_new(8u);
+        (void)km_host_list_push(&row, km_host_string_dup(group));
+        for (; qb_sfx_instrument_name(i) && strcmp(qb_sfx_instrument_group(i), group) == 0; ++i)
+            (void)km_host_list_push(&row, km_host_string_dup(qb_sfx_instrument_name(i)));
+        (void)km_host_list_push(out, row);
+    }
+    return true;
+}
+
+NATIVE(host_drums) {
+    (void)userdata;
+    *out = km_host_list_new(qb_sfx_drum_count());
+    for (size_t i = 0u; i < qb_sfx_drum_count(); ++i)
+        (void)km_host_list_push(out, km_host_string_dup(qb_sfx_drum_name(i)));
+    return true;
+}
+
 /* ── Playback ────────────────────────────────────────────────────────────── */
 
 /* Starts one sound and returns how long the next step waits for it. */
@@ -527,6 +562,9 @@ static bool register_libraries(QbHost* host) {
         {"qb/speak!", host_speak, host},
         {"qb/sfx-note!", host_sfx_note, host},
         {"qb/sfx-drum!", host_sfx_drum, host},
+        {"qb/sfx-prepare!", host_sfx_prepare, host},
+        {"qb/instruments", host_instruments, host},
+        {"qb/drums", host_drums, host},
         {"qb/sandbox-run!", host_sandbox_run, host},
         {"qb/sandbox-reset!", host_sandbox_reset, host},
         {"qb/sandbox-result", host_sandbox_result, host},

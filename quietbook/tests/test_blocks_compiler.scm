@@ -148,7 +148,7 @@
             '((if #t () ()) (unless #t ()) (repeat 4 ()) (set-var step 20) (change-by step 5) (forward 1) (pen-up)
               (goto 1 2) (color "teal") (note "c4" 2) (drum "kick") (say "hi") (color 255 136 0))))
 (check "what a slot takes"
-       '((range 10 10 300) (choices "kick" "snare" "hihat" "bongo" "woodblock" "chime") #f #f #f)
+       '((range 10 10 300) (choices "kick" "snare" "hihat" "bongo" "chime" "woodblock" "tom" "clap" "tambourine" "cowbell") #f #f #f)
        (list (block-slot-spec '(forward 60) '(1)) (block-slot-spec '(drum "kick") '(1)) (block-slot-spec '(goto 1 2) '(1))
              (block-slot-spec '(forward (form + 1 1)) '(1 2)) (block-slot-spec '(note "c4" 2) '(2))))
 (check "parts of a slot"
@@ -284,7 +284,7 @@
    ((color "teal") -1 (color "ink"))
    ((color "ink") 1 (color "teal"))
    ((note "e5") 1 (note "c4"))
-   ((drum "kick") -1 (drum "chime"))
+   ((drum "kick") -1 (drum "cowbell"))
    ((say "wow") 1 (say "hello"))
    ((say "yay") 1 (say "hello"))
    ((say "yay") -1 (say "wow"))
@@ -462,8 +462,8 @@
    ;; Turtle and sound, with aliases.
    ("(fd 10) (bk 5) (rt 90) (right 1) (lt 2) (left 3) (pu) (pd)"
     ((forward 10) (backward 5) (turn-right 90) (turn-right 1) (turn-left 2) (turn-left 3) (pen-up) (pen-down)))
-   ("(home) (goto 1 -2) (color 1 2 3) (note 'c4 2) (clear)"
-    ((home) (goto 1 -2) (color 1 2 3) (note (form quote c4) 2) (clear)))
+   ("(home) (goto 1 -2) (color 1 2 3) (note 'c4 2) (note 'c4 2 'flute) (clear)"
+    ((home) (goto 1 -2) (color 1 2 3) (note (form quote c4) 2) (note (form quote c4) 2 (form quote flute)) (clear)))
    ;; Slots hold a number, text, a boolean, a name, or another expression.
    ("(forward (* step 4))" ((forward (form * step 4))))
    ("(say name)" ((say name)))
