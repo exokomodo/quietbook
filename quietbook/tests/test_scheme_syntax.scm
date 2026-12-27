@@ -103,7 +103,7 @@
        (scheme-tokenize-lines '("|a b| |unclosed"))
        '(((0 5 ident) (6 1 other) (7 8 ident))))
 
-;;; Tokenizer: all 27 keywords and all 29 sandbox builtins
+;;; Tokenizer: all 27 keywords and all 31 sandbox builtins
 
 (define all-keywords
   '("define" "define-syntax" "define-record-type" "lambda" "let" "let*"
@@ -112,7 +112,7 @@
     "unquote-splicing" "syntax-rules" "import" "guard" "=>"))
 
 (define all-builtins
-  '("fd" "forward" "bk" "backward" "rt" "right" "lt" "left" "color"
+  '("fd" "forward" "bk" "backward" "rt" "right" "turn-right" "lt" "left" "turn-left" "color"
     "pen-up" "pu" "pen-down" "pd" "home" "goto" "dot" "circle" "clear"
     "note" "drum" "say" "gate-reset!" "gate-add" "gate-wire" "gate-set"
     "gate-tick" "gate-out" "gate-count" "repeat"))
@@ -125,7 +125,7 @@
           (list (list (list 0 (string-length kw) 'keyword)))))
  all-keywords)
 
-(check "builtin count" (length all-builtins) 29)
+(check "builtin count" (length all-builtins) 31)
 (for-each
  (lambda (bi)
    (check (string-append "builtin " bi)
@@ -138,9 +138,18 @@
 (check "typo foward -> forward"
        (scheme-undefined-spans '("(foward 50)"))
        '((0 1 6 "foward" "forward")))
-(check "typo rihgt -> right"
-       (scheme-undefined-spans '("(rihgt 90)"))
-       '((0 1 5 "rihgt" "right")))
+;; A name close to an alias suggests the canonical name.
+(for-each
+ (lambda (typo+want)
+   (let ((typo (car typo+want)))
+     (check (string-append "typo " typo)
+            (scheme-undefined-spans (list (string-append "(" typo " 90)")))
+            (list (list 0 1 (string-length typo) typo (cdr typo+want))))))
+ '(("rihgt" . "turn-right") ("lefft" . "turn-left") ("trun-right" . "turn-right") ("turn-lft" . "turn-left")
+   ("fdd" . "forward") ("bkk" . "backward") ("penup" . "pen-up") ("pdd" . "pen-down")))
+(check "a kid's own name is suggested as it is"
+       (scheme-undefined-spans '("(define (right n) n)" "(rihgt 90)"))
+       '((1 1 5 "rihgt" "right")))
 (check "typo repaet -> repeat"
        (scheme-undefined-spans '("(repaet 4 (lambda () (fd 10)))"))
        '((0 1 6 "repaet" "repeat")))

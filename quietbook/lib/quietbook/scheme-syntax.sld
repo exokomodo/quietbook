@@ -20,12 +20,19 @@
         "do" "set!" "and" "or" "quote" "quasiquote" "unquote"
         "unquote-splicing" "syntax-rules" "import" "guard" "=>"))
 
-    ;; All 28 QuietBook sandbox natives from quietbook/src/qb_sandbox.c plus repeat.
+    ;; The canonical names of the QuietBook sandbox natives from quietbook/src/qb_sandbox.c plus repeat.
     (define builtin-names
-      '("fd" "forward" "bk" "backward" "rt" "right" "lt" "left" "color"
-        "pen-up" "pu" "pen-down" "pd" "home" "goto" "dot" "circle" "clear"
+      '("forward" "backward" "turn-right" "turn-left" "color" "pen-up"
+        "pen-down" "home" "goto" "dot" "circle" "clear"
         "note" "drum" "say" "gate-reset!" "gate-add" "gate-wire" "gate-set"
         "gate-tick" "gate-out" "gate-count" "repeat"))
+
+    ;; Its other natives, as (alias . canonical name).
+    (define builtin-aliases
+      '(("fd" . "forward") ("bk" . "backward") ("rt" . "turn-right") ("right" . "turn-right")
+        ("lt" . "turn-left") ("left" . "turn-left") ("pu" . "pen-up") ("pd" . "pen-down")))
+
+    (define (builtin? name) (or (member name builtin-names) (assoc name builtin-aliases)))
 
     (define standard-names
       '("+" "-" "*" "/" "=" "<" ">" "<=" ">=" "abs" "modulo" "remainder"
@@ -103,7 +110,7 @@
       (cond ((string=? word ".") 'other)
             ((string->number word) 'number)
             ((member word keyword-names) 'keyword)
-            ((member word builtin-names) 'builtin)
+            ((builtin? word) 'builtin)
             (else 'ident)))
 
     ;; Returns (values token-list new-block-depth new-in-string?).
@@ -301,13 +308,19 @@
 
     (define (known-name? name env)
       (or (member name env)
-          (member name builtin-names)
+          (builtin? name)
           (member name keyword-names)
           (member name standard-names)))
 
+    ;; The closest known name, or #f. A name close to an alias gets the canonical name instead.
     (define (suggest-name name env)
+      (let ((best (closest-name name env)))
+        (cond ((and best (not (member best env)) (assoc best builtin-aliases)) => cdr)
+              (else best))))
+
+    (define (closest-name name env)
       (let ((nlen (string-length name)))
-        (let group-loop ((groups (list env builtin-names keyword-names standard-names))
+        (let group-loop ((groups (list env builtin-names (map car builtin-aliases) keyword-names standard-names))
                          (best-name #f)
                          (best-dist 3))
           (if (or (null? groups) (= best-dist 1))

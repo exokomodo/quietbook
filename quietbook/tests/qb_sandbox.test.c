@@ -110,11 +110,75 @@ static void test_turtle(void) {
         expect(sb, "(home) (bk 10) (backward 10)", nullptr);
         SUMMA_TEST_ASSERT(near(st->turtle_y, 20.0));
 
-        expect_error(sb, "(fd 'far)", "(fd 50)");
-        expect_error(sb, "(fd)", "(fd 50)");
-        expect_error(sb, "(fd (* 1e300 1e300))", "(fd 50)");
+        expect_error(sb, "(fd 'far)", "(forward 50)");
+        expect_error(sb, "(fd)", "(forward 50)");
+        expect_error(sb, "(fd (* 1e300 1e300))", "(forward 50)");
         expect(sb, "(goto 1e300 -1e300) (rt 1e300) (fd 10)", nullptr);
         SUMMA_TEST_ASSERT(isfinite(st->turtle_x) && isfinite(st->turtle_y) && isfinite(st->turtle_heading_deg));
+    }
+}
+
+/* An alias and its canonical name leave the same turtle and drawing, and both show the canonical usage. */
+static void test_turtle_aliases(void) {
+    static const struct {
+        const char* alias;
+        const char* name;
+        const char* arg;
+        const char* usage;
+    } CASES[] = {
+        {"fd", "forward", "30", "(forward 50)"},
+        {"bk", "backward", "30", "(backward 50)"},
+        {"lt", "turn-left", "35", "(turn-left 90)"},
+        {"left", "turn-left", "35", "(turn-left 90)"},
+        {"rt", "turn-right", "35", "(turn-right 90)"},
+        {"right", "turn-right", "35", "(turn-right 90)"},
+        {"pu", "pen-up", "", "(pen-up)"},
+        {"pd", "pen-down", "", "(pen-down)"},
+    };
+    for (size_t i = 0u; i < sizeof(CASES) / sizeof(CASES[0]); ++i) {
+        SUMMA_TEST_SCOPED_VALUE(SandboxPtr, a, sandbox_make(), qb_sandbox_destroy) {
+            SUMMA_TEST_SCOPED_VALUE(SandboxPtr, b, sandbox_make(), qb_sandbox_destroy) {
+                const char* const names[] = {CASES[i].alias, CASES[i].name};
+                QbSandbox* const  sbs[]   = {a, b};
+                for (size_t k = 0u; k < 2u; ++k) {
+                    char source[128];
+                    /* pen-down is only visible after a pen-up. */
+                    snprintf(source,
+                             sizeof(source),
+                             "%s (goto 3 4) (%s %s) (goto 50 60) (dot 5)",
+                             strcmp(CASES[i].name, "pen-down") == 0 ? "(pen-up)" : "",
+                             names[k],
+                             CASES[i].arg);
+                    expect(sbs[k], source, nullptr);
+                }
+                const QbSandboxStatus* const sa = qb_sandbox_status(a);
+                const QbSandboxStatus* const st = qb_sandbox_status(b);
+                SUMMA_TEST_ASSERT(sa->turtle_x == st->turtle_x && sa->turtle_y == st->turtle_y);
+                SUMMA_TEST_ASSERT(sa->turtle_heading_deg == st->turtle_heading_deg && sa->pen_down == st->pen_down);
+                size_t                  na = 0u;
+                size_t                  nb = 0u;
+                const QbTurtleOp* const oa = qb_sandbox_turtle_ops(a, &na);
+                const QbTurtleOp* const ob = qb_sandbox_turtle_ops(b, &nb);
+                SUMMA_TEST_ASSERT(na == nb && na > 0u);
+                for (size_t n = 0u; n < na; ++n) {
+                    SUMMA_TEST_ASSERT(oa[n].kind == ob[n].kind && oa[n].radius == ob[n].radius);
+                    SUMMA_TEST_ASSERT(oa[n].x0 == ob[n].x0 && oa[n].y0 == ob[n].y0);
+                    SUMMA_TEST_ASSERT(oa[n].x1 == ob[n].x1 && oa[n].y1 == ob[n].y1);
+                }
+                for (size_t k = 0u; k < 2u; ++k) {
+                    char source[64];
+                    snprintf(source, sizeof(source), "(%s 1 2 3)", names[k]);
+                    expect_error(sbs[k], source, CASES[i].usage);
+                }
+            }
+        }
+    }
+    /* The turns go the way their names say. */
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb, "(turn-right 30)", nullptr);
+        SUMMA_TEST_ASSERT(near(qb_sandbox_status(sb)->turtle_heading_deg, -60.0));
+        expect(sb, "(turn-left 45)", nullptr);
+        SUMMA_TEST_ASSERT(near(qb_sandbox_status(sb)->turtle_heading_deg, -105.0));
     }
 }
 
@@ -354,6 +418,7 @@ int main(int argc, char** argv) {
     summa_test_begin("qb_sandbox", argc, argv);
     SUMMA_TEST_RUN(test_scheme_programs);
     SUMMA_TEST_RUN(test_turtle);
+    SUMMA_TEST_RUN(test_turtle_aliases);
     SUMMA_TEST_RUN(test_limits);
     SUMMA_TEST_RUN(test_music_and_speech);
     SUMMA_TEST_RUN(test_logic_gates);

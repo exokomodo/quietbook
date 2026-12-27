@@ -8,7 +8,7 @@
  * They cannot reach files, the environment, stdin, or Komodo, and one that runs too long is stopped.
  *
  * The turtle starts at (0, 0) facing up. Coordinates are screen-like: x grows right, y grows down, and a
- * heading of 0 degrees points right, so up is -90 and (rt 90) turns clockwise.
+ * heading of 0 degrees points right, so up is -90 and (turn-right 90) turns clockwise.
  *
  * Never call these functions from a native of another cartridge: only between frames, from the main loop.
  */

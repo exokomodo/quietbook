@@ -147,6 +147,13 @@
 (for-each (lambda (starter)
             (check (string-append (car starter) " has code") (> (length (read-all (cdr starter))) 1) #t))
           scheme-starters)
+(define (has-alias? form)
+  (if (pair? form)
+      (or (has-alias? (car form)) (has-alias? (cdr form)))
+      (and (memq form '(fd bk lt rt left right pu pd)) #t)))
+(for-each (lambda (starter)
+            (check (string-append (car starter) " has no alias") (has-alias? (read-all (cdr starter))) #f))
+          scheme-starters)
 
 (set! room (room-scheme-init))
 (define (cycle!) (press! key-f2) (room-scheme-title room))
