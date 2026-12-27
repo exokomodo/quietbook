@@ -2,7 +2,7 @@
 ;;;
 ;;; Everything that can be clicked is a target, (x y width height action argument ...), with one of these actions:
 ;;;   (palette type) (block row) (else row body) (slot row slot-path) (nudge direction)
-;;;   (run) (starter) (view) (graduate)
+;;;   (run) (starter) (view) (graduate) (code-line n)
 ;;;   (field) (choose n), while a slot is open for editing
 ;;; Clicks and drawing both use the list of targets, so they always agree.
 ;;;
@@ -10,7 +10,7 @@
 ;;; choice slots are round too, and no block from the palette goes in them.
 (define-library (quietbook room-blocks)
   (export room-blocks-init room-blocks-update! room-blocks-draw room-blocks-state-summary
-          room-blocks-take-graduate-code! room-blocks-blocks room-blocks-code room-blocks-targets
+          room-blocks-take-program! room-blocks-open! room-blocks-blocks room-blocks-code room-blocks-targets
           room-blocks-history-cursor room-blocks-history-count
           room-blocks-dragging? room-blocks-drop-target room-blocks-editing? room-blocks-close-field!)
   (import (scheme base)
@@ -27,13 +27,31 @@
     (define max-digits 12) ; the same for a number
     (define message-seconds 3)
 
+    ;; A program as it came from the Code room. While a program still has these blocks, this is its text. Never changed
+    ;; after it is made.
+    (define-record-type <source>
+      (make-source title blocks text row index)
+      source?
+      (title source-title)
+      (blocks source-blocks)
+      (text source-text)
+      (row source-row) ; the block that was selected for the cursor, which was at character `index`
+      (index source-index))
+
     ;; One step of history. Never changed after it is made.
     (define-record-type <program>
-      (make-program starter blocks selected)
+      (make-program starter blocks selected source)
       program?
       (starter program-starter) ; its place in (block-starters)
       (blocks program-blocks)
-      (selected program-selected)) ; a row of (block-flatten blocks), or 0 when there are none
+      (selected program-selected) ; a row of (block-flatten blocks), or 0 when there are none
+      (source program-source)) ; or #f
+
+    (define (untouched? program)
+      (let ((source (program-source program))) (and source (equal? (source-blocks source) (program-blocks program)))))
+
+    (define (program-text program)
+      (if (untouched? program) (source-text (program-source program)) (blocks->scheme-string (program-blocks program))))
 
     ;; What is being typed or picked for the selected slot. Never changed after it is made.
     (define-record-type <field>
@@ -45,11 +63,11 @@
       (all? field-all?) ; whether all of the text is selected
       (choices field-choices))
 
-    ;; `rows`, `lines`, `categories`, `code`, `code-lines`, and `code-tokens` are cached in show!
+    ;; `rows`, `lines`, `categories`, `code`, `code-lines`, `code-tokens`, and `starts` are cached in show!
     ;; so idle frames never re-flatten, re-compile, or re-tokenize.
     (define-record-type <room>
-      (make-room history starter rows lines categories code code-lines code-tokens
-                 selected slot field message message-time scroll focus palette view ran run? handoff
+      (make-room history starter rows lines categories code code-lines code-tokens starts
+                 selected slot field message message-time scroll focus palette view ran run? handoff shared
                  drag-kind drag-payload drag-click drag-start-x drag-start-y drag-x drag-y drag-active? drag-drop)
       room?
       (history history)
@@ -60,6 +78,7 @@
       (code room-blocks-code set-code!)
       (code-lines code-lines set-code-lines!)
       (code-tokens code-tokens set-code-tokens!)
+      (starts starts set-starts!) ; where each block starts in the code; see blocks-starts
       (selected selected set-selected!)
       (slot slot set-slot!) ; the slot path of the selected slot of the selected block, or #f
       (field room-blocks-editing? set-field!) ; a field for the selected slot while it is open, or #f
@@ -72,6 +91,7 @@
       (ran ran set-ran!)
       (run? run? set-run!) ; whether to run at the end of this frame
       (handoff handoff set-handoff!)
+      (shared shared set-shared!) ; the last text that went to or came from the Code room, or #f
       ;; none, palette with a type, stack with a block's path, or slot with (path slot-path kind contents)
       (drag-kind drag-kind set-drag-kind!)
       (drag-payload drag-payload set-drag-payload!)
@@ -83,14 +103,14 @@
       (drag-active? drag-active? set-drag-active?!)
       (drag-drop drag-drop set-drag-drop!))
 
-    (define (starter-program n) (make-program n (list-ref (list-ref (block-starters) n) 2) 0))
+    (define (starter-program n) (make-program n (list-ref (list-ref (block-starters) n) 2) 0 #f))
 
     ;; The first program runs on the first update, so that there is something to look at. It is the first starter, or
     ;; the blocks in the argument.
     (define (room-blocks-init . blocks)
-      (let* ((program (if (pair? blocks) (make-program 0 (car blocks) 0) (starter-program 0)))
-             (room (make-room (history-new program max-steps) 0 '() '() '() "" '() '()
-                              0 #f #f #f 0 0 'stack 0 'split #f #t #f
+      (let* ((program (if (pair? blocks) (make-program 0 (car blocks) 0 #f) (starter-program 0)))
+             (room (make-room (history-new program max-steps) 0 '() '() '() "" '() '() '()
+                              0 #f #f #f 0 0 'stack 0 'split #f #t #f #f
                               'none #f #f 0 0 0 0 #f #f)))
         (show! room program)
         room))
@@ -100,7 +120,9 @@
     (define (room-blocks-history-count room) (history-count (history room)))
     (define (room-blocks-dragging? room) (drag-active? room))
     (define (room-blocks-drop-target room) (drag-drop room))
-    (define (starter-name room) (car (list-ref (block-starters) (starter room))))
+    (define (starter-name room)
+      (let ((source (program-source (history-current (history room)))))
+        (or (and source (source-title source)) (car (list-ref (block-starters) (starter room))))))
     (define (clamp n low high) (max low (min high n)))
 
     (define (cancel-drag! room)
@@ -215,7 +237,7 @@
 
     (define (show! room program)
       (let* ((blocks (program-blocks program))
-             (code (blocks->scheme-string blocks))
+             (code (program-text program))
              (lines (split-lines code)))
         (set-starter! room (program-starter program))
         (set-rows! room (block-flatten blocks))
@@ -225,8 +247,14 @@
         (set-code! room code)
         (set-code-lines! room lines)
         (set-code-tokens! room (scheme-tokenize-lines lines))
+        (set-starts! room (blocks-starts code))
         (cancel-drag! room)
         (select! room (program-selected program))))
+
+    ;; Where a block starts in the code. The code can begin with lines that have no block.
+    (define (row-start room row)
+      (let* ((starts (starts room)) (place (+ row (- (length starts) (length (rows room))))))
+        (if (< -1 place (length starts)) (list-ref starts place) 0)))
 
     (define (select! room row)
       (let* ((row (clamp row 0 (max 0 (- (length (rows room)) 1)))) (line (row->line room row)))
@@ -262,7 +290,7 @@
     ;; Does nothing when `blocks` is what is already there, so that no step of Time Travel looks like nothing happened.
     (define (edit! room blocks row)
       (unless (equal? blocks (room-blocks-blocks room))
-        (commit! room (make-program (starter room) blocks row))))
+        (commit! room (make-program (starter room) blocks row (program-source (history-current (history room)))))))
 
     ;; An edit inside a block, which leaves this slot selected.
     (define (edit-slot! room blocks row slot-path)
@@ -404,9 +432,9 @@
     (define (room-blocks-close-field! room)
       (and (room-blocks-editing? room) (begin (set-field! room #f) #t)))
 
-    (define (say! room text)
+    (define (say! room text . seconds)
       (set-message! room text)
-      (set-message-time! room message-seconds))
+      (set-message-time! room (if (pair? seconds) (car seconds) message-seconds)))
 
     ;; A number moved to the nearest limit of the selected slot, with a message if that changed it.
     (define (within-limits! room n)
@@ -484,16 +512,55 @@
       (commit! room (starter-program (modulo (+ (starter room) 1) (length (block-starters)))))
       (set-run! room #t))
 
-    (define (next-view! room)
-      (set-view! room (case (view room) ((split) 'code) ((code) 'canvas) (else 'split))))
+    (define (next-view! room) (set-view! room (if (eq? (view room) 'split) 'canvas 'split)))
 
-    (define (graduate! room) (set-handoff! room (room-blocks-code room)))
+    ;; Hands the program over with this place in its text, a character counted from 0.
+    (define (hand-over! room index)
+      (let ((source (program-source (history-current (history room)))) (text (room-blocks-code room)))
+        (set-shared! room text)
+        (set-handoff! room (list (and source (source-title source)) text index))))
 
-    ;; The compiled code, once after each time the kid opens it in the Scheme room. Otherwise #f.
-    (define (room-blocks-take-graduate-code! room)
-      (let ((code (handoff room)))
+    ;; Goes to the selected block, or if that and the program are as they came from Code, to where the cursor was.
+    (define (graduate! room)
+      (let* ((program (history-current (history room))) (source (program-source program)))
+        (hand-over! room
+                    (if (and source (untouched? program) (= (selected room) (source-row source)))
+                        (source-index source)
+                        (row-start room (selected room))))))
+
+    (define (graduate-at-line! room line)
+      (let loop ((lines (code-lines room)) (n line) (index 0))
+        (cond ((null? lines) (hand-over! room index))
+              ((= n 0) (hand-over! room (+ index (indentation (car lines)))))
+              (else (loop (cdr lines) (- n 1) (+ index 1 (string-length (car lines))))))))
+
+    (define (indentation line)
+      (let loop ((i 0))
+        (if (and (< i (string-length line)) (char=? (string-ref line i) #\space)) (loop (+ i 1)) i)))
+
+    ;; The program to open in the Code room as (title text index), once after each time the kid asks. Otherwise #f. The
+    ;; title is #f for a program that did not come from there.
+    (define (room-blocks-take-program! room)
+      (let ((program (handoff room)))
         (set-handoff! room #f)
-        code))
+        program))
+
+    ;; Shows a program from the Code room, and selects the block at `index` in its text. What was here is one step back.
+    (define (room-blocks-open! room title text blocks index)
+      (let ((row (lambda (starts count) (max 0 (- (blocks-row-at starts index) (- (length starts) count)))))
+            (old (history-current (history room))))
+        (room-blocks-close-field! room)
+        (cond ((string=? text (room-blocks-code room))
+               (select! room (row (starts room) (length (rows room)))))
+              (else
+               (let ((work? (not (or (null? (program-blocks old))
+                                     (equal? (shared room) (room-blocks-code room))
+                                     (equal? (program-blocks old) (program-blocks (starter-program (starter room)))))))
+                     (row (row (blocks-starts text) (length (block-flatten blocks)))))
+                 (commit! room (make-program (starter room) blocks row (make-source title blocks text row index)))
+                 (set-run! room #t)
+                 (when work? (say! room "Press [ to see your other blocks" 8)))))
+        (set-shared! room text)))
 
     ;; Highlights a type in the palette.
     (define (point-at! room type)
@@ -526,6 +593,7 @@
         ((run) (set-run! room #t))
         ((starter) (next-starter! room))
         ((view) (next-view! room))
+        ((code-line) (graduate-at-line! room (cadr action)))
         (else (graduate! room))))
 
     ;;; Layout, in pixels
@@ -687,6 +755,44 @@
               (list left lower width button-height 'view)
               (list right lower width button-height 'graduate))))
 
+    ;; The code is under the canvas in the split view, with a note below it.
+    (define note-height 24)
+    (define (split-height) (/ (- (right-height) gap) 2))
+    (define (code-top) (+ top (split-height) gap))
+
+    ;; The scale of the code, the first line that shows, and how many do. All of them show if they can be read then, and
+    ;; if not, those around the selected block.
+    (define (code-layout room)
+      (let* ((lines (code-lines room))
+             (count (max 1 (length lines)))
+             (longest (apply max 1 (map string-length lines)))
+             (height (- (split-height) note-height gap))
+             (scale (clamp (min (/ (- (right-width) (* 2 gap)) (* 6 longest)) (/ height (* 10 count))) 1 2))
+             (shown (min count (max 1 (exact (floor (/ height (* 10 scale))))))))
+        (list scale
+              (if (= shown count)
+                  0
+                  (clamp (- (index->line lines (row-start room (selected room))) (quotient shown 2)) 0 (- count shown)))
+              shown)))
+
+    (define (index->line lines index)
+      (let loop ((lines lines) (index index) (line 0))
+        (if (or (null? lines) (<= index (string-length (car lines))))
+            line
+            (loop (cdr lines) (- index (string-length (car lines)) 1) (+ line 1)))))
+
+    (define (code-targets room)
+      (if (or (not (eq? (view room) 'split)) (null? (code-lines room)))
+          '()
+          (let* ((layout (code-layout room)) (height (* 10 (car layout))) (first (cadr layout)))
+            (let loop ((n (- (list-ref layout 2) 1)) (targets '()))
+              (if (< n 0)
+                  targets
+                  (loop (- n 1)
+                        (cons (list (right-left) (+ (code-top) gap (* n height)) (right-width) height
+                                    'code-line (+ first n))
+                              targets)))))))
+
     ;; The field covers its slot and grows with its text, inside the panel. A list opens below its slot, or above it when
     ;; there is no room below.
     (define char-width 12) ; at scale 2
@@ -749,7 +855,7 @@
                (memq action '(field choose))))))
 
     (define (room-blocks-targets room)
-      (append (field-targets room) (palette-targets room) (stack-targets room) (button-targets)))
+      (append (field-targets room) (palette-targets room) (stack-targets room) (button-targets) (code-targets room)))
 
     (define (target-at targets x y)
       (cond ((null? targets) #f)
@@ -1111,11 +1217,11 @@
         (apply km/rect-lines x y w h (if (and chosen? (not (slot room))) 3 1) (if chosen? ink border))
         (draw-items items x y w frame-of)))
 
-    (define (button-text action)
+    (define (button-text room action)
       (case action
         ((run) "Run (R)")
         ((starter) "Starter (F2)")
-        ((view) "Code/Canvas (Tab)")
+        ((view) (if (eq? (view room) 'split) "Hide Code (Tab)" "Show Code (Tab)"))
         (else "Open in Code (E)")))
 
     (define (draw-target room x y w h action . args)
@@ -1135,7 +1241,7 @@
                       paper)))
         ((nudge) (qb-draw-pill x y w h (if (= (car args) 1) ">" "<") paper ink))
         (else
-         (qb-draw-pill x y w h (button-text action)
+         (qb-draw-pill x y w h (button-text room action)
                        (qb-palette-color (case action
                                            ((run) 'accent-teal)
                                            ((graduate) 'accent-plum)
@@ -1144,17 +1250,17 @@
 
     ;; Draws syntax-highlighted Scheme using the lines and tokens cached in show!.
     (define (draw-code room x y w h)
-      (let* ((lines (code-lines room))
-             (tokens (code-tokens room))
-             (line-count (max 1 (length lines)))
-             (longest (apply max 1 (map string-length lines)))
-             (scale (clamp (min (/ (- w (* 2 gap)) (* 6 longest)) (/ (- h (* 2 gap)) (* 10 line-count))) 1 2)))
+      (let* ((layout (code-layout room)) (scale (car layout)) (first (cadr layout)))
         (draw-panel x y w h panel #f)
         (km/push-clip x y w h)
-        (let loop ((ls lines) (ts tokens) (line-y (+ y gap)))
-          (when (and (pair? ls) (pair? ts) (< line-y (+ y h)))
-            (scheme-draw-highlighted-line (car ls) (car ts) (+ x gap) line-y 0 (string-length (car ls)) scale)
-            (loop (cdr ls) (cdr ts) (+ line-y (* 10 scale)))))
+        (unless (null? (code-lines room))
+          (let loop ((lines (list-tail (code-lines room) first)) (tokens (list-tail (code-tokens room) first))
+                     (n 0))
+            (when (and (pair? lines) (pair? tokens) (< n (list-ref layout 2)))
+              (scheme-draw-highlighted-line (car lines) (car tokens) (+ x gap) (+ y gap (* n 10 scale)) 0
+                                            (string-length (car lines)) scale)
+              (loop (cdr lines) (cdr tokens) (+ n 1)))))
+        (draw-text "Read only. Click a line to edit it in Code" (+ x gap) (- (+ y h) 19) (- w (* 2 gap)) muted)
         (km/pop-clip)))
 
     ;; The edges of everything the turtle drew, (left top right bottom), always with the middle of its world.
@@ -1204,13 +1310,11 @@
         (km/pop-clip)))
 
     (define (draw-right room)
-      (let* ((x (right-left)) (w (right-width)) (h (right-height)) (half (/ (- h gap) 2)))
-        (case (view room)
-          ((code) (draw-code room x top w h))
-          ((canvas) (draw-canvas room x top w h))
-          (else
-           (draw-canvas room x top w half)
-           (draw-code room x (+ top half gap) w half)))))
+      (let ((x (right-left)) (w (right-width)))
+        (cond ((eq? (view room) 'canvas) (draw-canvas room x top w (right-height)))
+              (else
+               (draw-canvas room x top w (split-height))
+               (draw-code room x (code-top) w (split-height))))))
 
     (define (draw-drag-overlays room)
       (when (drag-active? room)

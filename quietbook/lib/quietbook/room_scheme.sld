@@ -2,6 +2,7 @@
 ;;; build. Programs never run here: they are queued with qb/sandbox-run!, and the host runs them between frames.
 (define-library (quietbook room-scheme)
   (export room-scheme-init room-scheme-update! room-scheme-draw room-scheme-state-summary room-scheme-load-code!
+          room-scheme-take-program!
           room-scheme-title room-scheme-focus room-scheme-lines room-scheme-code room-scheme-cursor
           room-scheme-repl-line room-scheme-repl-history room-scheme-running? room-scheme-message room-scheme-console
           room-scheme-tokens room-scheme-undefined-spans room-scheme-undef-hint room-scheme-repl-tokens
@@ -12,7 +13,9 @@
           scheme-starters scheme-find-matching-paren scheme-friendly-error)
   (import (scheme base) (scheme inexact)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input)
-          (quietbook scheme-syntax) (quietbook function-catalog))
+          (quietbook scheme-syntax) (quietbook function-catalog)
+          (only (quietbook blocks-compiler)
+                scheme-string->blocks blocks-error? blocks-error-line blocks-error-column blocks-error-message))
   (begin
     (define header-height 48)
     (define pad 12)
@@ -298,7 +301,7 @@
       (make-studio profile title editor others match focus prompt history recalled running? seen outcome ops gates
                    shortcut? message message-time
                    cached-lines editor-tokens undef-spans cached-repl-lines repl-tokens
-                   sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel menu)
+                   sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel menu shared handoff)
       studio?
       (profile profile)
       (title room-scheme-title set-title!)
@@ -328,7 +331,9 @@
       (editor-scrolled? editor-scrolled? set-editor-scrolled?!)
       (console-scroll room-scheme-console-scroll set-console-scroll!)
       (panel panel set-panel!)
-      (menu menu set-menu!))
+      (menu menu set-menu!)
+      (shared shared set-shared!) ; the last text that went to or came from the Blocks room, or #f
+      (handoff handoff set-handoff!))
 
     (define (sync-editor-cache! st)
       (let ((cur (lines (editor st))))
@@ -350,7 +355,7 @@
              (st (make-studio (if (pair? profile) (car profile) "explorer")
                               (car first) (text->buffer (cdr first)) (cdr scheme-starters) #f 'editor (text->buffer "")
                               '() 0 #f 0 #f '() '() #f #f 0
-                              #f '() '() #f '() #f #f 0 #f 0 #f #f)))
+                              #f '() '() #f '() #f #f 0 #f 0 #f #f #f #f)))
         (sync-editor-cache! st)
         (sync-repl-cache! st)
         st))
@@ -419,9 +424,9 @@
                    (string-append "Undefined: " name " (did you mean " suggestion "?)")
                    (string-append "Undefined: " name))))))
 
-    (define (say! st text)
+    (define (say! st text . seconds)
       (set-message! st text)
-      (set-message-time! st message-seconds))
+      (set-message-time! st (if (pair? seconds) (car seconds) message-seconds)))
 
     ;;; Running
 
@@ -481,9 +486,79 @@
       (set-match! st (find-match st))
       (run-editor! st))
 
-    ;; Replaces what is in the editor and runs it. F2 goes back to what was there, unless it had the same title.
-    (define (room-scheme-load-code! st title code)
-      (switch! st title code (without title (cons (current-program st) (others st)))))
+    ;; Whether a kid made this program and has it nowhere else.
+    (define (work? st program)
+      (not (or (blank? (cdr program)) (equal? (cdr program) (shared st)) (member program scheme-starters))))
+
+    ;; The first of "Before Blocks", "Before Blocks 2", and so on that no program has.
+    (define (free-title programs)
+      (let loop ((n 1))
+        (let ((title (if (= n 1) "Before Blocks" (string-append "Before Blocks " (number->string n)))))
+          (if (assoc title programs) (loop (+ n 1)) title))))
+
+    ;; Opens a program from the Blocks room with the cursor at character `index`, and runs it unless it is what is here
+    ;; already. It takes the place of the one with its title. If that, or what was in the editor, is work that Blocks
+    ;; does not have, F2 goes to it.
+    (define (room-scheme-load-code! st title code . index)
+      (let ((current (current-program st)))
+        (cond ((string=? code (room-scheme-code st))
+               (set-focus! st 'editor)
+               (set-panel! st #f)
+               (set-menu! st #f)
+               (clear-selection! st))
+              (else
+               (let* ((same (assoc title (others st)))
+                      (others (without title (others st)))
+                      (starter (assoc (car current) scheme-starters))
+                      (others (cond ((string=? (car current) title) others)
+                                    ((not (work? st current)) (cons current others))
+                                    (starter (cons starter others)) ; as it was
+                                    (else others)))
+                      (keep (lambda (program others)
+                              (if (and program (work? st program))
+                                  (let ((name (free-title others)))
+                                    (say! st (string-append "Your other code is in \"" name "\" (F2)") 8)
+                                    (cons (cons name (cdr program)) others))
+                                  others))))
+                 (switch! st title code (keep current (keep same others))))))
+        (set-shared! st (room-scheme-code st))
+        (let* ((text-lines (room-scheme-lines st))
+               (place (index->place text-lines (clamp (if (pair? index) (car index) 0) 0
+                                                      (string-length (room-scheme-code st))))))
+          (move-to! st (car place) (cdr place)))))
+
+    (define (move-to! st row col)
+      (move! (editor st) row col)
+      (set-editor-scrolled?! st #f)
+      (set-match! st (find-match st)))
+
+    ;; The character that the cursor is at in the text, counted from 0. In the space before a line, it is where the line
+    ;; starts.
+    (define (cursor-index st)
+      (let* ((b (editor st)) (indent (- (string-length (line b)) (string-length (trim-left (line b))))))
+        (place->index (room-scheme-lines st) (row b) (max (col b) indent))))
+
+    ;; Asks for the program to be shown in the Blocks room. If it cannot be read, goes to the mistake instead.
+    (define (open-in-blocks! st)
+      (let* ((code (room-scheme-code st)) (blocks (scheme-string->blocks code)))
+        (set-panel! st #f)
+        (set-menu! st #f)
+        (set-dragging?! st #f)
+        (cond ((blocks-error? blocks)
+               (clear-selection! st)
+               (set-focus! st 'editor)
+               (move-to! st (- (blocks-error-line blocks) 1) (- (blocks-error-column blocks) 1))
+               (say! st (blocks-error-message blocks) 8))
+              (else
+               (set-shared! st code)
+               (set-handoff! st (list (room-scheme-title st) code blocks (cursor-index st)))))))
+
+    ;; The program to open in the Blocks room as (title text blocks index), once after each time the kid asks. Otherwise
+    ;; #f.
+    (define (room-scheme-take-program! st)
+      (let ((program (handoff st)))
+        (set-handoff! st #f)
+        program))
 
     (define (next-program! st)
       (let ((next (car (others st))))
@@ -789,6 +864,7 @@
                 ((run) (run-editor! st))
                 ((next) (next-program! st))
                 ((save) (save! st))
+                ((blocks) (open-in-blocks! st))
                 ((functions) (toggle-panel! st))
                 ((category) (show! (panel st) (list-ref target 5) ""))
                 ((entry) (choose-entry! (panel st) (list-ref target 5)))
@@ -861,6 +937,7 @@
           (cond ((pressed? key-f5) (run-editor! st))
                 ((pressed? key-f2) (next-program! st))
                 ((pressed? key-f3) (set-menu! st #f) (toggle-panel! st))
+                ((pressed? key-f4) (open-in-blocks! st))
                 ((panel st) (update-panel! st sticky pressed? text))
                 ((and (menu st) (pressed? key-tab)) (accept-suggestion! st))
                 ((pressed? key-tab)
@@ -1012,6 +1089,7 @@
     (define run-pill-w 108)
     (define next-pill-w 120)
     (define save-pill-w 168)
+    (define blocks-pill-w 188)
     (define functions-pill-w 188)
 
     (define (text-width text scale) (* scale (max 0 (- (* 6 (string-length text)) 1))))
@@ -1022,7 +1100,8 @@
              (save-x (- right save-pill-w))
              (next-x (- save-x pill-gap next-pill-w))
              (run-x (- next-x pill-gap run-pill-w)))
-        (list (list run-x pill-y run-pill-w pill-h 'run)
+        (list (list (- run-x pill-gap blocks-pill-w) pill-y blocks-pill-w pill-h 'blocks)
+              (list run-x pill-y run-pill-w pill-h 'run)
               (list next-x pill-y next-pill-w pill-h 'next)
               (list save-x pill-y save-pill-w pill-h 'save)
               (list (- (km/width) pad functions-pill-w) (+ (cheat-top) (/ (- cheat-height pill-h) 2))
@@ -1212,6 +1291,12 @@
         (when (eq? (room-scheme-focus st) 'repl) (draw-caret (+ x (* char-width (- (col b) skip))) y))
         (draw-frame 0 top (left-width) (prompt-height) (eq? (room-scheme-focus st) 'repl))))
 
+    ;; It covers old prompt lines, which are out of the way of the cursor.
+    (define (draw-message st)
+      (when (room-scheme-message st)
+        (qb-draw-pill pad (+ (prompt-top) 6) (- (left-width) (* 2 pad)) 28 (room-scheme-message st)
+                      (qb-palette-color 'ink) (qb-palette-color 'canvas-bg))))
+
     (define (draw-suggestions st)
       (let ((rows (room-scheme-suggestion-targets st)))
         (when (pair? rows)
@@ -1377,6 +1462,8 @@
            (let ((tx (car t)) (ty (cadr t)) (tw (list-ref t 2)) (th (list-ref t 3)) (action (list-ref t 4)))
              (case action
                ((run) (qb-draw-pill tx ty tw th "Run (F5)" (qb-palette-color 'accent-teal) paper))
+               ((blocks)
+                (qb-draw-pill tx ty tw th "Open in Blocks (F4)" (qb-palette-color 'accent-sky) paper))
                ((next) (qb-draw-pill tx ty tw th "Next (F2)" (qb-palette-color 'muted-ink) paper))
                ((save) (qb-draw-pill tx ty tw th "Save (Ctrl+S)" (qb-palette-color 'accent-sage) paper))
                ((functions) (qb-draw-pill tx ty tw th "Functions (F3)" (qb-palette-color 'accent-plum) paper)))))
@@ -1391,11 +1478,11 @@
              (targets (room-scheme-targets))
              (sub-x (+ 32 (text-width "Code" 3)))
              (max-sub-w (max 0 (- (car (car targets)) 16 sub-x)))
-             (raw-sub (or (room-scheme-message st) (room-scheme-undef-hint st) (room-scheme-title st))))
+             (raw-sub (or (and (panel st) (room-scheme-message st)) (room-scheme-undef-hint st) (room-scheme-title st))))
         (apply km/clear (qb-palette-color 'canvas-bg))
         (if (panel st)
             (draw-panel st)
-            (begin (draw-editor st) (draw-prompt st) (draw-suggestions st)))
+            (begin (draw-editor st) (draw-prompt st) (draw-message st) (draw-suggestions st)))
         (draw-canvas st x header-height w ch)
         (draw-console st x con-top w (- ct con-top))
         (apply km/rect x ct w cheat-height (qb-palette-color 'panel-bg))

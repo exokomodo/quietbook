@@ -384,6 +384,233 @@ static void test_catalog_examples_run(void) {
     }
 }
 
+/* ── One program in Blocks and Code ──────────────────────────────────────── */
+
+#define CODE_TEXT "(room-scheme-code (shell-room-state shell 'scheme))"
+#define CODE_CURSOR "(room-scheme-cursor (shell-room-state shell 'scheme))"
+#define CODE_TITLE "(room-scheme-title (shell-room-state shell 'scheme))"
+#define BLOCKS "(room-blocks-blocks (shell-room-state shell 'blocks))"
+#define BLOCKS_TEXT "(room-blocks-code (shell-room-state shell 'blocks))"
+
+static void import_rooms(QbHost* host) {
+    expect_ui(host,
+              "(begin (import (quietbook room-scheme) (quietbook room-blocks) (quietbook blocks-compiler)"
+              "               (quietbook host)) #t)",
+              "#t");
+}
+
+static void type_code(QbHost* host, const char* code) {
+    char source[512];
+    snprintf(source,
+             sizeof(source),
+             "(begin (room-scheme-load-code! (shell-room-state shell 'scheme) \"Mine\" \"%s\") #t)",
+             code);
+    expect_ui(host, source, "#t");
+    frame(host);
+}
+
+static void go_to(QbHost* host, int number) {
+    press(host, KM_KEY_ESCAPE);
+    press(host, number);
+}
+
+static void test_one_program_there_and_back(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        import_rooms(host);
+        press(host, KM_KEY_DOWN);
+        press(host, 'e');
+        IN_ROOM(host, "scheme");
+        expect_ui(host, "(equal? " CODE_TEXT " " BLOCKS_TEXT ")", "#t");
+        expect_ui(host, CODE_CURSOR, "(1 . 0)"); /* at the selected block */
+
+        /* Edit the text, comment and all. */
+        text(host, "(dot   9) ; hi ");
+        frame(host);
+        press(host, KM_KEY_ENTER);
+        press(host, KM_KEY_UP);
+        press(host, KM_KEY_F4);
+        IN_ROOM(host, "blocks");
+        SUMMARY(host, "(selected-index . 1)");
+        expect_ui(host,
+                  BLOCKS,
+                  "((clear) (dot 9) (comment \" hi \") (color \"teal\") (repeat 4 ((forward 80) (turn-right 90))))");
+        expect_ui(host, "(equal? " CODE_TEXT " " BLOCKS_TEXT ")", "#t");
+
+        /* Nothing changed, so the text is exactly the same. */
+        expect_ui(host, "(define exact " CODE_TEXT ")", "exact");
+        press(host, 'e');
+        IN_ROOM(host, "scheme");
+        expect_ui(host, "(equal? " CODE_TEXT " exact)", "#t");
+        press(host, KM_KEY_F4);
+
+        press(host, KM_KEY_RIGHT);
+        press(host, 'e');
+        IN_ROOM(host, "scheme");
+        expect_ui(host,
+                  CODE_TEXT,
+                  "\"(clear)\n(dot 11)\n; hi \n(color \"teal\")\n"
+                  "(repeat 4 (lambda ()\n  (forward 80)\n  (turn-right 90)))\n\"");
+        SUMMARY(host, "starter=From Blocks");
+        frame(host);
+        SUMMARY(host, "last-ok=#t");
+        SUMMA_TEST_ASSERT(!shows(host, "Before Blocks"));
+    }
+}
+
+static void test_switching_rooms_carries_nothing(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        import_rooms(host);
+        expect_ui(host, "(define before (cons " BLOCKS " " CODE_TEXT "))", "before");
+        go_to(host, '5');
+        go_to(host, '4');
+        expect_ui(host, "(equal? before (cons " BLOCKS " " CODE_TEXT "))", "#t");
+    }
+}
+
+static void test_code_that_cannot_be_read_stays(void) {
+    new_data_dir();
+    WITH_SHELL(host, "code", false) {
+        frame(host);
+        import_rooms(host);
+        type_code(host, "(clear)\\n  (dot 1");
+        press(host, KM_KEY_F4);
+        IN_ROOM(host, "scheme");
+        expect_ui(host, CODE_CURSOR, "(1 . 2)");
+        SUMMA_TEST_ASSERT(shows(host, "This ( has no matching )."));
+    }
+}
+
+static void test_unsaved_work_is_kept(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        import_rooms(host);
+        press(host, KM_KEY_DELETE); /* now these are the kid's own blocks */
+        expect_ui(host, "(define old-blocks " BLOCKS ")", "old-blocks");
+        go_to(host, '5');
+        text(host, "(dot 5)");
+        frame(host);
+        expect_ui(host, "(define old-code " CODE_TEXT ")", "old-code");
+        press(host, KM_KEY_F4);
+        IN_ROOM(host, "blocks");
+        SUMMA_TEST_ASSERT(shows(host, "Press [ to see your other blocks"));
+        press(host, '[');
+        expect_ui(host, "(equal? " BLOCKS " old-blocks)", "#t");
+        press(host, 'a');
+        go_to(host, '5');
+        text(host, "(dot 6)");
+        frame(host);
+        expect_ui(host, "(define old-code " CODE_TEXT ")", "old-code");
+        go_to(host, '4');
+        press(host, 'e');
+        IN_ROOM(host, "scheme");
+        SUMMARY(host, "starter=From Blocks");
+        SUMMA_TEST_ASSERT(shows(host, "Your other code is in \"Before Blocks\" (F2)"));
+        press(host, KM_KEY_F2);
+        SUMMARY(host, "starter=Before Blocks");
+        expect_ui(host, "(equal? " CODE_TEXT " old-code)", "#t");
+    }
+}
+
+static void test_a_line_of_code_opens_there(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        import_rooms(host);
+        SUMMA_TEST_ASSERT(shows(host, "Read only. Click a line to edit it in Code"));
+        /* A line is drawn one word at a time, and the blocks do not say "lambda". */
+        click_text(host, "lambda");
+        IN_ROOM(host, "scheme");
+        expect_ui(host, CODE_CURSOR, "(2 . 0)");
+        click_text(host, "Open in Blocks (F4)");
+        IN_ROOM(host, "blocks");
+        SUMMARY(host, "(selected-index . 2)");
+        press(host, KM_KEY_TAB);
+        SUMMARY(host, "(right-view . canvas)");
+        SUMMA_TEST_ASSERT(!shows(host, "lambda"));
+        press(host, KM_KEY_TAB);
+        SUMMARY(host, "(right-view . split)");
+    }
+}
+
+/* What the last program did. */
+#define WHAT_IT_DID                                                               \
+    "(let ((r (qb/sandbox-result))) (list (map (lambda (key) (cdr (assq key r)))" \
+    " '(ok? error result stdout turtle-x turtle-y turtle-heading))"               \
+    " (qb/sandbox-turtle-ops) (qb/sandbox-logic-state)))"
+
+static void test_every_code_starter_opens_in_blocks(void) {
+    new_data_dir();
+    WITH_SHELL(host, "code", false) {
+        frame(host);
+        import_rooms(host);
+        for (int i = 0; i < 6; ++i) {
+            press(host, KM_KEY_F5);
+            expect_ui(host, "(define did " WHAT_IT_DID ")", "did");
+            expect_ui(host, "(car (car did))", "#t");
+            expect_ui(host, "(define exact " CODE_TEXT ")", "exact");
+            uint64_t seq = host->eval_seq;
+            press(host, KM_KEY_F4);
+            IN_ROOM(host, "blocks");
+            SUMMA_TEST_ASSERT(host->eval_seq == seq + 1u); /* it runs there too */
+            expect_ui(host, "(equal? did " WHAT_IT_DID ")", "#t");
+            /* The same once the blocks are written out as new text. */
+            expect_ui(host, "(qb/sandbox-run! (blocks->scheme-string " BLOCKS ") #t)", "#t");
+            frame(host);
+            SUMMA_TEST_ASSERT(host->eval_seq == seq + 2u);
+            expect_ui(host, "(equal? did " WHAT_IT_DID ")", "#t");
+            press(host, 'e');
+            IN_ROOM(host, "scheme");
+            expect_ui(host, "(equal? " CODE_TEXT " exact)", "#t");
+            press(host, KM_KEY_F2);
+        }
+        SUMMARY(host, "starter=Spiral"); /* all the way around, with nothing added */
+    }
+}
+
+static void test_each_kid_has_a_program(void) {
+    new_data_dir();
+    WITH_SHELL(host, "code", false) {
+        frame(host);
+        import_rooms(host);
+        type_code(host, "(dot 7) ; mine");
+        press(host, KM_KEY_F4);
+        IN_ROOM(host, "blocks");
+        press(host, KM_KEY_F10);
+        click_left_of(host, "Add", 200.0f);
+        text(host, "Ada");
+        frame(host);
+        press(host, KM_KEY_ENTER);
+        SUMMARY(host, ":profile \"ada\"");
+        SUMMARY(host, "(starter-name . \\\"Square\\\")");
+        press(host, KM_KEY_F10);
+        frame(host);
+        expect_ui(host, "(length (qb/sandbox-turtle-ops))", "4");
+        press(host, KM_KEY_DELETE);
+        press(host, 'e');
+        IN_ROOM(host, "scheme");
+        expect_ui(host, "(define other (cons " BLOCKS " " CODE_TEXT "))", "other");
+
+        press(host, KM_KEY_F10);
+        click_text(host, "Explorer");
+        expect_ui(host, CODE_TEXT, "\"(dot 7) ; mine\"");
+        expect_ui(host, BLOCKS, "((dot 7) (comment \" mine\"))");
+        press(host, KM_KEY_F10);
+        go_to(host, '4');
+        frame(host);
+        expect_ui(host, "(length (qb/sandbox-turtle-ops))", "1"); /* not the other drawing */
+        press(host, KM_KEY_F10);
+        click_text(host, "Ada");
+        expect_ui(host, "(equal? other (cons " BLOCKS " " CODE_TEXT "))", "#t");
+        frame(host);
+        expect_ui(host, "(length (qb/sandbox-turtle-ops))", "4");
+    }
+}
+
 static void test_functions_panel(void) {
     new_data_dir();
     WITH_SHELL(host, "code", false) {
@@ -728,6 +955,13 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_blocks_reruns_after_scheme);
     SUMMA_TEST_RUN(test_catalog_has_every_native);
     SUMMA_TEST_RUN(test_catalog_examples_run);
+    SUMMA_TEST_RUN(test_one_program_there_and_back);
+    SUMMA_TEST_RUN(test_switching_rooms_carries_nothing);
+    SUMMA_TEST_RUN(test_code_that_cannot_be_read_stays);
+    SUMMA_TEST_RUN(test_unsaved_work_is_kept);
+    SUMMA_TEST_RUN(test_a_line_of_code_opens_there);
+    SUMMA_TEST_RUN(test_every_code_starter_opens_in_blocks);
+    SUMMA_TEST_RUN(test_each_kid_has_a_program);
     SUMMA_TEST_RUN(test_functions_panel);
     SUMMA_TEST_RUN(test_suggestions);
     SUMMA_TEST_RUN(test_blocks_field);
