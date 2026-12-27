@@ -184,6 +184,57 @@ static void test_switcher(void) {
     }
 }
 
+/* Kids see "Code". The room keeps the name scheme inside, so that saved work still loads. */
+static void test_the_scheme_room_is_called_code(void) {
+    static const char* const names[] = {"code", "scheme"};
+    new_data_dir();
+    for (size_t i = 0; i < 2u; ++i) {
+        WITH_SHELL(host, names[i], false) {
+            frame(host);
+            IN_ROOM(host, "scheme");
+            SUMMA_TEST_ASSERT(shows(host, "Code") && !shows(host, "Scheme"));
+            press(host, KM_KEY_ESCAPE);
+            press(host, '1');
+            IN_ROOM(host, "art");
+            press(host, KM_KEY_ESCAPE);
+            SUMMA_TEST_ASSERT(shows(host, "Code") && !shows(host, "Scheme"));
+            click_text(host, "Code");
+            IN_ROOM(host, "scheme");
+        }
+    }
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        SUMMA_TEST_ASSERT(shows(host, "Open in Code (E)"));
+    }
+}
+
+/* Only comments in the libraries that draw may say "Scheme". */
+static void test_no_library_draws_scheme(void) {
+    static const char* const libraries[] = {"shell",
+                                            "profiles",
+                                            "theme",
+                                            "room_art",
+                                            "room_music",
+                                            "room_play",
+                                            "room_blocks",
+                                            "room_scheme",
+                                            "room_logic",
+                                            "room_write"};
+    for (size_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); ++i) {
+        char path[1024];
+        char line[1024];
+        snprintf(path, sizeof(path), "%s/_main/quietbook/lib/quietbook/%s.sld", g_runfiles, libraries[i]);
+        FILE* const f = fopen(path, "r");
+        SUMMA_TEST_ASSERT_MSG(f != nullptr, path);
+        while (f && fgets(line, sizeof(line), f)) {
+            if (line[strspn(line, " ")] != ';')
+                SUMMA_TEST_ASSERT_MSG(!strstr(line, "Scheme"), line);
+        }
+        if (f)
+            fclose(f);
+    }
+}
+
 /* Keys repeat while they are held. Neither the repeats nor the letters they type may reach the new room. */
 static void test_held_keys_stay_out_of_the_new_room(void) {
     new_data_dir();
@@ -451,6 +502,8 @@ int main(int argc, char** argv) {
     snprintf(g_runfiles, sizeof(g_runfiles), "%s", runfiles ? runfiles : ".");
     summa_test_begin("qb_shell", argc, argv);
     SUMMA_TEST_RUN(test_switcher);
+    SUMMA_TEST_RUN(test_the_scheme_room_is_called_code);
+    SUMMA_TEST_RUN(test_no_library_draws_scheme);
     SUMMA_TEST_RUN(test_held_keys_stay_out_of_the_new_room);
     SUMMA_TEST_RUN(test_blocks_graduate);
     SUMMA_TEST_RUN(test_blocks_reruns_after_scheme);

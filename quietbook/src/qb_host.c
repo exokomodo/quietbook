@@ -406,7 +406,8 @@ static char* default_data_dir(void) {
 }
 
 static bool fill_config(QbHostConfig* cfg, char* err, size_t err_cap) {
-    const char* const wanted = cfg->initial_room && *cfg->initial_room ? cfg->initial_room : ROOMS[0];
+    const char* const asked  = cfg->initial_room && *cfg->initial_room ? cfg->initial_room : ROOMS[0];
+    const char* const wanted = strcmp(asked, "code") == 0 ? "scheme" : asked; /* kids see "Code" */
     const char* const data   = env_or(cfg->data_dir, "QUIETBOOK_DATA_DIR_STATE", nullptr);
     const char* const usb    = env_or(cfg->usb_pack_dir, "QUIETBOOK_USB_PACK_DIR", "/run/quietbook-usb");
     cfg->initial_room        = nullptr;
@@ -419,7 +420,7 @@ static bool fill_config(QbHostConfig* cfg, char* err, size_t err_cap) {
     if (!cfg->initial_room)
         return fail(err,
                     err_cap,
-                    "There is no room called \"%.40s\"; choose art, music, play, blocks, scheme, logic, or write",
+                    "There is no room called \"%.40s\"; choose art, music, play, blocks, code, logic, or write",
                     wanted);
     if (!cfg->data_dir)
         return fail(err, err_cap, "There is nowhere to save work; pass --data-dir DIR or set HOME");
@@ -454,7 +455,7 @@ bool qb_host_create(QbHost** out, const QbHostConfig* cfg, char* err, size_t err
     else if (!qb_storage_init(&host->storage, host->cfg.data_dir, host->cfg.usb_pack_dir, cfg->headless))
         broken = "storage";
     else if (!register_libraries(host))
-        broken = "the Scheme libraries";
+        broken = "the room libraries";
     if (broken) {
         qb_host_destroy(host);
         return fail(err, err_cap, "Cannot start %s", broken);

@@ -799,7 +799,7 @@
         ((run) "Run (R)")
         ((starter) "Starter (F2)")
         ((view) "Code/Canvas (Tab)")
-        (else "Open in Scheme (E)")))
+        (else "Open in Code (E)")))
 
     (define (draw-target room x y w h action . args)
       (case action
