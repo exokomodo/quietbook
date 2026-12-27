@@ -65,7 +65,7 @@ quietbook/
   src/                        # C23 implementations + qb_summa_impl.c
   cartridges/quietbook/
     main.scm                  # Cartridge entrypoint
-  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, code-reader, blocks-compiler, function-catalog, room-*, shell)
+  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, code-reader, blocks-compiler, function-catalog, logic-programs, room-*, shell)
   tests/
     BUILD.bazel               # Auto-discovers test_*.scm via glob(["test_*.scm"])
     *.test.c                  # C23 unit tests
