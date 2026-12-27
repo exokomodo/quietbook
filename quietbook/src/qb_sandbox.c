@@ -499,6 +499,29 @@ static bool kid_gate_count(const Call* c) {
     return true;
 }
 
+/* ── Chance ──────────────────────────────────────────────────────────────── */
+
+/* Whole numbers this large are still exact, and so is the distance between any two. */
+static bool whole_number(const KmHostValue* v, int64_t* out) {
+    double n = 0.0;
+    if (!number(v, &n) || floor(n) != n || fabs(n) > 1e9)
+        return false;
+    *out = (int64_t)n;
+    return true;
+}
+
+/* Either end can come up, and the ends can be in either order. */
+static bool kid_random_between(const Call* c) {
+    int64_t a = 0;
+    int64_t b = 0;
+    if (!whole_number(&c->argv[0], &a) || !whole_number(&c->argv[1], &b))
+        return false;
+    const int64_t  low  = a < b ? a : b;
+    const uint64_t span = (uint64_t)(a < b ? b - a : a - b) + 1u;
+    *c->out             = km_host_int(low + (int64_t)(km_rng_u32(&c->sb->engine.rng) % span));
+    return true;
+}
+
 /* ── The kid's interpreter ───────────────────────────────────────────────── */
 
 static const KidNative NATIVES[] = {
@@ -526,6 +549,7 @@ static const KidNative NATIVES[] = {
     {"note", kid_note, 1u, 2u, "(note 'c4) or (note 60 1)"},
     {"drum", kid_drum, 1u, 1u, "(drum 'kick)"},
     {"say", kid_say, 1u, 1u, "(say \"hello\")"},
+    {"random-between", kid_random_between, 2u, 2u, "(random-between 1 10)"},
     {"gate-reset!", kid_gate_reset, 0u, 0u, "(gate-reset!)"},
     {"gate-add", kid_gate_add, 3u, 3u, "(gate-add \"AND\" 100 50)"},
     {"gate-wire", kid_gate_wire, 3u, 3u, "(gate-wire 0 2 1)"},
@@ -757,14 +781,14 @@ const char* qb_sandbox_native_name(size_t index) {
     return index < NATIVE_COUNT ? NATIVES[index].name : nullptr;
 }
 
-bool qb_sandbox_create(QbSandbox** out) {
+bool qb_sandbox_create(QbSandbox** out, uint64_t seed) {
     if (!out)
         return false;
     *out                = nullptr;
     QbSandbox* const sb = calloc(1u, sizeof(*sb));
     if (!sb)
         return false;
-    if (!km_engine_init(&sb->engine, 640u, 480u, 1u)) {
+    if (!km_engine_init(&sb->engine, 640u, 480u, seed)) {
         free(sb);
         return false;
     }

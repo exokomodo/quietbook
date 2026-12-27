@@ -9,6 +9,9 @@
 ;;; (set-var NAME SLOT) is a definition at the top and a set! inside a body. Loaded code uses it only at the top, and
 ;;; has (define NAME SLOT) and (set! NAME SLOT) elsewhere.
 ;;;
+;;; (change-by NAME SLOT) adds to a variable. Loaded code uses it only for a name that the program has already defined
+;;; at the top. If neither of these two has a definition before it, the code begins with (define NAME 0).
+;;;
 ;;; These hold whatever has no block of its own, so that every program that can be read has blocks:
 ;;;   (form HEAD SLOT ...)      any other list, or () as (form)
 ;;;   (dotted SLOT ... TAIL)    a list with a dot before its tail
@@ -19,7 +22,10 @@
 ;;;
 ;;; Every editor takes an index that is either a row of (block-flatten blocks) or a path. A path is
 ;;; (position), or (position body position ...) inside a holder, where body counts that block's bodies from 0.
-;;; Only a path can name the end of a body, or an empty one, for blocks-insert. Slots have no paths.
+;;; Only a path can name the end of a body, or an empty one, for blocks-insert.
+;;;
+;;; A slot is named by its block's index and a slot path: its position in the block, then its position in the expression
+;;; there, and so on. In (if (form > step 10) ()), (1) is the question and (1 3) is the 10.
 ;;;
 ;;; Nothing here changes its arguments. An index that names no block leaves the program as it was, except that
 ;;; blocks-insert then adds at the nearest end.
@@ -34,17 +40,31 @@
     block-palette-categories
     block-default-node
     block-category
+    block-category-colors
+    block-palette-label
+    block-slot-kind
+    block-parts
+    slot-parts
     block-label
     block-display-label
     blocks-gate-table
+    blocks-variables
+    block-bodies
+    block-height
+    block-at-path
     block-flatten
     blocks-insert
     blocks-delete
     blocks-move-up
     blocks-move-down
     blocks-move-to
+    path-prefix?
+    adjust-path-after-remove
     blocks-tweak-param
-    blocks-tweak-arg
+    blocks-slot-ref
+    blocks-set-slot
+    blocks-clear-slot
+    blocks-tweak-slot
     block-starters)
 
   (import (scheme base)
@@ -59,77 +79,107 @@
       '((motion "Motion / Art" "#3d6b66")
         (music "Music / Sound" "#c46d45")
         (control "Control" "#b8892c")
-        (logic "Logic Gates" "#6c5b7b")))
+        (questions "Questions" "#4a6f9c")
+        (numbers "Numbers" "#9a5269")))
 
-    ;; (default-node category sandbox-name tweak), in palette order. A tweak names the argument that
+    ;; Gates belong to the Logic room, so the palette does not offer them. Code that uses them still has blocks.
+    (define hidden-categories '((logic "Logic Gates" "#6c5b7b")))
+
+    ;; (type default-node category sandbox-name tweak), in palette order. A tweak names the argument that
     ;; blocks-tweak-param changes: (position range step low high) or (position choices value ...).
     (define block-types
-      '(((forward 60) motion forward (1 range 10 10 300))
-        ((backward 60) motion backward (1 range 10 10 300))
-        ((turn-right 90) motion turn-right (1 range 15 15 180))
-        ((turn-left 90) motion turn-left (1 range 15 15 180))
-        ((color "teal") motion color
-         (1 choices "teal" "terracotta" "plum" "ochre" "sage" "sky" "coral" "gold" "indigo" "ink"))
-        ((pen-down) motion pen-down #f)
-        ((pen-up) motion pen-up #f)
-        ((dot 10) motion dot (1 range 2 2 60))
-        ((circle 36) motion circle (1 range 6 6 160))
-        ((clear) motion clear #f)
-        ((note "c4") music note (1 choices "c4" "d4" "e4" "g4" "a4" "c5" "d5" "e5"))
-        ((drum "bongo") music drum (1 choices "kick" "snare" "hihat" "bongo" "woodblock" "chime"))
-        ((say "hello") music say (1 choices "hello" "quietbook" "ta-da" "star" "beep" "wow"))
-        ((repeat 4 ()) control repeat (1 range 1 1 24))
-        ((if-gate 0 () ()) control if (1 range 1 0 127)) ; the sandbox holds 128 gates
-        ((set-var step 20) control define (2 range 5 0 300))
-        ((gate-reset) logic gate-reset! #f)
-        ((gate-add "AND" 0 0) logic gate-add (1 choices "INPUT" "OUTPUT" "NOT" "AND" "OR" "XOR" "NAND"))
-        ((gate-wire 0 1 0) logic gate-wire (3 choices 0 1))
-        ((gate-set 0 #t) logic gate-set (2 choices #t #f))
-        ((gate-tick 1) logic gate-tick (1 range 1 1 16))))
+      '((forward (forward 60) motion forward (1 range 10 10 300))
+        (backward (backward 60) motion backward (1 range 10 10 300))
+        (turn-right (turn-right 90) motion turn-right (1 range 15 15 180))
+        (turn-left (turn-left 90) motion turn-left (1 range 15 15 180))
+        (color (color "teal") motion color
+               (1 choices "teal" "terracotta" "plum" "ochre" "sage" "sky" "coral" "gold" "indigo" "ink"))
+        (pen-down (pen-down) motion pen-down #f)
+        (pen-up (pen-up) motion pen-up #f)
+        (dot (dot 10) motion dot (1 range 2 2 60))
+        (circle (circle 36) motion circle (1 range 6 6 160))
+        (clear (clear) motion clear #f)
+        (note (note "c4") music note (1 choices "c4" "d4" "e4" "g4" "a4" "c5" "d5" "e5"))
+        (drum (drum "bongo") music drum (1 choices "kick" "snare" "hihat" "bongo" "woodblock" "chime"))
+        (say (say "hello") music say (1 choices "hello" "quietbook" "ta-da" "star" "beep" "wow"))
+        (repeat (repeat 4 ()) control repeat (1 range 1 1 24))
+        (if (if #t ()) control if (1 choices #t #f))
+        (if-else (if #t () ()) control if (1 choices #t #f))
+        (unless (unless #t ()) control unless (1 choices #t #f))
+        (set-var (set-var step 20) control define (2 range 5 0 300))
+        (change-by (change-by step 5) control set! (2 range 5 -100 100))
+        ;; These go in slots, so their "nodes" are what a slot holds.
+        (= (form = 1 1) questions = #f)
+        (< (form < 1 1) questions < #f)
+        (> (form > 1 1) questions > #f)
+        (and (form and #t #t) questions and #f)
+        (or (form or #t #t) questions or #f)
+        (not (form not #t) questions not #f)
+        (true #t questions #f #f)
+        (false #f questions #f #f)
+        (+ (form + 1 1) numbers + #f)
+        (- (form - 1 1) numbers - #f)
+        (* (form * 1 1) numbers * #f)
+        (/ (form / 1 1) numbers / #f)
+        (random (form random-between 1 10) numbers random-between #f)))
 
     ;; Blocks that only come from code; the palette does not offer them.
     (define code-types
-      '(((home) motion home #f)
-        ((goto 0 0) motion goto #f)
-        ((if #t ()) control if #f)
-        ((when #t ()) control when #f)
-        ((unless #t ()) control unless #f)
-        ((cond else ()) control cond #f)
-        ((define x 0) control define #f)
-        ((define-function (form f) ()) control define #f)
-        ((set! x 0) control set! #f)
-        ((begin ()) control begin #f)
-        ((value 0) control #f #f)
-        ((comment "") control #f #f)
-        ((form) control #f #f)
-        ((dotted 0 0) control #f #f)
-        ((vector) control #f #f)
-        ((label 0 0) control #f #f)
-        ((label-ref 0) control #f #f)))
+      '((if-gate (if-gate 0 () ()) control if (1 range 1 0 127)) ; the sandbox holds 128 gates
+        (gate-reset (gate-reset) logic gate-reset! #f)
+        (gate-add (gate-add "AND" 0 0) logic gate-add
+                  (1 choices "INPUT" "OUTPUT" "NOT" "AND" "OR" "XOR" "NAND"))
+        (gate-wire (gate-wire 0 1 0) logic gate-wire (3 choices 0 1))
+        (gate-set (gate-set 0 #t) logic gate-set (2 choices #t #f))
+        (gate-tick (gate-tick 1) logic gate-tick (1 range 1 1 16))
+        (home (home) motion home #f)
+        (goto (goto 0 0) motion goto #f)
+        (when (when #t ()) control when (1 choices #t #f))
+        (cond (cond else ()) control cond #f)
+        (define (define x 0) control define (2 range 5 0 300))
+        (define-function (define-function (form f) ()) control define #f)
+        (set! (set! x 0) control set! (2 range 5 0 300))
+        (begin (begin ()) control begin #f)
+        (value (value 0) control #f #f)
+        (comment (comment "") control #f #f)
+        (form (form) control #f #f)
+        (dotted (dotted 0 0) control #f #f)
+        (vector (vector) control #f #f)
+        (label (label 0 0) control #f #f)
+        (label-ref (label-ref 0) control #f #f)))
 
     (define all-types (append block-types code-types))
 
     (define (find-type type)
-      (let loop ((rest all-types))
-        (cond ((null? rest) (error "There is no block of this type" type))
-              ((eq? type (car (car (car rest)))) (car rest))
-              (else (loop (cdr rest))))))
+      (or (assq type all-types) (error "There is no block of this type" type)))
 
-    (define (block-default-node type) (car (find-type type)))
-    (define (block-category type) (list-ref (find-type type) 1))
-    (define (sandbox-name type) (list-ref (find-type type) 2))
-    (define (type-tweak type) (list-ref (find-type type) 3))
+    ;; Besides the types above, the palette offers (variable NAME) for each variable.
+    (define (variable? type) (pair? type))
 
-    ;; A list of (category label color-hex block-types).
+    ;; What a new block of this type is: a node, or what a slot holds for the types that go in slots.
+    (define (block-default-node type) (if (variable? type) (cadr type) (list-ref (find-type type) 1)))
+    (define (block-category type) (if (variable? type) 'numbers (list-ref (find-type type) 2)))
+    (define (sandbox-name type) (list-ref (find-type type) 3))
+    (define (type-tweak type) (list-ref (find-type type) 4))
+
+    ;; The kind of slot that a palette type goes in, `condition` or `value`, or #f for a block that stands on its own.
+    (define (block-slot-kind type)
+      (case (block-category type) ((questions) 'condition) ((numbers) 'value) (else #f)))
+
+    ;; A list of (category label color-hex types).
     (define (block-palette-categories)
       (map (lambda (category)
              (append category
                      (list (let loop ((rest block-types))
                              (cond ((null? rest) '())
-                                   ((eq? (car category) (list-ref (car rest) 1))
-                                    (cons (car (car (car rest))) (loop (cdr rest))))
+                                   ((eq? (car category) (block-category (car (car rest))))
+                                    (cons (car (car rest)) (loop (cdr rest))))
                                    (else (loop (cdr rest))))))))
            categories))
+
+    ;; (category . color-hex) for every category that a block can have.
+    (define (block-category-colors)
+      (map (lambda (category) (cons (car category) (list-ref category 2))) (append categories hidden-categories)))
 
     ;; Where in the node its body number n is, or #f.
     (define (body-place node n)
@@ -155,23 +205,89 @@
         (display value out)
         (get-output-string out)))
 
-    ;; A slot as a label shows it: text without its quotes, and an expression as its code unless that is long.
+    ;; A slot as code: text without its quotes, and an expression unless that is long.
     (define (slot-label slot)
       (if (pair? slot) (or (flat slot 40) "...") (->text slot)))
 
-    (define (block-label node)
-      (define (label name slots)
-        (let loop ((text name) (slots slots))
-          (if (null? slots) text (loop (string-append text " " (slot-label (car slots))) (cdr slots)))))
+    ;; What a block says: a list of strings and (position kind) slots, where kind is `condition` or `value`. Only slots
+    ;; that can be edited are there; the rest is text.
+    (define (block-parts node)
+      (define (text) (->text (car node)))
+      (define (all-values)
+        (let loop ((rest (cdr node)) (position 1))
+          (if (null? rest) '() (cons (list position 'value) (loop (cdr rest) (+ position 1))))))
       (case (car node)
-        ((repeat) (string-append "repeat " (slot-label (cadr node)) "x"))
-        ((if-gate gate-add if when unless) (label (->text (car node)) (list (cadr node))))
-        ((define-function) (label "define" (list (cadr node))))
-        ((cond begin) (->text (car node)))
-        ((value) (slot-label (cadr node)))
-        ((comment) (string-append ";" (cadr node)))
-        ((form dotted vector label label-ref) (slot-label node))
-        (else (label (->text (car node)) (cdr node)))))
+        ((repeat) '("repeat" (1 value) "times"))
+        ((if) '("if" (1 condition) "then"))
+        ((when unless) (list (text) '(1 condition)))
+        ((set-var define set!) (list "set" (->text (cadr node)) "to" '(2 value)))
+        ((change-by) (list "change" (->text (cadr node)) "by" '(2 value)))
+        ((forward backward turn-right turn-left dot circle goto) (cons (text) (all-values)))
+        (else
+         (list
+          (case (car node)
+            ((if-gate gate-add cond) (string-append (text) " " (slot-label (cadr node))))
+            ((define-function) (string-append "define " (slot-label (cadr node))))
+            ((begin) (text))
+            ((value) (slot-label (cadr node)))
+            ((comment) (string-append ";" (cadr node)))
+            ((form dotted vector label label-ref) (slot-label node))
+            (else
+             (apply string-append (text)
+                    (map (lambda (slot) (string-append " " (slot-label slot))) (cdr node)))))))))
+
+    ;; The kind of slots that an operator takes, or #f for one that has no block.
+    (define (operand-kind name)
+      (case name
+        ((and or not) 'condition)
+        ((= < > <= >= + - * / random-between) 'value)
+        (else #f)))
+
+    ;; What a slot says, in the same way. Positions count from the start of the expression.
+    (define (slot-parts slot)
+      (let* ((name (and (pair? slot) (eq? (car slot) 'form) (pair? (cdr slot)) (cadr slot)))
+             (kind (operand-kind name))
+             (count (if kind (- (length slot) 2) 0)))
+        (define sign (case name ((*) "x") ((random-between) "random") (else (->text name))))
+        (define (between word)
+          (let loop ((position 3) (parts (list (list 2 kind))))
+            (if (> position (+ count 1))
+                (reverse parts)
+                (loop (+ position 1) (cons (list position kind) (cons word parts))))))
+        (cond ((boolean? slot) (list (if slot "true" "false")))
+              ((or (= count 0) (not (flat slot 160))) (list (slot-label slot)))
+              ((eq? name 'random-between) (if (= count 2) (cons sign (between "to")) (list (slot-label slot))))
+              ((= count 1) (list sign (list 2 kind)))
+              ((eq? name 'not) (list (slot-label slot)))
+              (else (between sign)))))
+
+    ;; Joins the parts of a node or expression with spaces.
+    (define (parts->text parts node)
+      (define (slot-text slot)
+        (let ((text (parts->text (slot-parts slot) slot)))
+          ;; Only an expression inside another one needs parentheses.
+          (if (and (pair? slot) (eq? (car node) 'form) (pair? (cdr (slot-parts slot))))
+              (string-append "(" text ")")
+              text)))
+      (let loop ((parts parts) (text "") (space ""))
+        (if (null? parts)
+            text
+            (let ((part (car parts)))
+              (loop (cdr parts)
+                    (string-append text space (if (string? part) part (slot-text (list-ref node (car part)))))
+                    " ")))))
+
+    (define (block-label node) (parts->text (block-parts node) node))
+
+    (define (block-palette-label type)
+      (cond ((variable? type) (->text (cadr type)))
+            ((block-slot-kind type) (if (eq? type '*) "x" (->text type)))
+            (else (case type
+                    ((repeat if unless) (->text type))
+                    ((if-else) "if / else")
+                    ((set-var) "set")
+                    ((change-by) "change by")
+                    (else (block-label (block-default-node type)))))))
 
     ;; ── Gate table & display labels ──────────────────────────────────────────
 
@@ -296,6 +412,7 @@
                (loop (cddr rest) (cons (append (list 'form (car rest)) (full-body (cadr rest))) clauses)))))
         ;; A definition may not follow expressions in a body; hoisted-names defines these names instead.
         ((set-var) (cons 'set! (cdr node)))
+        ((change-by) (list 'set! (cadr node) (list 'form '+ (cadr node) (list-ref node 2))))
         (else (cons (sandbox-name (car node)) (cdr node)))))
 
     ;; A dotted list's slots, with the dot as a part of its own.
@@ -446,16 +563,28 @@
                      (put ")"))
                     (else (put-parts "(" (node-parts node))))))))))
 
-    ;; Variables set inside a body with no top-level set-var before them, in order.
+    ;; Variables that a set-var inside a body, or a change-by, uses with no top-level set-var before it, in order.
     (define (hoisted-names blocks)
       (let loop ((rows (block-flatten blocks)) (defined '()) (hoisted '()))
         (if (null? rows)
             (reverse hoisted)
             (let ((depth (cadr (car rows))) (node (list-ref (car rows) 2)))
-              (cond ((or (not (eq? (car node) 'set-var)) (member (cadr node) defined))
+              (cond ((or (not (memq (car node) '(set-var change-by))) (member (cadr node) defined))
                      (loop (cdr rows) defined hoisted))
-                    ((= depth 0) (loop (cdr rows) (cons (cadr node) defined) hoisted))
+                    ((and (= depth 0) (eq? (car node) 'set-var))
+                     (loop (cdr rows) (cons (cadr node) defined) hoisted))
                     (else (loop (cdr rows) (cons (cadr node) defined) (cons (cadr node) hoisted))))))))
+
+    ;; The names of the variables that the program sets, in order, without those that only a function defines.
+    (define (blocks-variables blocks)
+      (let loop ((rows (block-flatten blocks)) (names '()))
+        (if (null? rows)
+            (reverse names)
+            (let ((node (list-ref (car rows) 2)))
+              (loop (cdr rows)
+                    (if (and (memq (car node) '(set-var change-by set!)) (not (memq (cadr node) names)))
+                        (cons (cadr node) names)
+                        names))))))
 
     (define empty-program '(comment "; Add a block to begin!"))
 
@@ -561,6 +690,7 @@
     (define (convert nodes bound)
       (define floating '()) ; comments to go before the block being made, last one first
       (define names '())
+      (define variables '()) ; defined at the top so far
 
       (define (float! node) (set! floating (cons node floating)))
       (define (float-comments! items) (for-each (lambda (item) (if (comment? item) (float! item))) items))
@@ -711,7 +841,13 @@
                        (else (general))))
                 ((set!)
                  (if (and (= count 3) (name-node? (part 1)))
-                     (cons 'set! (slots (after items 1) '(bind 0)))
+                     (let* ((slots (slots (after items 1) '(bind 0))) (name (car slots)) (value (cadr slots)))
+                       (if (and (memq name variables)
+                                (pair? value)
+                                (= (length value) 4)
+                                (equal? (list-tail (reverse value) 1) (list name '+ 'form)))
+                           (list 'change-by name (list-ref value 3))
+                           (cons 'set! slots)))
                      (general)))
                 (else
                  (let ((type (call-type (canonical head) (cdr parts))))
@@ -720,9 +856,16 @@
       (define (gate-branch? node)
         (and (eq? (head-name node) 'begin) (pair? (cdr (forms (cdr node))))))
 
-      (let ((blocks (statements nodes)))
-        (cons (map (lambda (block) (if (eq? (car block) 'define) (cons 'set-var (cdr block)) block)) blocks)
-              names)))
+      (define (top-level block)
+        (cond ((eq? (car block) 'define)
+               (set! variables (cons (cadr block) variables))
+               (cons 'set-var (cdr block)))
+              (else block)))
+
+      (let loop ((nodes nodes) (blocks '()))
+        (if (null? nodes)
+            (cons (reverse blocks) names)
+            (loop (cdr nodes) (append (reverse (map top-level (statement (car nodes)))) blocks)))))
 
     ;; The blocks for a program's text, or an error; see blocks-error?. Its line and column count from 1. Never runs the
     ;; text.
@@ -849,7 +992,8 @@
             ((equal? (car a) (car b)) (list-prefix-n? (cdr a) (cdr b) (- n 1)))
             (else #f)))
 
-    (define (subtree-height node)
+    ;; How many levels of blocks a block holds.
+    (define (block-height node)
       (let body-loop ((bodies (block-bodies node)) (best 0))
         (if (null? bodies)
             best
@@ -857,7 +1001,7 @@
               (if (null? children)
                   (body-loop (cdr bodies) best)
                   (child-loop (cdr children)
-                              (max best (+ 1 (subtree-height (car children))))))))))
+                              (max best (+ 1 (block-height (car children))))))))))
 
     ;; When removing `from`, any path sharing the same parent whose sibling index at that
     ;; level is strictly greater than `from`'s sibling index shifts down by 1.
@@ -885,7 +1029,7 @@
             blocks
             (let* ((adjusted-to (adjust-path-after-remove from to))
                    (target-depth (quotient (- (length adjusted-to) 1) 2)))
-              (if (> (+ target-depth (subtree-height node)) limit)
+              (if (> (+ target-depth (block-height node)) limit)
                   blocks
                   (blocks-insert (blocks-delete blocks from) adjusted-to node))))))
 
@@ -911,25 +1055,6 @@
                       (max (list-ref spec 1) (min (list-ref spec 2) (+ value (* dir (car spec))))))
                      (else value)))))))
 
-    (define (tweak-spec-for type arg-pos)
-      (case type
-        ((gate-wire)
-         (case arg-pos
-           ((1) '(1 range 1 0 127))
-           ((2) '(2 range 1 0 127))
-           ((3) '(3 choices 0 1))
-           (else #f)))
-        ((gate-set)
-         (case arg-pos
-           ((1) '(1 range 1 0 127))
-           ((2) '(2 choices #t #f))
-           (else #f)))
-        ((if-gate)
-         (if (= arg-pos 1) '(1 range 1 0 127) #f))
-        (else
-         (let ((tweak (type-tweak type)))
-           (and tweak (= (car tweak) arg-pos) tweak)))))
-
     (define (tweak-node node dir)
       (apply-tweak node (type-tweak (car node)) dir))
 
@@ -938,11 +1063,59 @@
       (edit blocks index
             (lambda (body i) (update-nth body i (lambda (node) (tweak-node node dir))))))
 
-    ;; Changes a specific argument slot on multi-parameter blocks (or main arg on others).
-    (define (blocks-tweak-arg blocks index arg-pos dir)
+    ;; Whether a slot path leads somewhere in a node or expression.
+    (define (slot-there? node slot-path)
+      (or (null? slot-path)
+          (and (pair? node)
+               (< 0 (car slot-path) (length node))
+               (slot-there? (list-ref node (car slot-path)) (cdr slot-path)))))
+
+    ;; What a slot holds, or #f when it does not exist.
+    (define (blocks-slot-ref blocks index slot-path)
+      (let ((node (block-at-path blocks (index->path blocks index))))
+        (and (slot-there? node slot-path)
+             (let loop ((slot node) (path slot-path))
+               (if (null? path) slot (loop (list-ref slot (car path)) (cdr path)))))))
+
+    ;; Replaces what a slot holds with (change block-type contents).
+    (define (edit-slot blocks index slot-path change)
       (edit blocks index
             (lambda (body i)
-              (update-nth body i (lambda (node) (apply-tweak node (tweak-spec-for (car node) arg-pos) dir))))))
+              (update-nth body i
+                          (lambda (node)
+                            (if (slot-there? node slot-path)
+                                (let walk ((slot node) (path slot-path))
+                                  (if (null? path)
+                                      (change node slot)
+                                      (update-nth slot (car path) (lambda (inner) (walk inner (cdr path))))))
+                                node))))))
+
+    (define (blocks-set-slot blocks index slot-path value)
+      (edit-slot blocks index slot-path (lambda (node old) value)))
+
+    ;; Puts back what a new block has in the slot. In an expression that is true for a question, and 1 for a number.
+    (define (blocks-clear-slot blocks index slot-path)
+      (edit-slot blocks index slot-path
+                 (lambda (node old)
+                   (if (null? (cdr slot-path))
+                       (list-ref (block-default-node (car node)) (car slot-path))
+                       (let ((expression (slot-holder node slot-path)))
+                         (if (eq? (operand-kind (cadr expression)) 'condition) #t 1))))))
+
+    ;; The expression that holds the slot at this path.
+    (define (slot-holder node slot-path)
+      (if (null? (cdr slot-path)) node (slot-holder (list-ref node (car slot-path)) (cdr slot-path))))
+
+    ;; Changes a number or a true or false in a slot one step up (dir 1) or down (dir -1), and nothing else.
+    (define (blocks-tweak-slot blocks index slot-path dir)
+      (edit-slot blocks index slot-path
+                 (lambda (node old)
+                   (let ((tweak (type-tweak (car node))))
+                     (cond ((boolean? old) (not old))
+                           ((not (number? old)) old)
+                           ((and tweak (equal? slot-path (list (car tweak))) (eq? (cadr tweak) 'range))
+                            (list-ref (apply-tweak node tweak dir) (car tweak)))
+                           (else (+ old dir)))))))
 
     ;; ── Starters ─────────────────────────────────────────────────────────────
 
@@ -961,19 +1134,14 @@
           (color "plum") (forward 120) (turn-right 144)))
         ("Drum & Melody" "Play a small song twice."
          ((repeat 2 ((drum "bongo") (note "c4") (note "e4") (note "g4") (say "yay")))))
-        ("Logic Gate" "Light the output when exactly one input is on."
-         ((gate-reset)
-          (gate-add "INPUT" 0 0)
-          (gate-add "INPUT" 0 100)
-          (gate-add "XOR" 140 40)
-          (gate-add "OUTPUT" 280 60)
-          (gate-wire 0 2 0)
-          (gate-wire 1 2 1)
-          (gate-wire 2 3 0)
-          (gate-set 0 #t)
-          (gate-set 1 #f)
-          (gate-tick 4)
-          (if-gate 3 ((note "c5")) ((note "c4")))))
+        ("Two Colors" "Change color halfway around."
+         ((clear)
+          (set-var step 0)
+          (repeat 12
+                  ((if (form > step 5) ((color "coral")) ((color "teal")))
+                   (forward 40)
+                   (turn-right 30)
+                   (change-by step 1)))))
         ("Spiral" "Spin colored arcs and circles around the middle."
          ((clear)
           (repeat 6

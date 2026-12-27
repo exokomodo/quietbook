@@ -12,7 +12,7 @@ typedef QbSandbox* SandboxPtr;
 
 static SandboxPtr sandbox_make(void) {
     QbSandbox* sb = nullptr;
-    SUMMA_TEST_ASSERT(qb_sandbox_create(&sb));
+    SUMMA_TEST_ASSERT(qb_sandbox_create(&sb, 7u));
     return sb;
 }
 
@@ -180,6 +180,41 @@ static void test_turtle_aliases(void) {
         expect(sb, "(turn-left 45)", nullptr);
         SUMMA_TEST_ASSERT(near(qb_sandbox_status(sb)->turtle_heading_deg, -105.0));
     }
+}
+
+static void test_random_between(void) {
+    static const char program[] =
+        "(define (rolls n) (if (= n 0) '() (cons (random-between 1 6) (rolls (- n 1))))) (rolls 40)";
+    char first[2048];
+    char second[2048];
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb, program, nullptr);
+        snprintf(first, sizeof(first), "%s", qb_sandbox_status(sb)->result);
+        for (char side = '1'; side <= '6'; ++side)
+            SUMMA_TEST_ASSERT(strchr(first, side) != nullptr);
+        SUMMA_TEST_ASSERT(strpbrk(first, "0789") == nullptr);
+        SUMMA_TEST_ASSERT(qb_sandbox_reset(sb));
+        expect(sb, program, nullptr);
+        snprintf(second, sizeof(second), "%s", qb_sandbox_status(sb)->result);
+        SUMMA_TEST_ASSERT_MSG(strcmp(first, second) != 0, "a second run is a surprise");
+        expect(sb, "(random-between 5 5)", "5");
+        expect(sb, "(random-between -3.0 -3)", "-3");
+        expect(sb, "(let ((n (random-between 9 8))) (or (= n 8) (= n 9)))", "#t");
+        expect_error(sb, "(random-between 1)", "(random-between 1 10)");
+        expect_error(sb, "(random-between 1 2.5)", "(random-between 1 10)");
+        expect_error(sb, "(random-between 'a 2)", "(random-between 1 10)");
+        expect_error(sb, "(random-between 0 1e300)", "(random-between 1 10)");
+    }
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, same, sandbox_make(), qb_sandbox_destroy) {
+        expect(same, program, first);
+        SUMMA_TEST_ASSERT(qb_sandbox_reset(same));
+        expect(same, program, second);
+    }
+    QbSandbox* other = nullptr;
+    SUMMA_TEST_ASSERT(qb_sandbox_create(&other, 8u));
+    SUMMA_TEST_ASSERT(qb_sandbox_eval(other, program, false));
+    SUMMA_TEST_ASSERT(strcmp(first, qb_sandbox_status(other)->result) != 0);
+    qb_sandbox_destroy(other);
 }
 
 static void test_limits(void) {
@@ -546,6 +581,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_scheme_programs);
     SUMMA_TEST_RUN(test_turtle);
     SUMMA_TEST_RUN(test_turtle_aliases);
+    SUMMA_TEST_RUN(test_random_between);
     SUMMA_TEST_RUN(test_limits);
     SUMMA_TEST_RUN(test_music_and_speech);
     SUMMA_TEST_RUN(test_logic_gates);
