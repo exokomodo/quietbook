@@ -59,6 +59,7 @@ cc_test(
         "//quietbook:scheme_srcs",
         "@summa//simplogic:simplogic",
     ],
+    shard_count = 8,
     deps = [
         "//quietbook:qb_host",
         "@summa//:summa",

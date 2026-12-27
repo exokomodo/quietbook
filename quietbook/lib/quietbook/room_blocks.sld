@@ -4,6 +4,7 @@
 ;;;   (palette type) (block row) (else row body) (slot row slot-path) (nudge direction)
 ;;;   (run) (pause) (next) (speed name) (starter) (view) (graduate) (code-line n)
 ;;;   (field) (choose n), while a slot is open for editing
+;;;   (help), on the note about an error
 ;;; Clicks and drawing both use the list of targets, so they always agree.
 ;;;
 ;;; A condition slot has points at its ends and holds a question. A value slot is round and holds a number. Text and
@@ -13,6 +14,7 @@
           room-blocks-take-program! room-blocks-open! room-blocks-blocks room-blocks-code room-blocks-targets
           room-blocks-history-cursor room-blocks-history-count
           room-blocks-player room-blocks-highlight room-blocks-run! room-blocks-leave!
+          room-blocks-help room-blocks-take-help!
           room-blocks-dragging? room-blocks-drop-target room-blocks-editing? room-blocks-close-field!)
   (import (scheme base)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history)
@@ -73,7 +75,7 @@
     ;; so idle frames never re-flatten, re-compile, or re-tokenize.
     (define-record-type <room>
       (make-room history starter rows lines categories code code-lines code-tokens spans
-                 selected slot field message message-time scroll focus palette view player lit run? handoff shared
+                 selected slot field message message-time scroll focus palette view player lit run? handoff shared help?
                  drag-kind drag-payload drag-click drag-start-x drag-start-y drag-x drag-y drag-active? drag-drop)
       room?
       (history history)
@@ -99,6 +101,7 @@
       (run? run? set-run!) ; whether to run at the end of this frame, or `paused` to start paused at the first step
       (handoff handoff set-handoff!)
       (shared shared set-shared!) ; the last text that went to or came from the Code room, or #f
+      (help? help? set-help!) ; whether the kid clicked the note about an error
       ;; none, palette with a type, stack with a block's path, or slot with (path slot-path kind contents)
       (drag-kind drag-kind set-drag-kind!)
       (drag-payload drag-payload set-drag-payload!)
@@ -117,7 +120,7 @@
     (define (room-blocks-init . blocks)
       (let* ((program (if (pair? blocks) (make-program 0 (car blocks) 0 #f) (starter-program 0)))
              (room (make-room (history-new program max-steps) 0 '() '() '() "" '() '() '()
-                              0 #f #f #f 0 0 'stack 0 'split (make-player 'medium) #f #t #f #f
+                              0 #f #f #f 0 0 'stack 0 'split (make-player 'medium) #f #t #f #f #f
                               'none #f #f 0 0 0 0 #f #f)))
         (show! room program)
         room))
@@ -540,6 +543,13 @@
         (set-handoff! room #f)
         program))
 
+    ;; The page of the guide about the error that shows, or #f.
+    (define (room-blocks-help room) (and (player-failed? (room-blocks-player room)) (error-page (result 'error))))
+
+    ;; The same, once after each time the kid clicks the note about it. Otherwise #f.
+    (define (room-blocks-take-help! room)
+      (and (help? room) (begin (set-help! room #f) (room-blocks-help room))))
+
     ;; Shows a program from the Code room, and selects the block at `index` in its text. What was here is one step back.
     (define (room-blocks-open! room title text blocks index)
       (let ((old (history-current (history room))))
@@ -615,6 +625,7 @@
         ((run pause next speed) (apply play! room action))
         ((starter) (next-starter! room))
         ((view) (next-view! room))
+        ((help) (set-help! room #t))
         ((code-line) (graduate-at-line! room (cadr action)))
         (else (graduate! room))))
 
@@ -874,8 +885,22 @@
                (save-field! room)
                (memq action '(field choose))))))
 
+    ;; The arguments of draw-bubble for the friendly error, which is beside the block that failed, or #f.
+    (define (failure-note room)
+      (and (player-failed? (room-blocks-player room))
+           (room-blocks-highlight room)
+           (let loop ((notes (map-lines room
+                                        (lambda (line y)
+                                          (and (= (list-ref line 4) 0)
+                                               (equal? (cadr line) (room-blocks-highlight room))
+                                               (list (friendly-error (result 'error)) (+ (stack-left) 8) y (+ y line-height)
+                                                     (- (stack-width) 16) (+ top (pane-height))))))))
+             (and (pair? notes) (or (car notes) (loop (cdr notes)))))))
+    (define (help-targets room)
+      (let ((note (failure-note room))) (if note (list (append (apply bubble-rect note) '(help))) '())))
+
     (define (room-blocks-targets room)
-      (append (field-targets room) (palette-targets room) (stack-targets room) (button-targets) (code-targets room)))
+      (append (field-targets room) (help-targets room) (palette-targets room) (stack-targets room) (button-targets) (code-targets room)))
 
     (define (target-at targets x y)
       (cond ((null? targets) #f)
@@ -1210,6 +1235,7 @@
            (if (eq? (view room) 'split)
                (list "Hide code" "Make the picture bigger." (key "Tab"))
                (list "Show code" "See the code that your blocks make." (key "Tab"))))
+          ((help) (list "Help" "See how to fix this." "F1"))
           ((graduate) (list "Open in Code" "Go on with this program in the Code room." (key "E")))
           ((field)
            (if (null? (field-choices editing?))
@@ -1365,14 +1391,8 @@
            (let ((up (holder-of (holder-of path))))
              (if (eq? 'repeat (car (block-at-path (room-blocks-blocks room) up))) up (repeat-around room up)))))
 
-    ;; The friendly error, beside the block that failed.
     (define (draw-failure room)
-      (when (and (player-failed? (room-blocks-player room)) (room-blocks-highlight room))
-        (map-lines room
-                   (lambda (line y)
-                     (when (and (= (list-ref line 4) 0) (equal? (cadr line) (room-blocks-highlight room)))
-                       (draw-bubble (friendly-error (result 'error)) (+ (stack-left) 8) y (+ y line-height)
-                                    (- (stack-width) 16) (+ top (pane-height))))))))
+      (let ((note (failure-note room))) (when note (apply draw-bubble note))))
 
     (define (button-text room action)
       (case action

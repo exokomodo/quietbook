@@ -717,14 +717,15 @@ static void test_a_view_is_a_small_screen(void) {
         expect(host, "(list (km/width) (km/height) (exact (km/mouse-x)) (exact (km/mouse-y)))", "(800 600 200 200)");
         expect(host, "(list (km/mouse-pressed? 0) (km/key-down? 97))", "(#t #t)");
         expect_error(host, "(qb/view-begin! 0 0 10 10 10 10 #t)");
-        expect(host, "(qb/storage-save! \"ada\" \"viewed.txt\" \"no\")", "#f");
-        expect(host, "(qb/print-pdf! \"ada\" \"viewed.pdf\" \"no\" \"no\" #f)", "#f");
+        expect(host, "(qb/storage-save! \"ada\" \"viewed.txt\" \"no\")", "#t"); /* a rehearsal */
+        expect(host, "(qb/print-pdf! \"ada\" \"viewed.pdf\" \"no\" \"no\" #f)", "#t");
         expect(host,
                "(begin (km/clear 9 9 9 255) (km/rect 10 20 40 60 5 5 5 255) (km/push-clip 0 0 80 60)"
                "  (km/text \"hi\" 100 200 2 5 5 5 255) (km/pop-clip) (km/circle 0 0 10 5 5 5 255) (qb/view-end!))",
                "#t");
         expect(host, "(list (km/width) (km/height) (exact (km/mouse-x)) (exact (km/mouse-y)))", "(1280 800 200 150)");
-        expect(host, "(qb/storage-load \"ada\" \"viewed.txt\")", "#f");
+        expect(
+            host, "(map (lambda (name) (qb/storage-load \"ada\" name)) '(\"viewed.txt\" \"viewed.pdf\"))", "(#f #f)");
 
         const KmDrawList* const dl = &host->engine.draw;
         SUMMA_TEST_ASSERT(dl->cmds[0].kind == KM_CMD_CLEAR && dl->clip_depth == 0u);
@@ -760,6 +761,39 @@ static void test_a_view_is_a_small_screen(void) {
     }
 }
 
+/* A program in a view cannot reach the kid's program, which waits for the view to go away. */
+static void test_a_view_has_its_own_sandbox(void) {
+    static const char* const open = "(qb/view-begin! 0 0 400 300 800 600 #t)";
+    WITH_HOST(host, false) {
+        run(host, "(qb/sandbox-run! \"(define a 1) (dot 5)\" #t)");
+        run(host, "(qb/sandbox-run! \"(define n 0) (define (draw) (set! n (+ n 1)) (circle n))\")");
+        drain(host, 10);
+        const uint64_t draws = host->playback.draws;
+        const uint64_t seq   = host->eval_seq;
+        SUMMA_TEST_ASSERT(draws > 0u);
+
+        expect(host, open, "#t");
+        expect(host, "(begin (qb/sandbox-run! \"(dot 7) a\" #t) (qb/view-end!))", "#t");
+        SUMMA_TEST_ASSERT(host->program_count == 0u);
+        for (int i = 0; i < 5; ++i) { /* one view a frame, as in the guide */
+            qb_host_drain_sandbox(host, 1.0 / 60.0);
+            expect(host, open, "#t");
+            expect(host, "(result 'ok?)", "#f"); /* it has no `a` */
+            expect(host, "(length (qb/sandbox-turtle-ops))", "1");
+            expect(host, "(qb/storage-save! \"ada\" \"viewed.txt\" \"no\")", "#t");
+            expect(host, "(qb/view-end!)", "#t");
+        }
+        SUMMA_TEST_ASSERT(host->playback.draws == draws && host->eval_seq == seq);
+        expect(host, "(result 'ok?)", "#t");
+        qb_host_drain_sandbox(host, 1.0 / 60.0);
+        drain(host, 10);
+        SUMMA_TEST_ASSERT(host->playback.draws > draws);
+
+        expect(host, open, "#t"); /* destroying the host closes this one, and drops its program */
+        expect(host, "(qb/sandbox-run! \"(dot 7)\")", "#t");
+    }
+}
+
 static void test_quit(void) {
     WITH_HOST(open, false) {
         expect(open, "(qb/request-quit!)", "#t");
@@ -785,6 +819,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_natives_are_importable_from_libraries);
     SUMMA_TEST_RUN(test_config);
     SUMMA_TEST_RUN(test_a_view_is_a_small_screen);
+    SUMMA_TEST_RUN(test_a_view_has_its_own_sandbox);
     SUMMA_TEST_RUN(test_bad_configs_fail);
     SUMMA_TEST_RUN(test_programs_wait_for_the_drain);
     SUMMA_TEST_RUN(test_programs_run_in_order);

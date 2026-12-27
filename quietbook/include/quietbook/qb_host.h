@@ -49,10 +49,12 @@
  *   (qb/view-begin! x y w h width height live?)     until (qb/view-end!), the screen is width by height, and is drawn
  *                                                   scaled to fit that rectangle of the real one. The pointer is where
  *                                                   it is in the view; if not live?, there is no input and no sound.
- *                                                   Nothing can be saved or printed from a view, and views do not
- *                                                   nest.
- *   (qb/view-end!)
- *   (qb/request-quit! [from-parent-menu?])          in kiosk mode, #f and no effect unless from-parent-menu? is true
+ *                                                   Views do not nest. Nothing can be saved or printed from one:
+ *                                                   if live?, that is a rehearsal, which returns #t and does nothing.
+ *                                                   Views share a second sandbox, so in one, every (qb/sandbox-...) is
+ *                                                   about that and not about the kid's program. The kid's program
+ * stands still in each frame that has a view. (qb/view-end!) (qb/request-quit! [from-parent-menu?])          in kiosk
+ * mode, #f and no effect unless from-parent-menu? is true
  *
  * A program runs all at once, and then its steps play back. Its sounds take turns, in order, at every speed: a note
  * holds the next step for its length, a drum for a quarter of a second, and speech until it ends or 15 seconds pass.
@@ -115,6 +117,7 @@ typedef struct {
 /* What (qb/view-begin!) put aside for (qb/view-end!). */
 typedef struct {
     bool         open;
+    bool         used; /* since the last drain */
     bool         live;
     KmRect       rect;
     float        scale;
@@ -123,6 +126,16 @@ typedef struct {
     KmDrawList   outer;
     KmDrawList   spare; /* the view's own list, kept from one use to the next */
 } QbView;
+
+/* A sandbox with its queue and its playback. */
+typedef struct {
+    QbSandbox* sandbox;
+    char*      programs[QB_HOST_MAX_PROGRAMS]; /* waiting, oldest first */
+    size_t     program_count;
+    bool       reset_pending; /* happens before the first waiting program */
+    uint64_t   eval_seq;      /* programs run so far */
+    QbPlayback playback;
+} QbRunner;
 
 typedef struct {
     QbHostConfig            cfg; /* with every default filled in; the host owns the strings */
@@ -140,6 +153,7 @@ typedef struct {
     uint64_t   eval_seq;      /* programs run so far */
     QbPlayback playback;
     QbView     view;
+    QbRunner   other; /* the views' own; while a view is open, the kid's is here and the fields above are the views' */
 } QbHost;
 
 /* 1280x800, seed 1, everything else off or null. */
@@ -150,7 +164,8 @@ QbHostConfig qb_host_config_default(void);
 bool qb_host_create(QbHost** out, const QbHostConfig* cfg, char* err, size_t err_cap);
 void qb_host_destroy(QbHost* host);
 
-/* Runs a queued reset and at most one queued program or call to its `draw`, moves playback on by `dt` seconds, and
+/* For the kid's program, or for the one in the views if there was a view since the last call:
+ * runs a queued reset and at most one queued program or call to its `draw`, moves playback on by `dt` seconds, and
  * collects finished speech. Call once per frame, only after km_cartridge_step has returned. */
 void qb_host_drain_sandbox(QbHost* host, double dt);
 /* The same thing, named for tests. */

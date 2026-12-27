@@ -8,7 +8,9 @@
           room-scheme-tokens room-scheme-undefined-spans room-scheme-undef-hint room-scheme-repl-tokens
           room-scheme-repl-cursor room-scheme-selection room-scheme-editor-scroll room-scheme-console-scroll
           room-scheme-targets
-          room-scheme-close-functions! room-scheme-functions room-scheme-function room-scheme-functions-targets
+          room-scheme-help room-scheme-take-help!
+          room-scheme-close-functions! room-scheme-open-functions! room-scheme-functions room-scheme-function
+          room-scheme-functions-targets
           room-scheme-suggestions room-scheme-suggestion room-scheme-suggestion-targets room-scheme-close-suggestions!
           room-scheme-player room-scheme-highlight
           scheme-starters scheme-template scheme-find-matching-paren (rename friendly-error scheme-friendly-error))
@@ -369,7 +371,7 @@
                    shortcut? message message-time
                    cached-lines editor-tokens undef-spans cached-repl-lines repl-tokens
                    sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel menu shared handoff
-                   player ran-lines parts pointer-x pointer-y)
+                   player ran-lines parts pointer-x pointer-y message-page help?)
       studio?
       (profile profile)
       (title room-scheme-title set-title!)
@@ -406,7 +408,9 @@
       (ran-lines ran-lines set-ran-lines!)
       (parts room-scheme-parts set-parts!)
       (pointer-x pointer-x set-pointer-x!)
-      (pointer-y pointer-y set-pointer-y!))
+      (pointer-y pointer-y set-pointer-y!)
+      (message-page message-page set-message-page!) ; the page of the guide about the message, or #f
+      (help? help? set-help!)) ; whether the kid clicked an error to see its page
 
     (define (sync-editor-cache! st)
       (let ((cur (lines (editor st))))
@@ -430,7 +434,7 @@
                               (car first) (text->buffer (cdr first)) (cdr scheme-starters) #f 'editor (text->buffer "")
                               '() 0 #f 0 #f '() '() #f #f 0
                               #f '() '() #f '() #f #f 0 #f 0 #f #f #f #f
-                              (make-player 'instant) #f '() 0 0)))
+                              (make-player 'instant) #f '() 0 0 #f #f)))
         (sync-editor-cache! st)
         (sync-repl-cache! st)
         st))
@@ -501,6 +505,7 @@
 
     (define (say! st text . seconds)
       (set-message! st text)
+      (set-message-page! st #f)
       (set-message-time! st (if (pair? seconds) (car seconds) message-seconds)))
 
     ;;; Running
@@ -542,6 +547,21 @@
 
     ;; Whether the steps being shown are from the program in the editor, as it is now.
     (define (editor-runs? st) (eq? (ran-lines st) (lines (editor st))))
+
+    ;; Whether the console says what went wrong.
+    (define (failure-shows? st)
+      (let ((p (room-scheme-player st)))
+        (and (outcome st) (not (get (outcome st) 'ok?)) (or (not (player-active? p)) (player-failed? p)) (not (player-stopped? p)))))
+
+    ;; The page of the guide about the error that shows, or #f.
+    (define (room-scheme-help st)
+      (cond ((and (room-scheme-message st) (message-page st)))
+            ((failure-shows? st) (error-page (get (outcome st) 'error)))
+            (else #f)))
+
+    ;; The same, once after each time the kid clicks the error. Otherwise #f.
+    (define (room-scheme-take-help! st)
+      (and (help? st) (begin (set-help! st #f) (room-scheme-help st))))
 
     ;; The part of the editor's text that is running, or that failed, as (start-line start-column end-line end-column),
     ;; all from 1 with the end just past it, or #f.
@@ -641,7 +661,8 @@
                (clear-selection! st)
                (set-focus! st 'editor)
                (move-to! st (- (blocks-error-line blocks) 1) (- (blocks-error-column blocks) 1))
-               (say! st (blocks-error-message blocks) 8))
+               (say! st (blocks-error-message blocks) 8)
+               (set-message-page! st (error-page (blocks-error-message blocks))))
               (else
                (set-shared! st code)
                (set-handoff! st (list (room-scheme-title st) code blocks (cursor-index st)))))))
@@ -738,6 +759,10 @@
             (set-panel! st p))))
 
     ;; Returns whether it was open. The shell calls this for Esc.
+    (define (room-scheme-open-functions! st category)
+      (unless (panel st) (toggle-panel! st))
+      (show! (panel st) category ""))
+
     (define (room-scheme-close-functions! st)
       (and (panel st) (begin (set-panel! st #f) #t)))
 
@@ -960,7 +985,7 @@
         (set-pointer-y! st my)
         (cond
          (left-pressed?
-          (let ((target (target-at (append (room-scheme-suggestion-targets st) (room-scheme-targets)
+          (let ((target (target-at (append (room-scheme-suggestion-targets st) (help-targets st) (room-scheme-targets)
                                            (room-scheme-functions-targets st))
                                    mx my)))
             (unless (and target (eq? (list-ref target 4) 'suggestion)) (set-menu! st #f))
@@ -977,6 +1002,7 @@
                 ((save) (save! st))
                 ((blocks) (open-in-blocks! st))
                 ((functions) (toggle-panel! st))
+                ((help) (set-help! st #t))
                 ((category) (show! (panel st) (list-ref target 5) ""))
                 ((entry) (choose-entry! (panel st) (list-ref target 5)))
                 ((insert) (insert-function! st))
@@ -1164,6 +1190,7 @@
            (if (panel st)
                (list "Close" "Go back to your program." "F3")
                (list "Functions" "See all the words you can use in code." "F3")))
+          ((help) (list "Help" "See how to fix this." "F1"))
           ((category) (list (car args) "Show the functions in this group." #f))
           ((entry)
            (let ((entry (list-ref (panel-shown (panel st)) (car args))))
@@ -1178,7 +1205,7 @@
                          (make-tip (list 0 (prompt-top) (left-width) (prompt-height))
                                    "Try a line" "Type one line here, and Enter runs it." (switch-key 'repl)))
                    (word-tips st)))
-       (target-tips (append (room-scheme-suggestion-targets st) (room-scheme-targets) (room-scheme-functions-targets st))
+       (target-tips (append (room-scheme-suggestion-targets st) (help-targets st) (room-scheme-targets) (room-scheme-functions-targets st))
                     about)))
 
     (define (room-scheme-state-summary st)
@@ -1201,7 +1228,7 @@
 
     ;;; The console
 
-    ;; What the last program said, as (kind . row), where kind is output, result, hint, or note.
+    ;; What the last program said, as (kind . row), where kind is output, result, hint, link, or note.
     (define (console-rows st cols)
       (define (rows kind text)
         (apply append
@@ -1225,7 +1252,7 @@
                             ((player-stopped? player) (rows 'note "Stopped."))
                             ((not (get result 'ok?))
                              (let ((message (get result 'error)))
-                               (append (rows 'hint (friendly-error message)) (rows 'note (error-details message)))))
+                               (append (rows 'hint (friendly-error message)) (rows 'link see-how) (rows 'note (error-details message)))))
                             ((not nothing?) (rows 'result (string-append "=> " value)))
                             ((= n 0) (rows 'note "Done!"))
                             (else '()))
@@ -1233,6 +1260,13 @@
                       (if (get result 'truncated-audio?) (rows 'note "That was a lot of sounds! I left some out.") '()))))))
 
     (define (room-scheme-console st cols) (map cdr (console-rows st cols)))
+
+    ;; The rows that show: the newest ones, or others if it is scrolled back by `console-scroll`.
+    (define (shown-console-rows st)
+      (let* ((rows (console-rows st (console-cols)))
+             (max-scroll (max 0 (- (length rows) (console-visible-rows))))
+             (offset (clamp (room-scheme-console-scroll st) 0 max-scroll)))
+        (take (list-tail rows (- max-scroll offset)) (console-visible-rows))))
 
     ;;; Layout & Toolbar
 
@@ -1294,6 +1328,31 @@
     (define panel-about-height 274)
     (define (panel-about-y) (- (km/height) panel-about-height))
     (define (panel-rows) (max 1 (quotient (- (panel-about-y) panel-list-y pad) panel-row)))
+
+    ;; Where the friendly error beside the step that failed goes, as the arguments of draw-bubble, or #f.
+    (define (failure-note st)
+      (let* ((span (room-scheme-highlight st)) (b (editor st)) (row (and span (- (car span) 1))))
+        (and span (not (panel st)) (player-failed? (room-scheme-player st)) (<= (scroll b) row (+ (scroll b) (editor-rows) -1))
+             (let* ((end (min (- (list-ref span 2) 1) (+ (scroll b) (editor-rows) -1)))
+                    (y (lambda (row) (+ header-height pad (* line-height (- row (scroll b)))))))
+               (list (friendly-error (get (outcome st) 'error)) gutter-width (y row) (y (+ end 1))
+                     (- (left-width) gutter-width pad) (prompt-top))))))
+
+    (define (message-rect) (list pad (+ (prompt-top) 6) (- (left-width) (* 2 pad)) 28))
+
+    ;; What leads to the guide: a message about a mistake, the note beside the step that failed, and a row of the console.
+    (define (help-targets st)
+      (let ((note (failure-note st)))
+        (append
+         (if (and (room-scheme-message st) (message-page st) (not (panel st))) (list (append (message-rect) '(help))) '())
+         (if note (list (append (apply bubble-rect note) '(help))) '())
+         (if (failure-shows? st)
+             (let loop ((rows (shown-console-rows st)) (y (+ (console-top) pad)))
+               (cond ((null? rows) '())
+                     ((eq? (car (car rows)) 'link)
+                      (list (list (+ (right-x) pad) y (* char-width (string-length see-how)) line-height 'help)))
+                     (else (loop (cdr rows) (+ y line-height)))))
+             '()))))
 
     ;; What can be clicked in the open panel, as (x y w h action [value]).
     (define (room-scheme-functions-targets st)
@@ -1410,14 +1469,8 @@
 
     (define (filter-true items) (apply append (map (lambda (item) (if item (list item) '())) items)))
 
-    ;; The friendly error, beside the step that failed.
     (define (draw-failure st)
-      (let* ((span (room-scheme-highlight st)) (b (editor st)) (row (and span (- (car span) 1))))
-        (when (and span (player-failed? (room-scheme-player st)) (<= (scroll b) row (+ (scroll b) (editor-rows) -1)))
-          (let* ((end (min (- (list-ref span 2) 1) (+ (scroll b) (editor-rows) -1)))
-                 (y (lambda (row) (+ header-height pad (* line-height (- row (scroll b)))))))
-            (draw-bubble (friendly-error (get (outcome st) 'error)) gutter-width (y row) (y (+ end 1))
-                         (- (left-width) gutter-width pad) (prompt-top))))))
+      (let ((note (failure-note st))) (when note (apply draw-bubble note))))
 
     ;; Marks when each part of the program runs: a bar at the left edge, and a small label on its first row with room.
     (define (draw-parts st cols skip start-row end-row row-y)
@@ -1528,8 +1581,10 @@
     ;; It covers old prompt lines, which are out of the way of the cursor.
     (define (draw-message st)
       (when (room-scheme-message st)
-        (qb-draw-pill pad (+ (prompt-top) 6) (- (left-width) (* 2 pad)) 28 (room-scheme-message st)
-                      (qb-palette-color 'ink) (qb-palette-color 'canvas-bg))))
+        (apply qb-draw-pill
+               (append (message-rect)
+                       (list (string-append (room-scheme-message st) (if (message-page st) (string-append "  " see-how) ""))
+                             (qb-palette-color 'ink) (qb-palette-color 'canvas-bg))))))
 
     (define (draw-suggestions st)
       (let ((rows (room-scheme-suggestion-targets st)))
@@ -1665,23 +1720,17 @@
       (when (pair? (gates st)) (draw-leds (gates st) (+ x pad) (- (+ y h) pad) (- w (* 2 pad))))
       (draw-frame x y w h #f))
 
-    ;; Shows the newest rows by default, or scrolled back by `console-scroll`.
-    (define (draw-console st x y w h)
-      (let* ((vis (max 1 (quotient (- h (* 2 pad)) line-height)))
-             (rows (console-rows st (columns (- w (* 2 pad)))))
-             (max-scroll (max 0 (- (length rows) vis)))
-             (offset (clamp (room-scheme-console-scroll st) 0 max-scroll))
-             (start (- max-scroll offset))
-             (shown (take (list-tail rows start) vis)))
-        (let loop ((rows shown) (y (+ y pad 4)))
-          (when (pair? rows)
-            (draw-label (cdr (car rows)) (+ x pad) y
-                        (qb-palette-color (case (car (car rows))
-                                            ((output) 'ink)
-                                            ((result) 'accent-teal)
-                                            ((hint) 'accent-plum)
-                                            (else 'muted-ink))))
-            (loop (cdr rows) (+ y line-height))))))
+    (define (draw-console st)
+      (let loop ((rows (shown-console-rows st)) (y (+ (console-top) pad 4)))
+        (when (pair? rows)
+          (draw-label (cdr (car rows)) (+ (right-x) pad) y
+                      (qb-palette-color (case (car (car rows))
+                                          ((output) 'ink)
+                                          ((result) 'accent-teal)
+                                          ((hint) 'accent-plum)
+                                          ((link) 'accent-sky)
+                                          (else 'muted-ink))))
+          (loop (cdr rows) (+ y line-height)))))
 
     (define (draw-toolbar-pills st)
       (let ((paper (qb-palette-color 'canvas-bg)))
@@ -1703,7 +1752,6 @@
              (w (right-width))
              (ct (cheat-top))
              (ch (canvas-height))
-             (con-top (console-top))
              (targets (room-scheme-targets))
              (sub-x (+ 32 (text-width "Code" 3)))
              (max-sub-w (max 0 (- (car (car targets)) 16 sub-x)))
@@ -1714,7 +1762,7 @@
             (begin (draw-editor st) (draw-prompt st) (draw-failure st) (draw-message st) (draw-suggestions st)))
         (apply km/rect x header-height w play-height (qb-palette-color 'panel-bg))
         (draw-canvas st x canvas-top w ch)
-        (draw-console st x con-top w (- ct con-top))
+        (draw-console st)
         (apply km/rect x ct w cheat-height (qb-palette-color 'panel-bg))
         (let ((cheat-w (- w functions-pill-w (* 3 pad))))
           (draw-label (fit-text "forward turn-right color" cheat-w) (+ x pad) (+ ct 8) (qb-palette-color 'muted-ink))
