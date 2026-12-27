@@ -108,6 +108,18 @@ quietbook_smoke_test(
     room = "music",
 )
 
+# A tap of F1 in Music, and then PgDn.
+quietbook_smoke_test(
+    name = "smoke_guide",
+    expected_dron_substrings = [
+        ":room \"music\"",
+        ":guide \"music-notes\"",
+    ],
+    frames = 15,
+    replay = "smoke_guide.dron",
+    room = "music",
+)
+
 # Random numbers in a moving picture come out the same each time.
 quietbook_smoke_test(
     name = "smoke_draw",

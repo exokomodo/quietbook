@@ -65,6 +65,11 @@ static void put(KmHostValue* alist, const char* key, KmHostValue value) {
     (void)km_host_list_push(alist, km_host_pair_new(km_host_symbol_dup(key), value));
 }
 
+/* A view that takes no input is a picture, which makes no sound either. */
+static bool in_picture(const QbHost* host) {
+    return host->view.open && !host->view.live;
+}
+
 NATIVE(host_text_input) {
     const QbHost* const host = userdata;
     *out                     = km_host_string_dup(host->engine.input.text_input);
@@ -87,7 +92,7 @@ NATIVE(host_speak) {
     QbHost* const host = userdata;
     if (argc != 1u || !strings(argc, argv, 1u))
         return fail(err, err_cap, "qb/speak! expects (text)");
-    *out = km_host_bool(qb_tts_speak(host->tts, argv[0].as.string));
+    *out = km_host_bool(in_picture(host) || qb_tts_speak(host->tts, argv[0].as.string));
     return true;
 }
 
@@ -97,7 +102,7 @@ NATIVE(host_sfx_note) {
     if (argc != 4u || !strings(argc, argv, 1u) || !number(&argv[1], &midi) || !number(&argv[2], &seconds) ||
         !number(&argv[3], &volume))
         return fail(err, err_cap, "qb/sfx-note! expects (instrument midi-note seconds volume)");
-    if (!host->cfg.headless) {
+    if (!host->cfg.headless && !in_picture(host)) {
         const int note = (int)fmin(fmax(midi, 0.0), 127.0);
         (void)qb_sfx_play_note(host->sfx, &host->engine.audio, argv[0].as.string, note, seconds, (float)volume);
     }
@@ -110,7 +115,7 @@ NATIVE(host_sfx_drum) {
     double        volume = 0.0;
     if (argc != 2u || !strings(argc, argv, 1u) || !number(&argv[1], &volume))
         return fail(err, err_cap, "qb/sfx-drum! expects (drum volume)");
-    if (!host->cfg.headless)
+    if (!host->cfg.headless && !in_picture(host))
         (void)qb_sfx_play_drum(host->sfx, &host->engine.audio, argv[0].as.string, (float)volume);
     *out = km_host_bool(true);
     return true;
@@ -121,7 +126,7 @@ NATIVE(host_sfx_prepare) {
     double        midi = 0.0, seconds = 0.0;
     if (argc != 3u || !strings(argc, argv, 1u) || !number(&argv[1], &midi) || !number(&argv[2], &seconds))
         return fail(err, err_cap, "qb/sfx-prepare! expects (instrument midi-note seconds)");
-    if (!host->cfg.headless) {
+    if (!host->cfg.headless && !in_picture(host)) {
         const int note = (int)fmin(fmax(midi, 0.0), 127.0);
         qb_sfx_prepare_note(host->sfx, &host->engine.audio, argv[0].as.string, note, seconds);
     }
@@ -488,6 +493,10 @@ NATIVE(host_storage_save) {
     QbHost* const host = userdata;
     if (argc != 3u || !strings(argc, argv, 3u))
         return fail(err, err_cap, "qb/storage-save! expects (profile filename content)");
+    if (host->view.open) {
+        *out = km_host_bool(false);
+        return true;
+    }
     const char* const content    = argv[2].as.string;
     char              cause[512] = {};
     const bool        ok         = qb_storage_save(
@@ -527,6 +536,10 @@ NATIVE(host_print_pdf) {
     QbHost* const host = userdata;
     if (argc != 5u || !strings(argc, argv, 4u))
         return fail(err, err_cap, "qb/print-pdf! expects (profile filename title text print-after?)");
+    if (host->view.open) {
+        *out = km_host_bool(false);
+        return true;
+    }
     char cause[512] = {};
 
     const bool ok = qb_storage_export_pdf_text(host->storage,
@@ -562,6 +575,142 @@ NATIVE(host_request_quit) {
     if (allowed)
         host->engine.quit_requested = true;
     *out = km_host_bool(allowed);
+    return true;
+}
+
+/* ── Views ───────────────────────────────────────────────────────────────── */
+
+static void move_point(float* x, float* y, const QbView* v) {
+    *x = v->rect.x + *x * v->scale;
+    *y = v->rect.y + *y * v->scale;
+}
+
+static void move_rect(KmRect* r, const QbView* v) {
+    move_point(&r->x, &r->y, v);
+    r->w *= v->scale;
+    r->h *= v->scale;
+}
+
+/* A thin line stays visible. */
+static float thin(float thickness, const QbView* v) {
+    return fmaxf(thickness * v->scale, fminf(thickness, 1.0f));
+}
+
+/* From the view's screen to the real one. */
+static void move_command(KmDrawCmd* c, const QbView* v) {
+    switch (c->kind) {
+    case KM_CMD_CLEAR:
+    case KM_CMD_INSTANCES:
+        break;
+    case KM_CMD_RECT:
+        move_rect(&c->as.rect.rect, v);
+        c->as.rect.thickness = thin(c->as.rect.thickness, v);
+        break;
+    case KM_CMD_LINE:
+        move_point(&c->as.line.x0, &c->as.line.y0, v);
+        move_point(&c->as.line.x1, &c->as.line.y1, v);
+        c->as.line.thickness = thin(c->as.line.thickness, v);
+        break;
+    case KM_CMD_CIRCLE:
+        move_point(&c->as.circle.cx, &c->as.circle.cy, v);
+        c->as.circle.radius *= v->scale;
+        c->as.circle.thickness = thin(c->as.circle.thickness, v);
+        break;
+    case KM_CMD_TRIANGLE:
+        move_point(&c->as.triangle.x0, &c->as.triangle.y0, v);
+        move_point(&c->as.triangle.x1, &c->as.triangle.y1, v);
+        move_point(&c->as.triangle.x2, &c->as.triangle.y2, v);
+        break;
+    case KM_CMD_TEXT:
+        move_point(&c->as.text.x, &c->as.text.y, v);
+        c->as.text.scale *= v->scale;
+        c->as.text.max_w *= v->scale;
+        break;
+    case KM_CMD_SPRITE:
+        move_rect(&c->as.sprite.dst, v);
+        break;
+    case KM_CMD_CLIP:
+        move_rect(&c->as.clip.rect, v);
+        break;
+    }
+}
+
+static void end_view(QbHost* host) {
+    QbView* const   v = &host->view;
+    KmEngine* const e = &host->engine;
+    v->spare          = e->draw;
+    e->draw           = v->outer;
+    e->width          = v->width;
+    e->height         = v->height;
+    e->input          = v->input;
+    v->outer          = (KmDrawList){};
+    v->open           = false;
+    for (size_t i = 0u; i < v->spare.count; ++i)
+        move_command(&v->spare.cmds[i], v);
+    for (size_t i = 0u; i < v->spare.instance_count; ++i)
+        move_rect(&v->spare.instances[i].dst, v);
+    km_draw_push_clip(&e->draw, v->rect);
+    (void)km_draw_list_append(&e->draw, &v->spare); /* turns a clear into a fill of the clip */
+    km_draw_pop_clip(&e->draw);
+}
+
+NATIVE(host_view_begin) {
+    QbHost* const host = userdata;
+    double        n[6] = {};
+    bool          ok   = argc == 7u && !host->view.open;
+    for (size_t i = 0u; ok && i < 6u; ++i)
+        ok = number(&argv[i], &n[i]) && (i < 2u || (n[i] >= 1.0 && n[i] <= 16384.0));
+    if (!ok)
+        return fail(err, err_cap, "qb/view-begin! expects (x y w h width height live?), with no view open");
+    QbView* const       v     = &host->view;
+    KmEngine* const     e     = &host->engine;
+    KmInputState* const in    = &e->input;
+    const double        scale = fmin(n[2] / n[4], n[3] / n[5]);
+    v->open                   = true;
+    v->live                   = truthy(&argv[6]);
+    v->scale                  = (float)scale;
+    v->rect                   = (KmRect){(float)n[0], (float)n[1], (float)(n[4] * scale), (float)(n[5] * scale)};
+    v->width                  = e->width;
+    v->height                 = e->height;
+    v->input                  = *in;
+    v->outer                  = e->draw;
+    e->draw                   = v->spare;
+    v->spare                  = (KmDrawList){};
+    km_draw_reset(&e->draw);
+    e->width  = (uint32_t)n[4];
+    e->height = (uint32_t)n[5];
+    if (!v->live) {
+        *in         = (KmInputState){};
+        in->mouse_x = -10000.0f;
+        in->mouse_y = -10000.0f;
+    } else {
+        if (!km_rect_contains(v->rect, in->mouse_x, in->mouse_y)) {
+            memset(in->mouse_pressed, 0, sizeof(in->mouse_pressed));
+            in->scroll_y = 0.0f;
+        }
+        in->mouse_x = (in->mouse_x - v->rect.x) / v->scale;
+        in->mouse_y = (in->mouse_y - v->rect.y) / v->scale;
+        in->mouse_dx /= v->scale;
+        in->mouse_dy /= v->scale;
+    }
+    *out = km_host_bool(true);
+    return true;
+}
+
+NATIVE(host_view_end) {
+    QbHost* const host = userdata;
+    if (!host->view.open)
+        return fail(err, err_cap, "qb/view-end!: no view is open");
+    end_view(host);
+    *out = km_host_bool(true);
+    return true;
+}
+
+NATIVE(host_hush) {
+    QbHost* const host = userdata;
+    qb_tts_stop(host->tts);
+    km_audio_stop_all(&host->engine.audio);
+    *out = km_host_bool(true);
     return true;
 }
 
@@ -743,6 +892,9 @@ static bool register_libraries(QbHost* host) {
         {"qb/storage-list", host_storage_list, host},
         {"qb/print-pdf!", host_print_pdf, host},
         {"qb/load-usb-pack", host_load_usb_pack, host},
+        {"qb/hush!", host_hush, host},
+        {"qb/view-begin!", host_view_begin, host},
+        {"qb/view-end!", host_view_end, host},
         {"qb/request-quit!", host_request_quit, host},
     };
     return simplogic_canvas_register(host->ui_cart, host->logic_canvas) && register_native_libraries(host) &&
@@ -843,6 +995,9 @@ void qb_host_destroy(QbHost* host) {
     qb_sfx_free(host->sfx, &host->engine.audio);
     qb_tts_free(host->tts);
     qb_storage_free(host->storage);
+    if (host->view.open)
+        end_view(host);
+    km_draw_free(&host->view.spare);
     km_engine_free(&host->engine);
     free((char*)host->cfg.data_dir);
     free((char*)host->cfg.usb_pack_dir);
@@ -854,6 +1009,8 @@ void qb_host_destroy(QbHost* host) {
 void qb_host_drain_sandbox(QbHost* host, double dt) {
     if (!host)
         return;
+    if (host->view.open)
+        end_view(host);
     qb_tts_poll(host->tts);
     if (host->reset_pending) {
         host->reset_pending = false;

@@ -65,7 +65,7 @@ quietbook/
   src/                        # C23 implementations + qb_summa_impl.c
   cartridges/quietbook/
     main.scm                  # Cartridge entrypoint
-  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, code-reader, blocks-compiler, function-catalog, logic-programs, tooltip, room-*, shell)
+  lib/quietbook/              # Modular R7RS .sld libraries (theme, input, history, profiles, code-reader, blocks-compiler, function-catalog, logic-programs, tooltip, guide, guide-pages, room-*, shell)
   tests/
     BUILD.bazel               # Auto-discovers test_*.scm via glob(["test_*.scm"])
     *.test.c                  # C23 unit tests
@@ -82,6 +82,7 @@ flake.nix                     # Nix flake exports
 
 - `function-catalog.sld` is the only list of the functions kids can use. A new sandbox native needs an entry there.
 - `qb_sfx.c` holds the only list of instruments and drums. The sandbox reads it from `qb_sfx.h`, and libraries call `(qb/instruments)` and `(qb/drums)` from `(quietbook host)`. A new instrument needs a picture in `instrument-pictures.sld`.
+- The guide's pages are data in `guide-pages.sld`, and `guide.sld` shows them. Its pictures and live examples are real rooms, drawn small in a view (`qb/view-begin!`), and its labels are the rooms' tips, by title. A new live example needs its steps in `complete_example` in `qb_shell.test.c`. When a room's controls change, check its pages.
 - Play's pictures are in `play-pictures.sld` and its words in `play-words.sld`. A new picture needs at least three words, and must be clear at 420 and at 60 pixels.
 - A `define-library` body sees only its imports. Libraries get the `km/*` natives from `(quietbook komodo)` and the `simplogic/*` canvas natives from `(simplogic canvas)`.
 
@@ -91,7 +92,7 @@ Every room library (`quietbook/lib/quietbook/room-<name>.sld`) must export:
 - `(room-<name>-update! state dt)` — updates room state for one frame using Komodo input & `(quietbook input)`/`(quietbook host)`.
 - `(room-<name>-draw state)` — draws the room via Komodo draw primitives (or `simplogic/draw-canvas!` for Logic).
 - `(room-<name>-state-summary state)` — returns a deterministic summary string/alist suitable for `km/set-state!` DRON snapshots.
-- `(room-<name>-tips state)` — returns the tips (`make-tip` in `(quietbook tooltip)`) for what is on screen now, from bottom to top, or an empty list if the room has none yet. The shell draws them. A new control in a room with tips needs a tip.
+- `(room-<name>-tips state)` — returns the tips (`make-tip` in `(quietbook tooltip)`) for what is on screen now, from bottom to top, or an empty list if the room has none yet. The shell draws them. A new control in a room with tips needs a tip. The top right corner of a room belongs to the "?" for the guide (`qb-help-rect` in `(quietbook theme)`).
 
 ---
 

@@ -2,7 +2,7 @@
 ;;; A color is a list (r g b a) of integers from 0 to 255, ready for the km/ drawing natives.
 (define-library (quietbook theme)
   (export qb-hex->color qb-palette-color qb-key->color qb-mix-colors qb-apply-ui-theme! qb-draw-pill qb-draw-centered
-          qb-draw-room-header qb-draw-text-field qb-text-field-columns qb-text-field-width qb-text-field-column)
+          qb-draw-room-header qb-header-right qb-help-rect qb-draw-help qb-draw-text-field qb-text-field-columns qb-text-field-width qb-text-field-column)
   (import (scheme base) (scheme char) (quietbook komodo) (summa color))
   (begin
     ;; (summa color) uses 0 to 1 for every part, alpha included.
@@ -116,11 +116,34 @@
         (apply km/rect (+ left -2 (* char-width at)) (- text-y 3) 2 20 (qb-palette-color 'accent-teal))
         (apply km/rect-lines x y w h 2 (qb-palette-color 'ink))))
 
-    ;; A 48-pixel bar across the top: title and subtitle on the left, hint on the right.
+    ;; The "?" in the top right corner of every room, as (x y w h). The shell opens the guide when it is clicked.
+    (define (qb-help-rect) (list (- (km/width) 44) 8 32 32))
+    (define (qb-draw-help)
+      (let ((rect (qb-help-rect)))
+        (qb-draw-pill (car rect) (cadr rect) 32 32 "?" (qb-palette-color 'accent-teal) (qb-palette-color 'canvas-bg))))
+
+    ;; Where the rest of a header ends.
+    (define (qb-header-right) (- (km/width) 56))
+
+    ;; Without the first of the parts between double spaces, or empty for the last one.
+    (define (drop-part hint)
+      (let loop ((i 0))
+        (cond ((>= (+ i 1) (string-length hint)) "")
+              ((and (char=? (string-ref hint i) #\space) (char=? (string-ref hint (+ i 1)) #\space)) (string-copy hint (+ i 2)))
+              (else (loop (+ i 1))))))
+
+    ;; A 48-pixel bar across the top: title and subtitle on the left, and hint and "?" on the right. Double spaces
+    ;; separate the parts of the hint, and the first ones are left out if there is no room for all.
     (define (qb-draw-room-header title subtitle hint)
-      (let ((muted (qb-palette-color 'muted-ink)))
+      (let* ((muted (qb-palette-color 'muted-ink))
+             (left (+ 32 (text-width title 3)))
+             (room (- (qb-header-right) left (text-width subtitle 2) 24)))
         (apply km/rect 0 0 (km/width) 48 (qb-palette-color 'panel-bg))
         (apply km/rect 0 47 (km/width) 1 (qb-palette-color 'panel-border))
         (draw-text title 16 13 3 (qb-palette-color 'ink))
-        (draw-text subtitle (+ 32 (text-width title 3)) 19 2 muted)
-        (draw-text hint (- (km/width) 16 (text-width hint 2)) 19 2 muted)))))
+        (draw-text subtitle left 19 2 muted)
+        (let loop ((hint hint))
+          (if (and (> (text-width hint 2) room) (not (string=? hint "")))
+              (loop (drop-part hint))
+              (draw-text hint (- (qb-header-right) (text-width hint 2)) 19 2 muted)))
+        (qb-draw-help)))))

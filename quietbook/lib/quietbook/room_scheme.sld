@@ -1272,7 +1272,7 @@
 
     ;; Clickable pills as (x y w h action), shared between drawing and hit-testing.
     (define (room-scheme-targets)
-      (let* ((right (- (km/width) 16 (text-width header-hint 2) 14))
+      (let* ((right (- (qb-header-right) (text-width header-hint 2) 14))
              (save-x (- right save-pill-w))
              (next-x (- save-x pill-gap next-pill-w))
              (new-x (- next-x pill-gap new-pill-w)))

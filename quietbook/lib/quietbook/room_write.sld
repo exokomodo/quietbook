@@ -545,4 +545,5 @@
         (km/push-clip px (+ paper-top 1) pw (- (paper-height) 2))
         (draw-page st x (text-top))
         (km/pop-clip)
-        (draw-status st)))))
+        (draw-status st)
+        (qb-draw-help)))))
