@@ -248,6 +248,7 @@ static void test_no_library_draws_scheme(void) {
                                             "function-catalog",
                                             "playback",
                                             "room_logic",
+                                            "logic-programs",
                                             "room_write"};
     for (size_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); ++i) {
         char path[1024];
@@ -714,6 +715,53 @@ static void test_logic_names(void) {
         press(host, KM_KEY_ENTER);
         SUMMARY(host, "(naming . #f)");
         SUMMA_TEST_ASSERT(shows(host, "x"));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host));
+    }
+}
+
+static void test_logic_programs(void) {
+    new_data_dir();
+    WITH_SHELL(host, "logic", false) {
+        press(host, '7');
+        press(host, 'm');
+        SUMMARY(host, "(program (mode . words)");
+        press(host, '3'); /* a number, and no other circuit */
+        SUMMARY(host, "(field . \\\"3\\\")");
+        press(host, '`'); /* no room switcher while typing */
+        press(host, KM_KEY_ESCAPE);
+        SUMMARY(host, "(field . #f)");
+        press(host, 'l');
+        SUMMARY(host, "(mode . load)");
+        press(host, KM_KEY_ESCAPE);
+        SUMMARY(host, "(mode . words)");
+        click_text(host, "Save");
+        press(host, 'x');
+        press(host, KM_KEY_ENTER);
+        SUMMA_TEST_ASSERT(shows(host, "Saved x"));
+
+        /* Another kid has other programs. */
+        press(host, KM_KEY_F10);
+        click_left_of(host, "Add", 200.0f); /* the name box */
+        text(host, "Ada");
+        frame(host);
+        press(host, KM_KEY_ENTER);
+        SUMMARY(host, ":profile \"ada\"");
+        press(host, KM_KEY_ESCAPE);
+        press(host, 'l');
+        SUMMARY(host, "(mode . load)");
+        SUMMA_TEST_ASSERT(shows(host, "Demo") && !shows(host, "yours"));
+        press(host, KM_KEY_ESCAPE);
+        press(host, KM_KEY_F10);
+        click_text(host, "Explorer");
+        press(host, KM_KEY_ESCAPE);
+        press(host, 'l');
+        SUMMA_TEST_ASSERT(shows(host, "x") && shows(host, "yours"));
+
+        press(host, KM_KEY_ESCAPE);
+        press(host, KM_KEY_ESCAPE);
+        SUMMARY(host, "(program . #f)");
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
         press(host, KM_KEY_ESCAPE);
         SUMMA_TEST_ASSERT(SWITCHER(host));
     }
@@ -1527,6 +1575,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_suggestions);
     SUMMA_TEST_RUN(test_blocks_field);
     SUMMA_TEST_RUN(test_logic_names);
+    SUMMA_TEST_RUN(test_logic_programs);
     SUMMA_TEST_RUN(test_littles);
     SUMMA_TEST_RUN(test_littles_is_remembered);
     SUMMA_TEST_RUN(test_instrument_picker);
