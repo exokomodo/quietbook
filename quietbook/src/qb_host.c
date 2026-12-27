@@ -494,7 +494,7 @@ NATIVE(host_storage_save) {
     if (argc != 3u || !strings(argc, argv, 3u))
         return fail(err, err_cap, "qb/storage-save! expects (profile filename content)");
     if (host->view.open) {
-        *out = km_host_bool(false);
+        *out = km_host_bool(host->view.live); /* a rehearsal */
         return true;
     }
     const char* const content    = argv[2].as.string;
@@ -537,7 +537,7 @@ NATIVE(host_print_pdf) {
     if (argc != 5u || !strings(argc, argv, 4u))
         return fail(err, err_cap, "qb/print-pdf! expects (profile filename title text print-after?)");
     if (host->view.open) {
-        *out = km_host_bool(false);
+        *out = km_host_bool(host->view.live); /* a rehearsal */
         return true;
     }
     char cause[512] = {};
@@ -635,6 +635,23 @@ static void move_command(KmDrawCmd* c, const QbView* v) {
     }
 }
 
+/* Puts the views' sandbox in the place of the kid's, or back. */
+static void swap_runners(QbHost* host) {
+    const QbRunner in = host->other;
+    host->other       = (QbRunner){.sandbox       = host->sandbox,
+                                   .program_count = host->program_count,
+                                   .reset_pending = host->reset_pending,
+                                   .eval_seq      = host->eval_seq,
+                                   .playback      = host->playback};
+    memcpy(host->other.programs, host->programs, sizeof(host->programs));
+    memcpy(host->programs, in.programs, sizeof(host->programs));
+    host->sandbox       = in.sandbox;
+    host->program_count = in.program_count;
+    host->reset_pending = in.reset_pending;
+    host->eval_seq      = in.eval_seq;
+    host->playback      = in.playback;
+}
+
 static void end_view(QbHost* host) {
     QbView* const   v = &host->view;
     KmEngine* const e = &host->engine;
@@ -645,6 +662,7 @@ static void end_view(QbHost* host) {
     e->input          = v->input;
     v->outer          = (KmDrawList){};
     v->open           = false;
+    swap_runners(host);
     for (size_t i = 0u; i < v->spare.count; ++i)
         move_command(&v->spare.cmds[i], v);
     for (size_t i = 0u; i < v->spare.instance_count; ++i)
@@ -667,15 +685,17 @@ NATIVE(host_view_begin) {
     KmInputState* const in    = &e->input;
     const double        scale = fmin(n[2] / n[4], n[3] / n[5]);
     v->open                   = true;
-    v->live                   = truthy(&argv[6]);
-    v->scale                  = (float)scale;
-    v->rect                   = (KmRect){(float)n[0], (float)n[1], (float)(n[4] * scale), (float)(n[5] * scale)};
-    v->width                  = e->width;
-    v->height                 = e->height;
-    v->input                  = *in;
-    v->outer                  = e->draw;
-    e->draw                   = v->spare;
-    v->spare                  = (KmDrawList){};
+    v->used                   = true;
+    swap_runners(host);
+    v->live   = truthy(&argv[6]);
+    v->scale  = (float)scale;
+    v->rect   = (KmRect){(float)n[0], (float)n[1], (float)(n[4] * scale), (float)(n[5] * scale)};
+    v->width  = e->width;
+    v->height = e->height;
+    v->input  = *in;
+    v->outer  = e->draw;
+    e->draw   = v->spare;
+    v->spare  = (KmDrawList){};
     km_draw_reset(&e->draw);
     e->width  = (uint32_t)n[4];
     e->height = (uint32_t)n[5];
@@ -967,7 +987,7 @@ bool qb_host_create(QbHost** out, const QbHostConfig* cfg, char* err, size_t err
         broken = "the cartridge";
     else if (!(host->logic_canvas = simplogic_canvas_create(&host->engine)))
         broken = "the logic canvas";
-    else if (!qb_sandbox_create(&host->sandbox, cfg->seed))
+    else if (!qb_sandbox_create(&host->sandbox, cfg->seed) || !qb_sandbox_create(&host->other.sandbox, cfg->seed))
         broken = "the sandbox";
     else if (!qb_sfx_init(&host->sfx, &host->engine.audio))
         broken = "sound";
@@ -988,15 +1008,18 @@ bool qb_host_create(QbHost** out, const QbHostConfig* cfg, char* err, size_t err
 void qb_host_destroy(QbHost* host) {
     if (!host)
         return;
+    if (host->view.open)
+        end_view(host);
+    drop_programs(host);
+    swap_runners(host);
     drop_programs(host);
     km_cartridge_destroy(host->ui_cart);
     simplogic_canvas_destroy(host->logic_canvas);
     qb_sandbox_destroy(host->sandbox);
+    qb_sandbox_destroy(host->other.sandbox);
     qb_sfx_free(host->sfx, &host->engine.audio);
     qb_tts_free(host->tts);
     qb_storage_free(host->storage);
-    if (host->view.open)
-        end_view(host);
     km_draw_free(&host->view.spare);
     km_engine_free(&host->engine);
     free((char*)host->cfg.data_dir);
@@ -1006,12 +1029,7 @@ void qb_host_destroy(QbHost* host) {
 
 /* ── Between frames ──────────────────────────────────────────────────────── */
 
-void qb_host_drain_sandbox(QbHost* host, double dt) {
-    if (!host)
-        return;
-    if (host->view.open)
-        end_view(host);
-    qb_tts_poll(host->tts);
+static void run_programs(QbHost* host, double dt) {
     if (host->reset_pending) {
         host->reset_pending = false;
         stop_playback(host);
@@ -1041,6 +1059,21 @@ void qb_host_drain_sandbox(QbHost* host, double dt) {
         advance_playback(host, dt);
         animate(host, dt);
     }
+}
+
+void qb_host_drain_sandbox(QbHost* host, double dt) {
+    if (!host)
+        return;
+    if (host->view.open)
+        end_view(host);
+    qb_tts_poll(host->tts);
+    const bool viewed = host->view.used;
+    host->view.used   = false;
+    if (viewed)
+        swap_runners(host);
+    run_programs(host, dt);
+    if (viewed)
+        swap_runners(host);
 }
 
 void qb_host_drain_now_for_test(QbHost* host, double dt) {

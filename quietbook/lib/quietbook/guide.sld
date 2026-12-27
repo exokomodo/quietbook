@@ -2,14 +2,16 @@
 ;;;
 ;;; A scene is what a page can show. Its state is new each time a page opens, so nothing here can reach a kid's work. It
 ;;; runs in a view (qb/view-begin!), where the screen is as big as the scene says and nothing can be saved. A picture
-;;; does not change after it is made. A live example gets the keys and the mouse, except for the keys of the guide:
-;;; F1, F3 to F6, Esc, PgUp, PgDn, and anything with Ctrl or Alt.
+;;; takes no keys and no clicks. A live example gets the keys and the mouse, except for the keys of the guide: F1, F3 to F6,
+;;; Esc, PgUp, PgDn, and anything with Alt. Saving in one only looks like it. Programs run in a sandbox that is not the
+;;; kid's.
 (define-library (quietbook guide)
   (export make-scene make-guide guide-open? guide-open! guide-close! guide-update! guide-draw guide-tips guide-help-tip
-          guide-page-id guide-state guide-goal-met? guide-find guide-problems guide-example-rect)
+          guide-page-id guide-state guide-goal-met? guide-find guide-problems
+          guide-example-rect guide-example-size)
   (import (scheme base) (scheme char) (scheme cxr)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook tooltip)
-          (quietbook guide-pages) (only (quietbook playback) wrap)
+          (quietbook guide-pages) (quietbook guide-gates) (quietbook function-catalog) (only (quietbook playback) wrap)
           (quietbook room-art) (quietbook room-music) (quietbook room-play) (quietbook room-blocks)
           (quietbook room-scheme) (quietbook room-logic) (quietbook room-write))
   (begin
@@ -34,6 +36,8 @@
     ;; A live example is small, so that its words are easy to read.
     (define example-width 900)
     (define example-height 562)
+    ;; Some scenes have rows that would touch there.
+    (define (example-size name) (if (memq name '(blocks computer)) '(1184 . 740) (cons example-width example-height)))
 
     ;; No kid has this profile, so a room that loads saved work starts empty.
     (define nobody "shared")
@@ -57,11 +61,18 @@
        (make-scene 'music 1024 640 room-music-init room-music-update! room-music-draw room-music-tips
                    room-music-close-picker!)
        (make-scene 'play 1024 640 room-play-init room-play-update! room-play-draw room-play-tips no-escape)
-       (make-scene 'blocks 1280 800 room-blocks-init room-blocks-update! room-blocks-draw room-blocks-tips no-escape)
+       (make-scene 'blocks 1280 800 room-blocks-init room-blocks-update! room-blocks-draw room-blocks-tips
+                   room-blocks-close-field!)
        (make-scene 'scheme 1280 800 (lambda () (room-scheme-init nobody))
-                   room-scheme-update! room-scheme-draw room-scheme-tips no-escape)
+                   room-scheme-update! room-scheme-draw room-scheme-tips
+                   (lambda (st) (or (room-scheme-close-suggestions! st) (room-scheme-close-functions! st))))
        (make-scene 'logic 1280 800 (lambda () (room-logic-init nobody))
-                   room-logic-update! room-logic-draw room-logic-tips no-escape)
+                   room-logic-update! room-logic-draw room-logic-tips room-logic-editing?) ; it closes its fields itself
+       (make-scene 'computer 1280 800 (lambda () (room-logic-init nobody))
+                   room-logic-update! room-logic-draw room-logic-tips room-logic-editing?)
+       (make-scene 'gate example-width example-height (lambda () (gate-table-init nobody))
+                   gate-table-update! gate-table-draw (lambda (t) '())
+                   (lambda (t) (room-logic-editing? (gate-table-logic t))))
        (make-scene 'write 1024 640 (lambda () (room-write-init nobody))
                    room-write-update! room-write-draw room-write-tips no-escape)))
 
@@ -114,7 +125,7 @@
     (define (view-size g page)
       (let ((scene (page-scene g page)))
         (if (live? page)
-            (cons example-width example-height)
+            (example-size (scene-name scene))
             (cons (scene-width scene) (scene-height scene)))))
 
     ;; Calls `do!` with a view in `rect`.
@@ -134,6 +145,7 @@
         ;; A room looks at the size of the screen when it starts.
         (in-view (list 0 0 (car size) (cdr size)) size #f
                  (lambda ()
+                   (qb/sandbox-reset!)
                    (set-state! g ((scene-make (page-scene g p))))
                    (when prepare (prepare (guide-state g)))))))
     (define (cddddr items) (cdr (cdddr items)))
@@ -165,7 +177,7 @@
       (let ((to (neighbor g step))) (when to (go! g to))))
 
     ;; Whether "Try it in the room" has a room to open.
-    (define (room-to-try g) (and (memq (page-section (page g)) (rooms g)) (page-section (page g))))
+    (define (room-to-try g) (let ((room (section-room (page-section (page g))))) (and (memq room (rooms g)) room)))
 
     ;;; Search
 
@@ -190,6 +202,14 @@
               (map (lambda (words) (string-append words " "))
                    (append (list (page-title page))
                            (page-words page)
+                           (let ((part (page-part page 'functions)))
+                             (if part
+                                 (apply append
+                                        (map (lambda (entry)
+                                               (cons (function-name entry)
+                                                     (append (function-aliases entry) (list (function-about entry)))))
+                                             (category-entries (cadr part))))
+                                 '()))
                            (apply append (cdr (or (page-part page 'keys) '(keys)))))))))
 
     ;; The pages that have every word of `text` in them, with those that have it in their title first.
@@ -206,7 +226,7 @@
     (define bar-height 48) ; at the top
     (define foot-height 52)
     (define contents-width 264)
-    (define row-height 32)
+    (define row-height 28)
     (define pad 24)
 
     (define (text-width text scale) (* scale (max 0 (- (* 6 (string-length text)) 1))))
@@ -214,12 +234,19 @@
     (define (text-space) (- (km/width) (text-left) pad))
     (define (rows-of text) (wrap text (quotient (text-space) 18)))
 
+    ;; The names of the functions in a category, in rows.
+    (define (name-rows category)
+      (let ((names (map function-name (category-entries category))))
+        (wrap (apply string-append (car names) (map (lambda (name) (string-append "  " name)) (cdr names)))
+              (quotient (text-space) 12))))
+
     ;; The height of a part, or #f for the one that gets the rest.
     (define (part-height part)
       (case (car part)
         ((heading) 42)
         ((text) (+ 12 (* 28 (length (rows-of (cadr part))))))
         ((keys) 52)
+        ((functions) (+ 8 (* 22 (length (name-rows (cadr part))))))
         ((link) 44)
         (else #f)))
 
@@ -252,6 +279,7 @@
              (h (exact (floor (* scale (cdr size))))))
         (list (exact (floor (+ (text-left) (/ (- (text-space) w) 2)))) top w h)))
     (define (guide-example-rect g) (and (live? (page g)) (scene-rect g)))
+    (define (guide-example-size g) (and (live? (page g)) (view-size g (page g))))
 
     ;; A button is as wide as its label with its key after it.
     (define (button-width label key) (+ 20 (* 12 (string-length label)) (if key (+ 16 (* 12 (string-length key))) 0)))
@@ -287,7 +315,7 @@
          (let loop ((rows (contents g)) (y contents-top) (i 0))
            (if (null? rows)
                '()
-               (cons (list 8 y (- contents-width 16) (- row-height 2) 'page (caar rows) (cdar rows) i)
+               (cons (list 8 y (- contents-width 16) (- row-height 1) 'page (caar rows) (cdar rows) i)
                      (loop (cdr rows) (+ y row-height) (+ i 1)))))
          (if (neighbor g -1) (list (list (text-left) foot-y back-w h 'back)) '())
          (if (neighbor g 1) (list (list (+ (text-left) back-w 8) foot-y next-w h 'next)) '())
@@ -372,8 +400,9 @@
         (in-view (scene-rect g) (view-size g (page g)) keys?
                  (lambda ()
                    (sticky-input-update! (sticky g))
-                   ((scene-update! scene) state dt (sticky g))))
-        (when (goal state) (set-met! g #t))))
+                   ((scene-update! scene) state dt (sticky g))
+                   ;; What the sandbox holds belongs to the example only once its own program ran.
+                   (when (and (not (cdr (assq 'pending? (qb/sandbox-result)))) (goal state)) (set-met! g #t))))))
 
     ;; Call once per frame while the guide is open, but not in the frame that opens it. Returns what the shell must do:
     ;; `close`, (go room), or #f.
@@ -398,8 +427,8 @@
         (let ((result (and action (act! g action (if target (list-tail target 5) '())))))
           (when (and (finding? g) (not action)) (type-query! g))
           (when (and (not result) (live? (page g)) (eq? before (page g)))
-            (run-example! g dt (and (not action) (not (finding? g)) (not (release g)) (<= (km/mods) mod-shift)
-                                    (not (km/key-pressed? key-escape)))))
+            (run-example! g dt (and (not action) (not (finding? g)) (not (release g))
+                                    (or (<= (km/mods) mod-shift) (= (km/mods) mod-ctrl)))))
           result)))
 
     ;;; Checking
@@ -482,8 +511,8 @@
         (when (if (string=? (query g) "") (eq? p (page g)) (= i (picked g)))
           (apply km/rect x y w h (color 'canvas-bg))
           (apply km/rect-lines x y w h 2 (color 'ink)))
-        (apply km/rect (+ x 4 indent) (+ y 5) 6 (- h 10) (color (cdr (assq (page-section p) section-colors))))
-        (draw-text (page-title p) (+ x 16 indent) (+ y 8) 2 'ink)))
+        (apply km/rect (+ x 4 indent) (+ y 5) 6 (- h 10) (color (cdr (assq (section-room (page-section p)) section-colors))))
+        (draw-text (page-title p) (+ x 16 indent) (+ y 7) 2 'ink)))
 
     ;; A key cap with what it does after it.
     (define (cap-width key) (+ 24 (text-width (car key) 2)))
@@ -549,6 +578,11 @@
              (draw-text (car rows) (text-left) y 3 'ink)
              (loop (cdr rows) (+ y 28)))))
         ((keys) (draw-keys (cdr part) y))
+        ((functions)
+         (let loop ((rows (name-rows (cadr part))) (y (+ y 2)))
+           (when (pair? rows)
+             (draw-text (car rows) (text-left) y 2 'accent-plum)
+             (loop (cdr rows) (+ y 22)))))
         ((picture) (draw-picture g (scene-rect g)))
         ((example)
          (draw-goal g y)

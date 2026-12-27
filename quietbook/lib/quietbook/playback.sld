@@ -11,7 +11,8 @@
           player-draws player-step player-count player-span player-pass player-answer player-turtle player-status
           player-new-step? player-note-scroll! player-take-follow!
           player-targets player-draw-target player-about player-color
-          span-on-line turtle-marker draw-tag draw-bubble wrap friendly-error error-details)
+          span-on-line turtle-marker draw-tag draw-bubble bubble-rect wrap
+          friendly-error error-details error-page error-pages see-how)
   (import (scheme base) (scheme inexact)
           (quietbook host) (quietbook komodo) (quietbook theme))
   (begin
@@ -256,17 +257,22 @@
                    (cons (string-copy text 0 i) (wrap (string-copy text (+ i 1)) cols)))
                   (else (loop (- i 1)))))))
 
-    ;; A note just below the line from `top` to `bottom`, or above it if it would end after `limit`.
+    ;; A friendly error just below the line from `top` to `bottom`, or above it if it would end after `limit`. Its last
+    ;; row leads to the guide, and a click anywhere on it does too.
+    (define (bubble-rows text w) (wrap text (max 1 (exact (floor (/ (- w 20) 12))))))
+    (define (bubble-rect text x top bottom w limit)
+      (let ((h (+ 34 (* 20 (length (bubble-rows text w))))))
+        (list x (if (<= (+ bottom 4 h) limit) (+ bottom 4) (- top 4 h)) w h)))
     (define (draw-bubble text x top bottom w limit)
-      (let* ((rows (wrap text (max 1 (exact (floor (/ (- w 20) 12))))))
-             (h (+ 14 (* 20 (length rows))))
-             (y (if (<= (+ bottom 4 h) limit) (+ bottom 4) (- top 4 h))))
+      (let* ((rows (bubble-rows text w))
+             (rect (bubble-rect text x top bottom w limit)) (y (cadr rect)) (h (list-ref rect 3)))
         (apply km/rect x y w h (qb-palette-color 'canvas-bg))
         (apply km/rect-lines x y w h 2 (qb-palette-color 'accent-terracotta))
         (let loop ((rows rows) (y (+ y 10)))
-          (when (pair? rows)
-            (apply km/text (car rows) (+ x 10) y 2 (qb-palette-color 'ink))
-            (loop (cdr rows) (+ y 20))))))
+          (cond ((pair? rows)
+                 (apply km/text (car rows) (+ x 10) y 2 (qb-palette-color 'ink))
+                 (loop (cdr rows) (+ y 20)))
+                (else (apply km/text see-how (+ x 10) y 2 (qb-palette-color 'accent-sky)))))))
 
     ;;; Errors
 
@@ -302,6 +308,32 @@
               (cond ((null? hints) "That didn't work yet, and that's okay. Change one small thing and try again.")
                     ((after message (car (car hints))) (cdr (car hints)))
                     (else (loop (cdr hints))))))))
+
+    ;; What stands for the way from an error to its page in the guide.
+    (define see-how "See how to fix it (F1)")
+
+    ;; The page of the guide that explains the errors that contain a string. The first one that fits counts. The ones
+    ;; that start with "has no matching" come from (quietbook code-reader).
+    (define error-pages
+      '(("input ended inside" . code-parens)
+        ("unbalanced close" . code-parens)
+        ("rong type to apply" . code-parens)
+        ("has no matching )" . code-parens)
+        ("has no matching (" . code-parens)
+        ("too many parentheses" . code-parens)
+        ("string was not closed" . code-quotes)
+        ("has no matching \"" . code-quotes)
+        ("nbound variable: " . code-squiggles)
+        ("ran for too long" . code-draw)
+        ("know the color" . blocks-mistakes)
+        ("argument(s), got" . functions)
+        ("must be" . functions)
+        ("Try it like this" . functions)
+        ("expects numeric" . functions-numbers)
+        ("division by zero" . functions-numbers)
+        ("" . mistakes))) ; every other one
+    (define (error-page message)
+      (let loop ((rest error-pages)) (if (after message (car (car rest))) (cdr (car rest)) (loop (cdr rest)))))
 
     ;; The message itself, without the name of the function inside the interpreter that it comes from.
     (define (error-details message)

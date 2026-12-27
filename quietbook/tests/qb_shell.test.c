@@ -235,25 +235,16 @@ static void test_the_scheme_room_is_called_code(void) {
 
 /* Only comments in the libraries that draw may say "Scheme". */
 static void test_no_library_draws_scheme(void) {
-    static const char* const libraries[] = {"shell",
-                                            "profiles",
-                                            "theme",
-                                            "tooltip",
-                                            "guide",
-                                            "guide-pages",
-                                            "room_art",
-                                            "room_music",
-                                            "instrument-pictures",
-                                            "room_play",
-                                            "play-pictures",
-                                            "play-words",
-                                            "room_blocks",
-                                            "room_scheme",
-                                            "function-catalog",
-                                            "playback",
-                                            "room_logic",
-                                            "logic-programs",
-                                            "room_write"};
+    static const char* const libraries[] = {"shell",          "profiles",
+                                            "theme",          "tooltip",
+                                            "guide",          "guide-pages",
+                                            "guide-gates",    "room_art",
+                                            "room_music",     "instrument-pictures",
+                                            "room_play",      "play-pictures",
+                                            "play-words",     "room_blocks",
+                                            "room_scheme",    "function-catalog",
+                                            "playback",       "room_logic",
+                                            "logic-programs", "room_write"};
     for (size_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); ++i) {
         char path[1024];
         char line[1024];
@@ -492,7 +483,7 @@ static void test_code_that_cannot_be_read_stays(void) {
         press(host, KM_KEY_F4);
         IN_ROOM(host, "scheme");
         expect_ui(host, CODE_CURSOR, "(1 . 2)");
-        SUMMA_TEST_ASSERT(shows(host, "This ( has no matching )."));
+        SUMMA_TEST_ASSERT(shows(host, "This ( has no matching ).  See how to fix it (F1)"));
     }
 }
 
@@ -1611,7 +1602,8 @@ static void import_guide(QbHost* host) {
     expect_ui(host,
               "(begin (import (quietbook guide) (quietbook guide-pages) (quietbook room-art) (quietbook room-music)"
               "  (quietbook room-play) (quietbook room-blocks) (quietbook room-scheme) (quietbook room-logic)"
-              "  (quietbook room-write) (quietbook host))"
+              "  (quietbook room-write) (quietbook host) (quietbook guide-gates) (quietbook playback)"
+              "  (quietbook function-catalog) (quietbook blocks-compiler) (simplogic kernel))"
               "  (define (kid-work) (map (lambda (name summary) (summary (shell-room-state shell name)))"
               "    '(art music play blocks scheme logic write)"
               "    (list room-art-state-summary room-music-state-summary room-play-state-summary"
@@ -1624,6 +1616,33 @@ static void import_guide(QbHost* host) {
               "    ((page-part (car pages) 'example) (cons (page-id (car pages)) (loop (cdr pages))))"
               "    (else (loop (cdr pages)))))) #t)",
               "#t");
+    /* Where things are in the example, on its own screen. */
+    expect_ui(
+        host,
+        "(begin"
+        "  (define (example) (guide-state " GUIDE "))"
+        "  (define (center t)"
+        "    (list (inexact (+ (car t) (/ (caddr t) 2))) (inexact (+ (cadr t) (/ (cadddr t) 2)))))"
+        "  (define (starts? items start) (or (null? start) (and (pair? items) (equal? (car items) (car start))"
+        "    (starts? (cdr items) (cdr start)))))"
+        "  (define (target targets . action) (let loop ((rest targets))"
+        "    (cond ((null? rest) (list action 'not 'in (map cddddr targets)))"
+        "      ((starts? (cddddr (car rest)) action) (center (car rest))) (else (loop (cdr rest))))))"
+        "  (define (cddddr items) (cdr (cdddr items)))"
+        "  (define (blocks-target . action) (apply target (room-blocks-targets (example)) action))"
+        "  (define (code-target . action) (apply target (room-scheme-targets) action))"
+        "  (define (logic-target . action) (apply target (room-logic-targets (example)) action))"
+        "  (define (part name) (let loop ((nodes (circuit-nodes (room-logic-circuit (example)))))"
+        "    (if (string=? (node-label (car nodes)) name) (car nodes) (loop (cdr nodes)))))"
+        "  (define (on-canvas x y) (let ((at (room-logic-world->screen (example) x y))) (list (car at) (cdr at))))"
+        "  (define (body name) (let ((n (part name))) (on-canvas (+ (node-x n) 40) (+ (node-y n) 20))))"
+        "  (define (gate? n) (memq (node-kind n) '(AND OR NAND NOR XOR XNOR)))"
+        "  (define (output name) (let ((n (part name)))"
+        "    (on-canvas (+ (node-x n) 80) (+ (node-y n) (if (gate? n) 40 20)))))"
+        "  (define (input name pin) (let ((n (part name)))"
+        "    (on-canvas (node-x n) (+ (node-y n) 20 (* 40 pin)))))"
+        "  #t)",
+        "#t");
 }
 
 static void remember_work(QbHost* host) {
@@ -1708,6 +1727,58 @@ static void type_keys(QbHost* host, const char* keys) {
         press(host, *keys);
 }
 
+/* A place in the example, which `at` gives as (x y), in parts of its size. */
+static void example_place(QbHost* host, const char* at, float* x, float* y) {
+    char source[512] = {};
+    char out[4096]   = {};
+    snprintf(source,
+             sizeof(source),
+             "(let* ((size (guide-example-size " GUIDE ")) (w (car size)) (h (cdr size)))"
+             " (qb/view-begin! 0 0 w h w h #f)"
+             " (let ((at %s)) (qb/view-end!) (list (/ (car at) w) (/ (cadr at) h))))",
+             at);
+    ui(host, source, out, sizeof(out));
+    SUMMA_TEST_ASSERT_MSG(sscanf(out, "(%f %f)", x, y) == 2, out);
+}
+
+/* The mouse goes to `from`, and then with the button down to `to`. */
+static void example_drag(QbHost* host, const char* from, const char* to) {
+    float x = 0.0f, y = 0.0f, to_x = 0.0f, to_y = 0.0f;
+    example_place(host, from, &x, &y);
+    example_place(host, to, &to_x, &to_y);
+    example_mouse(host, x, y, false);
+    example_mouse(host, x, y, true);
+    example_mouse(host, to_x, to_y, true);
+    example_mouse(host, to_x, to_y, true);
+    example_mouse(host, to_x, to_y, false);
+}
+
+static void example_click(QbHost* host, const char* at) {
+    example_drag(host, at, at);
+}
+
+/* Rubs out some letters before the cursor, types others, and clicks Run. */
+static void fix_code(QbHost* host, int letters, const char* typed) {
+    for (int i = 0; i < letters; ++i)
+        press(host, KM_KEY_BACKSPACE);
+    type_keys(host, typed);
+    example_click(host, "(code-target 'run)");
+}
+
+static void press_times(QbHost* host, int key, int times) {
+    for (int i = 0; i < times; ++i)
+        press(host, key);
+}
+
+static void press_ctrl(QbHost* host, int key) {
+    host->engine.input.mods = KM_MOD_CTRL;
+    key_down(host, key);
+    frame(host);
+    host->engine.input.keys_down[key] = false;
+    host->engine.input.mods           = 0u;
+    frame(host);
+}
+
 /* Does what the page asks for, as a kid would. */
 static void complete_example(QbHost* host, const char* id) {
     if (strcmp(id, "rooms") == 0) {
@@ -1758,10 +1829,145 @@ static void complete_example(QbHost* host, const char* id) {
         type_keys(host, "2+3");
     } else if (strcmp(id, "play-patterns") == 0) {
         type_keys(host, "2 4 6");
+    } else if (strcmp(id, "blocks-add") == 0) {
+        type_keys(host, "aaa");
+    } else if (strcmp(id, "blocks-move") == 0) {
+        host->engine.input.mods = KM_MOD_SHIFT;
+        press(host, KM_KEY_DOWN);
+        host->engine.input.mods = 0u;
+    } else if (strcmp(id, "blocks-numbers") == 0) {
+        example_click(host, "(blocks-target 'slot 0)");
+        type_keys(host, "100");
+        press(host, KM_KEY_ENTER);
+        press(host, 'r');
+    } else if (strcmp(id, "blocks-repeat") == 0) {
+        example_click(host, "(blocks-target 'slot 0)");
+        type_keys(host, "4");
+        press(host, KM_KEY_ENTER);
+        press(host, 'r');
+    } else if (strcmp(id, "blocks-if") == 0) {
+        example_click(host, "(blocks-target 'slot 0 '(1 2))");
+        type_keys(host, "9");
+        press(host, KM_KEY_ENTER);
+        press(host, 'r');
+    } else if (strcmp(id, "blocks-questions") == 0) {
+        example_drag(host, "(blocks-target 'palette '>)", "(blocks-target 'slot 0)");
+    } else if (strcmp(id, "blocks-steps") == 0 || strcmp(id, "mistakes") == 0) {
+        press_times(host, KM_KEY_F7, 3);
+    } else if (strcmp(id, "blocks-mistakes") == 0) {
+        example_click(host, "(blocks-target 'slot 0)");
+        example_click(host, "(blocks-target 'choose 1)");
+        press(host, 'r');
+    } else if (strcmp(id, "blocks-code") == 0) {
+        press(host, 'e');
+    } else if (strcmp(id, "code-lines") == 0) {
+        fix_code(host, 2, "90");
+    } else if (strcmp(id, "code-parens") == 0) {
+        fix_code(host, 0, ")");
+    } else if (strcmp(id, "code-quotes") == 0) {
+        fix_code(host, 0, "\"");
+    } else if (strcmp(id, "code-draw") == 0) {
+        fix_code(host, 4, "draw");
+    } else if (strcmp(id, "code-variables") == 0) {
+        fix_code(host, 2, "50");
+    } else if (strcmp(id, "code-functions") == 0) {
+        fix_code(host, 0, "(box 60)");
+    } else if (strcmp(id, "code-suggestions") == 0) {
+        type_keys(host, "(forw");
+        press(host, KM_KEY_TAB);
+    } else if (strcmp(id, "code-library") == 0) {
+        example_click(host, "(code-target 'functions)");
+        press(host, KM_KEY_ENTER);
+    } else if (strcmp(id, "code-squiggles") == 0) {
+        fix_code(host, 3, "ard");
+    } else if (strcmp(id, "code-blocks") == 0) {
+        example_click(host, "(code-target 'blocks)");
+    } else if (strcmp(id, "functions") == 0) {
+        type_keys(host, "circle");
+    } else if (strncmp(id, "functions-", 10u) == 0) {
+        press(host, KM_KEY_TAB);
+    } else if (strcmp(id, "mistakes-number") == 0) {
+        fix_code(host, 2, "90");
+    } else if (strcmp(id, "mistakes-order") == 0) {
+        fix_code(host, 0, "(color \"coral\")");
+    } else if (strcmp(id, "mistakes-name") == 0) {
+        fix_code(host, 1, "er");
+    } else if (strcmp(id, "logic-switches") == 0) {
+        example_click(host, "(body \"SWITCH\")");
+    } else if (strcmp(id, "logic-wires") == 0) {
+        example_drag(host, "(output \"SWITCH\")", "(input \"LIGHT\" 0)");
+    } else if (strcmp(id, "logic-lights") == 0) {
+        example_click(host, "(logic-target 'palette 'OUTPUT)");
+        example_click(host, "'(450.0 450.0)");
+    } else if (strcmp(id, "logic-tidy") == 0) {
+        press(host, 't');
+    } else if (strcmp(id, "logic-names") == 0) {
+        example_click(host, "(body \"LIGHT\")");
+        press(host, 'n');
+        press_ctrl(host, 'a');
+        type_keys(host, "Lamp");
+        press(host, KM_KEY_ENTER);
+    } else if (strcmp(id, "logic-clock") == 0) {
+        press(host, 'p');
+    } else if (strcmp(id, "logic-waves") == 0) {
+        type_keys(host, "wp");
+    } else if (strcmp(id, "logic-computer") == 0) {
+        type_keys(host, "8");
+        press(host, KM_KEY_ENTER);
+        press(host, 'p');
+    } else if (strcmp(id, "gates") == 0) {
+        example_click(host, "(body \"SWITCH A\")");
+        example_click(host, "(body \"SWITCH B\")");
+    } else if (strncmp(id, "gate-", 5u) == 0) {
+        for (int i = strcmp(id, "gate-not") == 0 ? 1 : 3; i >= 0; --i) {
+            char row[64];
+            snprintf(row, sizeof(row), "(center (gate-table-row-rect %d))", i);
+            example_click(host, row);
+        }
+    } else if (strcmp(id, "adder") == 0) {
+        example_click(host, "(logic-target 'palette 'XOR)");
+        example_click(host, "'(450.0 450.0)");
+    } else if (strcmp(id, "adder-sum") == 0) {
+        example_drag(host, "(output \"A\")", "(input \"XOR\" 0)");
+        example_drag(host, "(output \"B\")", "(input \"XOR\" 1)");
+        example_drag(host, "(output \"XOR\")", "(input \"SUM\" 0)");
+    } else if (strcmp(id, "adder-carry") == 0) {
+        example_drag(host, "(output \"B\")", "(input \"AND\" 0)"); /* either way around */
+        example_drag(host, "(output \"A\")", "(input \"AND\" 1)");
+        example_drag(host, "(output \"AND\")", "(input \"CARRY\" 0)");
+    } else if (strcmp(id, "adder-try") == 0) {
+        example_click(host, "(body \"A\")");
+        example_click(host, "(body \"B\")");
+    } else if (strcmp(id, "write-words") == 0) {
+        type_keys(host, "a red fox");
+    } else if (strcmp(id, "write-save") == 0) {
+        press_ctrl(host, 's');
+    } else if (strcmp(id, "write-print") == 0) {
+        press_ctrl(host, 'p');
+    } else {
+        SUMMA_TEST_ASSERT_MSG(false, id);
+    }
+    /* A program or a clock takes a while. */
+    char met[8] = {};
+    for (int i = 0; i < 600 && strcmp(met, "#t") != 0; ++i) {
+        frame(host);
+        ui(host, "(guide-goal-met? " GUIDE ")", met, sizeof(met));
     }
 }
 
-static void test_every_live_example(void) {
+/* The first Esc can be for a list in the example. */
+static void leave_guide(QbHost* host) {
+    char open[8] = {};
+    for (int i = 0; i < 2; ++i) {
+        ui(host, "(guide-open? " GUIDE ")", open, sizeof(open));
+        if (strcmp(open, "#t") == 0)
+            press(host, KM_KEY_ESCAPE);
+    }
+    NO_GUIDE(host);
+}
+
+/* Every fourth live example, so that the four tests can run at the same time. */
+static void try_live_examples(size_t first) {
     new_data_dir();
     WITH_SHELL(host, "art", false) {
         import_guide(host);
@@ -1770,8 +1976,8 @@ static void test_every_live_example(void) {
         char out[64] = {};
         ui(host, "(length examples)", out, sizeof(out));
         const size_t count = strtoul(out, nullptr, 10);
-        SUMMA_TEST_ASSERT(count >= 17u);
-        for (size_t i = 0u; i < count; ++i) {
+        SUMMA_TEST_ASSERT(count >= 67u);
+        for (size_t i = first; i < count; i += 4u) {
             char id[64]      = {};
             char source[192] = {};
             tap_f1(host);
@@ -1779,30 +1985,43 @@ static void test_every_live_example(void) {
             ui(host, source, id, sizeof(id));
             snprintf(source, sizeof(source), "(begin (guide-open! " GUIDE " '%s #f '(art music play)) #t)", id);
             expect_ui(host, source, "#t");
-            frames(host, 3);
-            expect_ui(host, "(guide-goal-met? " GUIDE ")", "#f");
+            frames(host, 90); /* what runs by itself does not meet the goal */
+            SUMMA_TEST_ASSERT_MSG(!shows(host, "You did it! Keep playing if you like."), id);
             SUMMA_TEST_ASSERT(!shows(host, "You did it! Keep playing if you like."));
             complete_example(host, id);
             frame(host);
             SUMMA_TEST_ASSERT_MSG(shows(host, "You did it! Keep playing if you like."), id);
 
-            host->engine.input.mods = KM_MOD_CTRL; /* cannot save over a kid's work */
-            press(host, 's');
-            host->engine.input.mods = 0u;
+            press_ctrl(host, 's'); /* cannot save over a kid's work */
             click_text(host, "Start over");
             expect_ui(host, "(guide-goal-met? " GUIDE ")", "#f");
             complete_example(host, id);
             expect_ui(host, "(guide-goal-met? " GUIDE ")", "#t");
             press(host, KM_KEY_F4);
             expect_ui(host, "(guide-goal-met? " GUIDE ")", "#f");
-            press(host, KM_KEY_ESCAPE);
-            NO_GUIDE(host);
+            leave_guide(host);
             expect_ui(host, "(equal? (car work) (car (kid-work)))", "#t"); /* Art ran again, and is the same */
             expect_ui(host, "(same-as-before?)", "#t");
         }
         press(host, 'q');
         SUMMARY(host, "marks=4");
     }
+}
+
+static void test_live_examples_1(void) {
+    try_live_examples(0u);
+}
+
+static void test_live_examples_2(void) {
+    try_live_examples(1u);
+}
+
+static void test_live_examples_3(void) {
+    try_live_examples(2u);
+}
+
+static void test_live_examples_4(void) {
+    try_live_examples(3u);
 }
 
 static void test_guide_pages_fit(void) {
@@ -1877,6 +2096,143 @@ static void test_guide_search(void) {
         click_text(host, "The turtle");
         AT_PAGE(host, "art-turtle");
         SUMMARY(host, "marks=0");
+    }
+}
+
+static void test_guide_has_every_function_and_gate(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        import_guide(host);
+        /* The names that a search does not find on the page of their category. */
+        expect_ui(host,
+                  "(let loop ((entries function-catalog) (lost '()))"
+                  "  (define (found? words) (let ((page (page-with (car entries)))) (memq page (guide-find " GUIDE
+                  " words))))"
+                  "  (define (page-with entry) (let next ((pages guide-pages))"
+                  "    (cond ((null? pages) #f)"
+                  "      ((equal? (page-part (car pages) 'functions) (list 'functions (function-category entry)))"
+                  "       (car pages)) (else (next (cdr pages))))))"
+                  "  (cond ((null? entries) lost)"
+                  "    ((let every ((names (cons (function-name (car entries)) (function-aliases (car entries)))))"
+                  "       (or (null? names) (and (found? (car names)) (every (cdr names)))))"
+                  "     (loop (cdr entries) lost))"
+                  "    (else (loop (cdr entries) (cons (function-name (car entries)) lost)))))",
+                  "()");
+        expect_ui(host,
+                  "(map (lambda (id) (and (page-part (find-page id) 'example) #t))"
+                  "  '(gate-not gate-and gate-or gate-xor gate-nand gate-nor gate-xnor))",
+                  "(#t #t #t #t #t #t #t)");
+        expect_ui(host,
+                  "(let loop ((links error-pages) (lost '())) (cond ((null? links) lost)"
+                  "  ((find-page (cdr (car links))) (loop (cdr links) lost))"
+                  "  (else (loop (cdr links) (cons (car links) lost)))))",
+                  "()");
+    }
+}
+
+#define SEE_HOW "See how to fix it (F1)"
+
+static void run_code(QbHost* host, const char* code) {
+    char call[512];
+    snprintf(call,
+             sizeof(call),
+             "(begin (room-scheme-load-code! (shell-room-state shell 'scheme) \"Test\" \"%s\" 0) #t)",
+             code);
+    expect_ui(host, call, "#t");
+    press(host, KM_KEY_F5);
+    frames(host, 60);
+}
+
+static void test_a_mistake_opens_its_page(void) {
+    static const struct {
+        const char* code;
+        const char* page; /* as the state has it */
+    } mistakes[] = {
+        {"(dot 40", ":guide \"code-parens\""},
+        {"(dot 40))", ":guide \"code-parens\""},
+        {"(display \\\"hi)", ":guide \"code-quotes\""},
+        {"(forwerd 60)", ":guide \"code-squiggles\""},
+        {"(forward)", ":guide \"functions\""},
+        {"(/ 1 0)", ":guide \"functions-numbers\""},
+        {"(color \\\"bloo\\\")", ":guide \"blocks-mistakes\""},
+        {"(car (list))", ":guide \"mistakes\""},
+    };
+    new_data_dir();
+    WITH_SHELL(host, "scheme", false) {
+        import_guide(host);
+        for (size_t i = 0u; i < sizeof(mistakes) / sizeof(mistakes[0]); ++i) {
+            run_code(host, mistakes[i].code);
+            SUMMA_TEST_ASSERT_MSG(shows(host, SEE_HOW), mistakes[i].code);
+            remember_work(host);
+            click_text(host, SEE_HOW);
+            SUMMA_TEST_ASSERT_MSG(state_has(host, mistakes[i].page), mistakes[i].code);
+            leave_guide(host);
+            expect_ui(host, "(same-as-before?)", "#t");
+            tap_f1(host);
+            SUMMA_TEST_ASSERT_MSG(state_has(host, mistakes[i].page), mistakes[i].code);
+            leave_guide(host);
+        }
+
+        /* A program that Blocks cannot read says so, and leads to the same page. */
+        run_code(host, "(dot 40)");
+        SUMMA_TEST_ASSERT(!shows(host, SEE_HOW));
+        tap_f1(host);
+        AT_PAGE(host, "scheme");
+        leave_guide(host);
+        expect_ui(
+            host, "(begin (room-scheme-load-code! (shell-room-state shell 'scheme) \"Test\" \"(dot 40\" 0) #t)", "#t");
+        click_text(host, "Open in Blocks (F4)");
+        IN_ROOM(host, "scheme");
+        tap_f1(host);
+        AT_PAGE(host, "code-parens");
+    }
+    WITH_SHELL(host, "blocks", false) {
+        import_guide(host);
+        open_blocks(host, "(color \\\"bloo\\\")");
+        frames(host, 60);
+        click_text(host, SEE_HOW);
+        AT_PAGE(host, "blocks-mistakes");
+        leave_guide(host);
+        tap_f1(host);
+        AT_PAGE(host, "blocks-mistakes");
+        leave_guide(host);
+        open_blocks(host, "(dot 40)");
+        frames(host, 60);
+        tap_f1(host);
+        AT_PAGE(host, "blocks");
+    }
+}
+
+/* The rooms on the pages run programs and show circuits of their own. */
+static void test_guide_leaves_programs_and_circuits(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        import_guide(host);
+        open_blocks(host, "(circle 33)");
+        frames(host, 60);
+        const uint64_t seq = host->eval_seq;
+        expect_ui(host, "(list-ref (car (qb/sandbox-turtle-ops)) 5)", "33.0");
+        tap_f1(host);
+        expect_ui(host, "(begin (guide-open! " GUIDE " 'blocks-repeat #f '()) #t)", "#t");
+        frames(host, 30);
+        complete_example(host, "blocks-repeat");
+        expect_ui(host, "(guide-goal-met? " GUIDE ")", "#t");
+        leave_guide(host);
+        frames(host, 5);
+        SUMMA_TEST_ASSERT(host->eval_seq == seq);
+        expect_ui(host, "(list-ref (car (qb/sandbox-turtle-ops)) 5)", "33.0");
+    }
+    WITH_SHELL(host, "logic", false) {
+        import_guide(host);
+        press(host, '2');
+        frame(host);
+        const size_t before = host->engine.draw.count;
+        tap_f1(host);
+        expect_ui(host, "(begin (guide-open! " GUIDE " 'gate-and #f '()) #t)", "#t");
+        frames(host, 5);
+        leave_guide(host);
+        frames(host, 2);
+        SUMMA_TEST_ASSERT(host->engine.draw.count == before);
     }
 }
 
@@ -2069,64 +2425,90 @@ static void test_guide_keys_stay_out_of_the_room(void) {
     }
 }
 
+/* Bazel runs parts of this suite at the same time, and tells each one which part it is. */
+static bool in_shard(void) {
+    static unsigned long next   = 0u;
+    const char* const    total  = getenv("TEST_TOTAL_SHARDS");
+    const char* const    index  = getenv("TEST_SHARD_INDEX");
+    const unsigned long  shards = total ? strtoul(total, nullptr, 10) : 0u;
+    const unsigned long  test   = next++;
+    return shards == 0u || !index || test % shards == strtoul(index, nullptr, 10);
+}
+
+#define RUN_IN_SHARD(test)        \
+    do {                          \
+        if (in_shard())           \
+            SUMMA_TEST_RUN(test); \
+    } while (0)
+
 int main(int argc, char** argv) {
     const char* const runfiles = getenv("TEST_SRCDIR");
     snprintf(g_runfiles, sizeof(g_runfiles), "%s", runfiles ? runfiles : ".");
+    const char* const status  = getenv("TEST_SHARD_STATUS_FILE"); /* says that this file knows about shards */
+    FILE* const       touched = status ? fopen(status, "w") : nullptr;
+    if (touched)
+        fclose(touched);
     summa_test_begin("qb_shell", argc, argv);
-    SUMMA_TEST_RUN(test_switcher);
-    SUMMA_TEST_RUN(test_the_scheme_room_is_called_code);
-    SUMMA_TEST_RUN(test_no_library_draws_scheme);
-    SUMMA_TEST_RUN(test_held_keys_stay_out_of_the_new_room);
-    SUMMA_TEST_RUN(test_blocks_graduate);
-    SUMMA_TEST_RUN(test_blocks_reruns_after_scheme);
-    SUMMA_TEST_RUN(test_speeds_and_buttons);
-    SUMMA_TEST_RUN(test_draw_in_code);
-    SUMMA_TEST_RUN(test_a_failing_draw_says_so_once);
-    SUMMA_TEST_RUN(test_draw_there_and_back);
-    SUMMA_TEST_RUN(test_animated_starters);
-    SUMMA_TEST_RUN(test_a_failing_step_stays);
-    SUMMA_TEST_RUN(test_highlight_keeps_time_with_speech);
-    SUMMA_TEST_RUN(test_catalog_has_every_native);
-    SUMMA_TEST_RUN(test_catalog_examples_run);
-    SUMMA_TEST_RUN(test_one_program_there_and_back);
-    SUMMA_TEST_RUN(test_switching_rooms_carries_nothing);
-    SUMMA_TEST_RUN(test_code_that_cannot_be_read_stays);
-    SUMMA_TEST_RUN(test_unsaved_work_is_kept);
-    SUMMA_TEST_RUN(test_a_line_of_code_opens_there);
-    SUMMA_TEST_RUN(test_every_code_starter_opens_in_blocks);
-    SUMMA_TEST_RUN(test_each_kid_has_a_program);
-    SUMMA_TEST_RUN(test_functions_panel);
-    SUMMA_TEST_RUN(test_suggestions);
-    SUMMA_TEST_RUN(test_blocks_field);
-    SUMMA_TEST_RUN(test_logic_names);
-    SUMMA_TEST_RUN(test_logic_programs);
-    SUMMA_TEST_RUN(test_littles);
-    SUMMA_TEST_RUN(test_littles_is_remembered);
-    SUMMA_TEST_RUN(test_instrument_picker);
-    SUMMA_TEST_RUN(test_no_screen_music);
-    SUMMA_TEST_RUN(test_write_room_setting);
-    SUMMA_TEST_RUN(test_kids);
-    SUMMA_TEST_RUN(test_usb_pack);
-    SUMMA_TEST_RUN(test_play_suggests_words);
-    SUMMA_TEST_RUN(test_sticky_shift_badge);
-    SUMMA_TEST_RUN(test_quit_saves_the_story);
-    SUMMA_TEST_RUN(test_menu_closes);
-    SUMMA_TEST_RUN(test_menus_hide_the_art_preview);
-    SUMMA_TEST_RUN(test_tips_wait_and_hide);
-    SUMMA_TEST_RUN(test_holding_f1_labels_everything);
-    SUMMA_TEST_RUN(test_no_tips_in_no_screen_music);
-    SUMMA_TEST_RUN(test_music_controls_explain_themselves);
-    SUMMA_TEST_RUN(test_every_room_tile_has_a_tip);
-    SUMMA_TEST_RUN(test_every_parent_menu_control_has_a_tip);
-    SUMMA_TEST_RUN(test_guide_from_every_room);
-    SUMMA_TEST_RUN(test_every_live_example);
-    SUMMA_TEST_RUN(test_guide_pages_fit);
-    SUMMA_TEST_RUN(test_guide_search);
-    SUMMA_TEST_RUN(test_guide_moves_around);
-    SUMMA_TEST_RUN(test_guide_in_the_menus);
-    SUMMA_TEST_RUN(test_guide_in_littles_mode);
-    SUMMA_TEST_RUN(test_guide_and_no_screen_music);
-    SUMMA_TEST_RUN(test_guide_pauses_everything);
-    SUMMA_TEST_RUN(test_guide_keys_stay_out_of_the_room);
+    RUN_IN_SHARD(test_switcher);
+    RUN_IN_SHARD(test_the_scheme_room_is_called_code);
+    RUN_IN_SHARD(test_no_library_draws_scheme);
+    RUN_IN_SHARD(test_held_keys_stay_out_of_the_new_room);
+    RUN_IN_SHARD(test_blocks_graduate);
+    RUN_IN_SHARD(test_blocks_reruns_after_scheme);
+    RUN_IN_SHARD(test_speeds_and_buttons);
+    RUN_IN_SHARD(test_draw_in_code);
+    RUN_IN_SHARD(test_a_failing_draw_says_so_once);
+    RUN_IN_SHARD(test_draw_there_and_back);
+    RUN_IN_SHARD(test_animated_starters);
+    RUN_IN_SHARD(test_a_failing_step_stays);
+    RUN_IN_SHARD(test_highlight_keeps_time_with_speech);
+    RUN_IN_SHARD(test_catalog_has_every_native);
+    RUN_IN_SHARD(test_catalog_examples_run);
+    RUN_IN_SHARD(test_one_program_there_and_back);
+    RUN_IN_SHARD(test_switching_rooms_carries_nothing);
+    RUN_IN_SHARD(test_code_that_cannot_be_read_stays);
+    RUN_IN_SHARD(test_unsaved_work_is_kept);
+    RUN_IN_SHARD(test_a_line_of_code_opens_there);
+    RUN_IN_SHARD(test_every_code_starter_opens_in_blocks);
+    RUN_IN_SHARD(test_each_kid_has_a_program);
+    RUN_IN_SHARD(test_functions_panel);
+    RUN_IN_SHARD(test_suggestions);
+    RUN_IN_SHARD(test_blocks_field);
+    RUN_IN_SHARD(test_logic_names);
+    RUN_IN_SHARD(test_logic_programs);
+    RUN_IN_SHARD(test_littles);
+    RUN_IN_SHARD(test_littles_is_remembered);
+    RUN_IN_SHARD(test_instrument_picker);
+    RUN_IN_SHARD(test_no_screen_music);
+    RUN_IN_SHARD(test_write_room_setting);
+    RUN_IN_SHARD(test_kids);
+    RUN_IN_SHARD(test_usb_pack);
+    RUN_IN_SHARD(test_play_suggests_words);
+    RUN_IN_SHARD(test_sticky_shift_badge);
+    RUN_IN_SHARD(test_quit_saves_the_story);
+    RUN_IN_SHARD(test_menu_closes);
+    RUN_IN_SHARD(test_menus_hide_the_art_preview);
+    RUN_IN_SHARD(test_tips_wait_and_hide);
+    RUN_IN_SHARD(test_holding_f1_labels_everything);
+    RUN_IN_SHARD(test_no_tips_in_no_screen_music);
+    RUN_IN_SHARD(test_music_controls_explain_themselves);
+    RUN_IN_SHARD(test_every_room_tile_has_a_tip);
+    RUN_IN_SHARD(test_every_parent_menu_control_has_a_tip);
+    RUN_IN_SHARD(test_guide_from_every_room);
+    RUN_IN_SHARD(test_live_examples_1);
+    RUN_IN_SHARD(test_live_examples_2);
+    RUN_IN_SHARD(test_live_examples_3);
+    RUN_IN_SHARD(test_live_examples_4);
+    RUN_IN_SHARD(test_guide_pages_fit);
+    RUN_IN_SHARD(test_guide_search);
+    RUN_IN_SHARD(test_guide_has_every_function_and_gate);
+    RUN_IN_SHARD(test_a_mistake_opens_its_page);
+    RUN_IN_SHARD(test_guide_leaves_programs_and_circuits);
+    RUN_IN_SHARD(test_guide_moves_around);
+    RUN_IN_SHARD(test_guide_in_the_menus);
+    RUN_IN_SHARD(test_guide_in_littles_mode);
+    RUN_IN_SHARD(test_guide_and_no_screen_music);
+    RUN_IN_SHARD(test_guide_pauses_everything);
+    RUN_IN_SHARD(test_guide_keys_stay_out_of_the_room);
     return summa_test_end();
 }

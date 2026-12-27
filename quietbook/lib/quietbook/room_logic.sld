@@ -5,7 +5,7 @@
   (export room-logic-init room-logic-update! room-logic-draw room-logic-state-summary room-logic-tips room-logic-circuit
           room-logic-world->screen room-logic-targets room-logic-tool room-logic-selected-node
           room-logic-selected-wire room-logic-hover-pin room-logic-hover-wire room-logic-hover-handle
-          room-logic-editing? room-logic-set-profile!)
+          room-logic-editing? room-logic-set-profile! room-logic-open! room-logic-refresh!)
   (import (scheme base) (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input)
           (quietbook logic-programs) (quietbook tooltip) (simplogic kernel) (simplogic routing) (simplogic canvas))
   (begin
@@ -201,7 +201,8 @@
       (run computer-run)
       (reset computer-reset))
 
-    ;; `preset` counts from 1. `focus` is the id of the selected switch, or #f. `beat` is the part of a tick that has
+    ;; `preset` counts from 1, or is the title of a circuit from room-logic-open!. `margin` is how much of the canvas is
+    ;; for something else, at the right edge. `focus` is the id of the selected switch, or #f. `beat` is the part of a tick that has
     ;; passed. `first-count` is how many gates the preset came with. The camera is the world point at the
     ;; top left of the canvas.
     ;; `shown-topology` and `shown-signals` are the circuit versions that the native canvas has.
@@ -216,7 +217,7 @@
                   drag-mode drag-kind drag-node drag-start-x drag-start-y drag-orig-x drag-orig-y drag-moved?
                   drag-shapes drag-handle drag-saved?
                   wire-start-pin rdrag-active? rdrag-moved? rdrag-start-x rdrag-start-y rdrag-acc-dx rdrag-acc-dy
-                  naming last-click click-age profile computer panel)
+                  naming last-click click-age profile computer panel margin)
       logic?
       (preset preset set-preset!)
       (circuit room-logic-circuit set-circuit!)
@@ -262,7 +263,8 @@
       (click-age click-age set-click-age!)
       (profile profile set-profile!) ; the slug of the kid whose programs these are
       (computer computer set-computer!) ; or #f
-      (panel panel set-panel!)) ; or #f
+      (panel panel set-panel!) ; or #f
+      (margin margin set-margin!))
 
     ;; Whether the keyboard, Esc included, is for a name or the Program panel.
     (define (room-logic-editing? state) (or (naming state) (panel state)))
@@ -296,11 +298,12 @@
                                'none #f #f 0.0 0.0 0.0 0.0 #f
                                '() #f #f
                                #f #f #f 0.0 0.0 0.0 0.0
-                               #f #f 0 (if (pair? slug) (car slug) "explorer") #f #f)))
+                               #f #f 0 (if (pair? slug) (car slug) "explorer") #f #f 0)))
         (load-preset! state 1)
         state))
 
-    (define (preset-info state) (list-ref presets (- (preset state) 1)))
+    (define (preset-info state)
+      (if (string? (preset state)) (list (preset state) #f #f "") (list-ref presets (- (preset state) 1))))
 
     (define (keep keep? items)
       (cond ((null? items) '())
@@ -311,13 +314,26 @@
       (map node-id (keep (lambda (n) (eq? (node-kind n) 'INPUT)) (circuit-nodes (room-logic-circuit state)))))
 
     (define (load-preset! state number)
+      (set-margin! state 0)
+      (show-circuit! state number ((cadr (list-ref presets (- number 1))))))
+
+    ;; Shows a circuit from elsewhere, for the guide.
+    (define (room-logic-open! state title c margin)
+      (set-margin! state margin)
+      (show-circuit! state title c))
+
+    ;; Call when another Logic room used the native canvas, which there is only one of. The waveform starts again.
+    (define (room-logic-refresh! state)
+      (set-shown-topology! state -1)
+      (when (waveform? state) (start-waveform! state)))
+
+    (define (show-circuit! state number c)
       (set-preset! state number)
-      (let ((c ((cadr (preset-info state)))))
-        (route-wires! c)
-        (set-circuit! state c)
-        (set-computer! state (find-computer c))
-        (set-panel! state #f)
-        (set-first-count! state (circuit-node-count c)))
+      (route-wires! c)
+      (set-circuit! state c)
+      (set-computer! state (find-computer c))
+      (set-panel! state #f)
+      (set-first-count! state (circuit-node-count c))
       (set-running! state (list-ref (preset-info state) 2))
       (set-beat! state 0)
       (set-shown-topology! state -1)
@@ -370,7 +386,7 @@
     (define (screen->world-y state sy) (+ (cam-y state) (/ (- sy canvas-top) (zoom state))))
 
     (define (in-canvas? state x y)
-      (and (<= 0 x) (< x (if (panel state) (panel-left) (km/width))) (<= canvas-top y) (< y (+ canvas-top (canvas-height state)))))
+      (and (<= 0 x) (< x (if (panel state) (panel-left) (- (km/width) (margin state)))) (<= canvas-top y) (< y (+ canvas-top (canvas-height state)))))
 
     ;; Boxes are (left top right bottom).
     (define (node-box n) (list (node-x n) (node-y n) (+ (node-x n) (node-width n)) (+ (node-y n) (node-height n))))
@@ -385,7 +401,7 @@
               (set-cam-y! state -40.0))
             (let* ((edge (lambda (pick index) (apply pick (map (lambda (box) (list-ref box index)) boxes))))
                    (left (edge min 0)) (top (edge min 1)) (right (edge max 2)) (bottom (edge max 3))
-                   (w (km/width))
+                   (w (- (km/width) (margin state)))
                    (h (canvas-height state))
                    (z (min 1.6 (/ w (+ (- right left) 120.0)) (/ h (+ (- bottom top) 120.0)))))
               (set-zoom! state z)
@@ -1788,7 +1804,8 @@
              (label (switch-label state))
              (on? (switch-on? state))
              (deletable? (or (room-logic-selected-node state) (room-logic-selected-wire state))))
-        (qb-draw-room-header (string-append (number->string (preset state)) " " (car (preset-info state)))
+        (qb-draw-room-header (string-append (if (number? (preset state)) (string-append (number->string (preset state)) " ") "")
+                                            (car (preset-info state)))
                              (string-append "Tick " (number->string (circuit-tick-count (room-logic-circuit state))))
                              (string-append "1-7 circuit  G gate  N name  Del remove  T tidy  R fit"
                                             (if (computer state) "  M memory" "")))
@@ -1802,7 +1819,7 @@
                  (case action
                    ((preset)
                     (let* ((n (list-ref t 5))
-                           (active? (= n (preset state))))
+                           (active? (eqv? n (preset state))))
                       (qb-draw-pill tx ty tw th (number->string n)
                                     (cond (active? teal) (hov? ochre) (else paper))
                                     (if active? paper ink))))

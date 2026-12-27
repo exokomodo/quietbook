@@ -484,19 +484,38 @@
             (if (< i 0) names (loop (- i 1) (cons (room-name (list-ref rooms i)) names))))))
 
     ;; Opens at the room, or from the Parent Menu at the pages for parents. The menu is still there afterwards.
+    ;; Or opens at `page`, if there is one.
     ;; ponytail: a story that is not saved yet stays so until the guide closes.
-    (define (open-guide! s)
+    (define (open-guide! s . page)
       (set-selected! s #f)
       (let ((plays? (lambda (key alist) (cdr (assq key alist)))))
         (when (or (plays? 'playing? (qb/sandbox-playback)) (plays? 'pending? (qb/sandbox-result)))
           (qb/sandbox-playback-set! 'pause)
           (set-paused! s #t)))
       (qb/hush!)
-      (guide-open! (shell-guide s) (if (and (menu-open? s) (not (littles? s))) 'parents (room s))
+      (guide-open! (shell-guide s)
+                   (cond ((and (pair? page) (car page)))
+                         ((and (menu-open? s) (not (littles? s))) 'parents)
+                         (else (room s)))
                    (and (littles? s) (list (room s))) (open-rooms s)))
+
+    ;; The page about the error that shows in the room, or #f.
+    (define (page-about-error s)
+      (case (room s)
+        ((blocks) (room-blocks-help (shell-room-state s 'blocks)))
+        ((scheme) (room-scheme-help (shell-room-state s 'scheme)))
+        (else #f)))
+
+    ;; Whether the kid clicked an error in this frame, once.
+    (define (error-clicked! s)
+      (case (room s)
+        ((blocks) (room-blocks-take-help! (shell-room-state s 'blocks)))
+        ((scheme) (room-scheme-take-help! (shell-room-state s 'scheme)))
+        (else #f)))
 
     (define (close-guide! s)
       (guide-close! (shell-guide s))
+      (room-logic-refresh! (shell-room-state s 'logic))
       (qb/hush!)
       (when (paused? s)
         (set-paused! s #f)
@@ -640,12 +659,13 @@
                    (not (km/key-pressed? (release s))))
           (set-release! s #f))
         (if help?
-            (open-guide! s)
+            (open-guide! s (and (not covered?) (page-about-error s)))
             (let* ((r (list-ref rooms (room-index (room s))))
                    (quiet? (or covered? (menu-open? s) (selected s) (release s))))
               (unless (guide-open? (shell-guide s)) ; its tile was chosen
                 (apply (room-update! r) (shell-room-state s (room s)) dt (sticky s) (if quiet? (room-quiet r) '()))))))
-      (carry-program! s))
+      (carry-program! s)
+      (let ((page (error-clicked! s))) (when page (open-guide! s page))))
 
     ;;; Drawing
 
