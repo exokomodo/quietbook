@@ -60,7 +60,7 @@ typedef struct {
     bool    value;
 } QbSandboxGateSnapshot;
 
-/* One thing the last program did: a call to a turtle, sound, or gate native, a define, a set!, or an if, cond,
+/* One thing the last program did: a call to one of the natives below, a define, a set!, or an if, cond,
  * case, when, or unless. A form that runs many times makes a step each time.
  *
  * The ranges count what the program has made so far, from start up to but not including end. They are empty for a
@@ -91,10 +91,12 @@ typedef struct {
 
 typedef struct QbSandbox QbSandbox;
 
-bool qb_sandbox_create(QbSandbox** out);
+/* Programs that ask for random numbers get the same ones, in the same order, after each create with this seed. */
+bool qb_sandbox_create(QbSandbox** out, uint64_t seed);
 void qb_sandbox_destroy(QbSandbox* sb);
 
-/* Forgets every definition, drawing, sound, and gate, and puts the turtle back at the start. */
+/* Forgets every definition, drawing, sound, and gate, and puts the turtle back at the start. Random numbers go on from
+ * where they were, so that a program can surprise a kid who runs it again. */
 bool qb_sandbox_reset(QbSandbox* sb);
 
 /* Runs every form in `source` and returns status->ok. Definitions, the drawing, and gates stay for the next

@@ -67,38 +67,128 @@
        (blocks->scheme-string
         '((set-var a 1) (repeat 2 ((forward 10) (set-var a 2) (set-var b 3) (set-var b 4))))))
 
+;; if and unless read their question; a change of a name that nothing set yet starts from 0.
+(check "if"
+       "(if (> step 10) (clear))\n(if (= 1 2) #f (home))\n(unless #f\n  (clear))\n"
+       (blocks->scheme-string
+        '((if (form > step 10) ((clear))) (if (form = 1 2) () ((home))) (unless #f ((clear))))))
+(check "change-by" "(define step 1)\n(set! step (+ step 5))\n"
+       (blocks->scheme-string '((set-var step 1) (change-by step 5))))
+(check "change-by before set-var" "(define step 0)\n(repeat 2 (lambda ()\n  (set! step (+ step 5))))\n(define step 20)\n"
+       (blocks->scheme-string '((repeat 2 ((change-by step 5))) (set-var step 20))))
+(check "change-by at the top" "(define step 0)\n(set! step (+ step 5))\n"
+       (blocks->scheme-string '((change-by step 5))))
+
 ;;; ── Palette ────────────────────────────────────────────────────────────────
 
 (define categories (block-palette-categories))
-(check "categories" '((motion "#3d6b66") (music "#c46d45") (control "#b8892c") (logic "#6c5b7b"))
-       (map (lambda (c) (list (car c) (list-ref c 2))) categories))
+(check "categories"
+       '((motion "Motion / Art") (music "Music / Sound") (control "Control") (questions "Questions") (numbers "Numbers"))
+       (map (lambda (c) (list (car c) (cadr c))) categories))
 (check "block types"
        '((forward backward turn-right turn-left color pen-down pen-up dot circle clear)
          (note drum say)
-         (repeat if-gate set-var)
-         (gate-reset gate-add gate-wire gate-set gate-tick))
+         (repeat if if-else unless set-var change-by)
+         (= < > and or not true false)
+         (+ - * / random))
        (map (lambda (c) (list-ref c 3)) categories))
+(define slot-categories '(questions numbers))
+(define block-types
+  (apply append (map (lambda (c) (if (memq (car c) slot-categories) '() (list-ref c 3))) categories)))
 (for-each
  (lambda (c)
    (for-each
     (lambda (type)
-      (let ((node (block-default-node type)))
-        (check "default type" type (car node))
-        (check "category" (car c) (block-category type))
-        (check "label is text" #t (string? (block-label node)))
-        (read-all (blocks->scheme-string (list node)))))
+      (check "category" (car c) (block-category type))
+      (check "slot kind" (cdr (assq (car c) '((motion . #f) (music . #f) (control . #f) (questions . condition)
+                                             (numbers . value))))
+             (block-slot-kind type))
+      (check "palette label is text" #t (string? (block-palette-label type))))
     (list-ref c 3)))
  categories)
+(for-each
+ (lambda (type) (read-all (blocks->scheme-string (list (block-default-node type)))))
+ block-types)
 (check "defaults"
        '((forward 60) (turn-left 90) (color "teal") (dot 10) (circle 36) (note "c4") (drum "bongo")
-         (say "hello") (repeat 4 ()) (if-gate 0 () ()) (set-var step 20) (gate-tick 1))
+         (say "hello") (repeat 4 ()) (if-gate 0 () ()) (set-var step 20) (gate-tick 1)
+         (if #t ()) (if #t () ()) (unless #t ()) (change-by step 5)
+         (form > 1 1) (form and #t #t) (form not #t) #t #f (form * 1 1) (form random-between 1 10) step)
        (map block-default-node
-            '(forward turn-left color dot circle note drum say repeat if-gate set-var gate-tick)))
+            '(forward turn-left color dot circle note drum say repeat if-gate set-var gate-tick
+              if if-else unless change-by > and not true false * random (variable step))))
+(check "palette labels"
+       '("forward 60" "repeat" "if" "if / else" "unless" "set" "change by" "=" "and" "true" "x" "/" "random" "step")
+       (map block-palette-label
+            '(forward repeat if if-else unless set-var change-by = and true * / random (variable step))))
+(check "a variable is a value" '(value numbers)
+       (list (block-slot-kind '(variable step)) (block-category '(variable step))))
 (check "labels"
-       '("forward 60" "repeat 4x" "gate-add AND" "clear" "say hello" "if-gate 3" "gate-set 0 #t" "gate-wire 0 2 1")
+       '("forward 60" "repeat 4 times" "gate-add AND" "clear" "say hello" "if-gate 3" "gate-set 0 #t"
+         "gate-wire 0 2 1" "if step > 10 then" "if ((step + 1) > 10) and (not true) then" "unless false" "set step to 20"
+         "change step by 5" "forward random 1 to 10" "set x to 2 x 3")
        (map block-label
             '((forward 60) (repeat 4 ((clear))) (gate-add "AND" 0 0) (clear) (say "hello")
-              (if-gate 3 ((clear)) ()) (gate-set 0 #t) (gate-wire 0 2 1))))
+              (if-gate 3 ((clear)) ()) (gate-set 0 #t) (gate-wire 0 2 1)
+              (if (form > step 10) ()) (if (form and (form > (form + step 1) 10) (form not #t)) () ())
+              (unless #f ()) (set-var step 20) (change-by step 5) (forward (form random-between 1 10))
+              (set! x (form * 2 3)))))
+(check "variables" '(a b c)
+       (blocks-variables
+        '((set-var a 1) (repeat 2 ((change-by b 1) (set-var a 2))) (define-function (form f) ((define d 1) (set! c 1))))))
+
+;;; ── Slots ──────────────────────────────────────────────────────────────────
+
+(check "parts of a block"
+       '(("if" (1 condition) "then") ("unless" (1 condition)) ("repeat" (1 value) "times")
+         ("set" "step" "to" (2 value)) ("change" "step" "by" (2 value)) ("forward" (1 value)) ("pen-up")
+         ("goto" (1 value) (2 value)) ("color teal"))
+       (map block-parts
+            '((if #t () ()) (unless #t ()) (repeat 4 ()) (set-var step 20) (change-by step 5) (forward 1) (pen-up)
+              (goto 1 2) (color "teal"))))
+(check "parts of a slot"
+       '(((2 value) ">" (3 value)) ((2 condition) "and" (3 condition) "and" (4 condition)) ("not" (2 condition))
+         ((2 value) "x" (3 value)) ("random" (2 value) "to" (3 value)) ("-" (2 value))
+         ("(f 1 2)") ("true") ("step") ("5") ("(not)"))
+       (map slot-parts
+            '((form > step 10) (form and #t #t #t) (form not #t) (form * 2 3) (form random-between 1 10) (form - 1)
+              (form f 1 2) #t step 5 (form not))))
+
+(define asking '((clear) (repeat 4 ((if (form > step 10) ((home)) ())))))
+(check "slot-ref"
+       '(4 (form > step 10) step 10)
+       (list (blocks-slot-ref asking 1 '(1)) (blocks-slot-ref asking 2 '(1)) (blocks-slot-ref asking 2 '(1 2))
+             (blocks-slot-ref asking '(1 0 0) '(1 3))))
+(check "no such slot" '(#f #f #f)
+       (list (blocks-slot-ref asking 0 '(1)) (blocks-slot-ref asking 99 '(1)) (blocks-slot-ref asking 1 '(1 2))))
+(check "set-slot"
+       '((clear) (repeat 4 ((if (form > step (form + 1 1)) ((home)) ()))))
+       (blocks-set-slot asking 2 '(1 3) '(form + 1 1)))
+(check "set-slot nowhere" asking (blocks-set-slot asking 1 '(1 2) 5))
+(check "clear-slot"
+       (list '((clear) (repeat 4 ((if #t ((home)) ()))))
+             '((clear) (repeat 4 ((if (form > 1 10) ((home)) ()))))
+             '((if (form and #t #f) ()))
+             '((forward 60)))
+       (list (blocks-clear-slot asking 2 '(1))
+             (blocks-clear-slot asking 2 '(1 2))
+             (blocks-clear-slot '((if (form and (form = 1 2) #f) ())) 0 '(1 2))
+             (blocks-clear-slot '((forward step)) 0 '(1))))
+(for-each
+ (lambda (case)
+   (check "tweak-slot" (list-ref case 3)
+          (car (blocks-tweak-slot (list (car case)) 0 (cadr case) (list-ref case 2)))))
+ '(((forward 60) (1) 1 (forward 70))
+   ((if #t ()) (1) 1 (if #f ()))
+   ((unless #f ()) (1) -1 (unless #t ()))
+   ((if (form > step 10) ()) (1 3) 1 (if (form > step 11) ()))
+   ((if (form > step 0) ()) (1 3) -1 (if (form > step -1) ()))
+   ((if (form > step 0) ()) (1 2) 1 (if (form > step 0) ()))
+   ((if (form > step 0) ()) (1) 1 (if (form > step 0) ()))
+   ((if (form and #t #f) ()) (1 3) 1 (if (form and #t #t) ()))
+   ((goto 1 2) (2) 1 (goto 1 3))
+   ((change-by step 5) (2) -1 (change-by step 0))))
+(check "slot edits change nothing in place" '((clear) (repeat 4 ((if (form > step 10) ((home)) ())))) asking)
 
 ;;; ── Editing ────────────────────────────────────────────────────────────────
 
@@ -207,9 +297,12 @@
        '((clear) (repeat 2 ((forward 10) (if-gate 0 ((dot 2)) ((dot 4) (dot 6))))) (pen-up))
        program)
 
-;;; ── Gate table, display labels, multi-arg tweaking, and move-to ───────────
+;;; ── Gate table, display labels, and move-to ───────────────────────────────
 
-(define logic-blocks (list-ref (list-ref (block-starters) 3) 2))
+(define logic-blocks
+  '((gate-reset) (gate-add "INPUT" 0 0) (gate-add "INPUT" 0 100) (gate-add "XOR" 140 40) (gate-add "OUTPUT" 280 60)
+    (gate-wire 0 2 0) (gate-wire 1 2 1) (gate-wire 2 3 0) (gate-set 0 #t) (gate-set 1 #f) (gate-tick 4)
+    (if-gate 3 ((note "c5")) ((note "c4")))))
 (define logic-table (blocks-gate-table logic-blocks))
 
 (check "gate-table empty" '((paths) (kinds)) (blocks-gate-table '()))
@@ -264,38 +357,6 @@
           (block-label node)
           (block-display-label node '(0) logic-table)))
  '((forward 60) (repeat 4 ((clear))) (gate-reset) (gate-tick 4) (clear)))
-
-(define (tweak-arg node arg-pos dir)
-  (car (blocks-tweak-arg (list node) 0 arg-pos dir)))
-
-(for-each
- (lambda (case)
-   (check "tweak-arg" (list-ref case 3)
-          (tweak-arg (car case) (cadr case) (list-ref case 2))))
- '(((gate-wire 0 2 0) 1 1 (gate-wire 1 2 0))
-   ((gate-wire 0 2 0) 1 -1 (gate-wire 0 2 0))
-   ((gate-wire 127 2 0) 1 1 (gate-wire 127 2 0))
-   ((gate-wire 0 2 0) 2 1 (gate-wire 0 3 0))
-   ((gate-wire 0 0 0) 2 -1 (gate-wire 0 0 0))
-   ((gate-wire 0 127 0) 2 1 (gate-wire 0 127 0))
-   ((gate-wire 0 2 0) 3 1 (gate-wire 0 2 1))
-   ((gate-wire 0 2 1) 3 1 (gate-wire 0 2 0))
-   ((gate-wire 0 2 0) 4 1 (gate-wire 0 2 0))
-   ((gate-set 0 #t) 1 1 (gate-set 1 #t))
-   ((gate-set 0 #t) 1 -1 (gate-set 0 #t))
-   ((gate-set 127 #t) 1 1 (gate-set 127 #t))
-   ((gate-set 0 #t) 2 1 (gate-set 0 #f))
-   ((gate-set 0 #f) 2 1 (gate-set 0 #t))
-   ((gate-set 0 #t) 3 1 (gate-set 0 #t))
-   ((if-gate 0 () ()) 1 1 (if-gate 1 () ()))
-   ((if-gate 0 () ()) 1 -1 (if-gate 0 () ()))
-   ((if-gate 127 () ()) 1 1 (if-gate 127 () ()))
-   ((if-gate 0 () ()) 2 1 (if-gate 0 () ()))
-   ((forward 60) 1 1 (forward 70))
-   ((forward 60) 2 1 (forward 60))
-   ((clear) 1 1 (clear))))
-(check "tweak-arg out of range" abc (blocks-tweak-arg abc 99 1 1))
-(check "tweak-arg no mutation" '((dot 2) (dot 4) (dot 6)) abc)
 
 (check "move-to forward" '((dot 4) (dot 2) (dot 6)) (blocks-move-to abc '(0) '(2)))
 (check "move-to end" '((dot 4) (dot 6) (dot 2)) (blocks-move-to abc '(0) '(3)))
@@ -356,13 +417,13 @@
 ;;; ── Starters ───────────────────────────────────────────────────────────────
 
 (define starters (block-starters))
-(check "starter names" '("Square" "Rainbow Star" "Drum & Melody" "Logic Gate" "Spiral") (map car starters))
+(check "starter names" '("Square" "Rainbow Star" "Drum & Melody" "Two Colors" "Spiral") (map car starters))
 (check "square" "(clear)\n(color \"teal\")\n(repeat 4 (lambda ()\n  (forward 80)\n  (turn-right 90)))\n"
        (blocks->scheme-string (list-ref (car starters) 2)))
-(let ((forms (read-all (blocks->scheme-string (list-ref (list-ref starters 3) 2)))))
-  (for-each
-   (lambda (name) (check "logic starter" #t (pair? (assq name forms))))
-   '(gate-reset! gate-add gate-wire gate-set gate-tick if)))
+(check "two colors"
+       (string-append "(clear)\n(define step 0)\n(repeat 12 (lambda ()\n  (if (> step 5) (color \"coral\") (color \"teal\"))\n"
+                      "  (forward 40)\n  (turn-right 30)\n  (set! step (+ step 1))))\n")
+       (blocks->scheme-string (list-ref (list-ref starters 3) 2)))
 
 (for-each
  (lambda (starter)
@@ -370,13 +431,10 @@
           (has-alias? (read-all (blocks->scheme-string (list-ref starter 2))))))
  starters)
 (for-each
- (lambda (category)
-   (for-each
-    (lambda (type)
-      (check (string-append (symbol->string type) " compiles without an alias") #f
-             (has-alias? (read-all (blocks->scheme-string (list (block-default-node type)))))))
-    (list-ref category 3)))
- (block-palette-categories))
+ (lambda (type)
+   (check (string-append (symbol->string type) " compiles without an alias") #f
+          (has-alias? (read-all (blocks->scheme-string (list (block-default-node type)))))))
+ block-types)
 
 ;;; ── Code to blocks ─────────────────────────────────────────────────────────
 
@@ -418,7 +476,12 @@
    ("(when a)" ((form when a)))
    ("(cond ((= x 1) (fd 1)) (else (fd 2) 3))" ((cond (form = x 1) ((forward 1)) else ((forward 2) (value 3)))))
    ("(cond (a => car) (b))" ((form cond (form a => car) (form b))))
-   ("(define x 1) (set! x (+ x 1))" ((set-var x 1) (set! x (form + x 1))))
+   ("(define x 1) (set! x (+ x 1))" ((set-var x 1) (change-by x 1)))
+   ("(set! x (+ x 1)) (define x 1) (set! x (+ 1 x)) (set! x (+ x 1 2))"
+    ((set! x (form + x 1)) (set-var x 1) (set! x (form + 1 x)) (set! x (form + x 1 2))))
+   ("(define (f x) (set! x (+ x 1))) (define (g) (define y 1) (set! y (+ y 1)))"
+    ((define-function (form f x) ((set! x (form + x 1))))
+     (define-function (form g) ((define y 1) (set! y (form + y 1))))))
    ("(define (f a . b) (define c 2) (fd a))"
     ((define-function (dotted f a b) ((define c 2) (forward a)))))
    ("(define (f))" ((form define (form f))))
@@ -497,6 +560,8 @@
      "#!fold-case (FD 10) #!no-fold-case (SAY 1)"
      "(if a b) (if a b c) (if a (begin) c) (if a (begin b) (begin c d)) (if a (begin (begin b)) (begin (begin b c))) (if a #f #f) (if a (begin #f)) (if) (if a b c d)"
      "(if (gate-out 1) (begin (note \"c4\")) (begin #f)) (if (gate-out 1) 2 3) (if (gate-out x) (begin 1) (begin 2))"
+     "(define a (gate-add \"INPUT\" 0 0)) ; a lamp\n(define b (gate-add \"NOT\" 100 0))\n(gate-wire a b 0)\n(if (gate-out b) (gate-add \"AND\" 1 1) (gate-set a #t))\n(gate-tick)"
+     "(define n 1) (repeat 3 (lambda () (set! n ; more\n (+ n (random-between 1 6))) (if (and (> n 3) (not (= n 5))) (fd n) (bk n))))"
      "(gate-reset!) (gate-reset! 1) (gate-reset) (gate-add \"AND\" 0 0) (gate-add 'AND 0 0) (gate-add \"DFF\" 0 0) (gate-wire 0 1 2) (gate-set 0 #f) (gate-set a #f) (gate-tick 1) (gate-tick)"
      "(set-var x 1) (if-gate 0 (a) (b)) (comment \"x\") (value 1) (form f) (dotted a b) (vector 1) (label 0 x) (define-function (f) x)"
      "(set! x) (set! (x) 1) (define) (define x) (define x 1 2) (define ((f a) b) c) (define () 1) (when) (unless a b c) (begin #f) (begin (begin)) (begin 1 #f) (repeat) (repeat 1 2 3) (cond) (cond ()) (cond (a)) (cond a)"
@@ -552,13 +617,10 @@
      (check (car starter) blocks (scheme-string->blocks (blocks->scheme-string blocks)))))
  starters)
 (for-each
- (lambda (category)
-   (for-each
-    (lambda (type)
-      (let ((blocks (list (block-default-node type))))
-        (check "default survives" blocks (scheme-string->blocks (blocks->scheme-string blocks)))))
-    (list-ref category 3)))
- categories)
+ (lambda (type)
+   (let ((blocks (list '(set-var step 1) (block-default-node type))))
+     (check "default survives" blocks (scheme-string->blocks (blocks->scheme-string blocks)))))
+ block-types)
 
 (define numbers
   '("one" "two" "three" "four" "five" "six" "seven" "eight" "nine" "ten" "eleven" "twelve" "thirteen" "fourteen"
@@ -672,7 +734,8 @@
           (blocks-tweak-param (scheme-string->blocks code) 0 1)))
  '("(color (pick 1))" "(color name)" "(fd (* 2 3))" "(f 1)" "(if a b)" "; x" "x"))
 (check "loaded labels"
-       '("define (f x)" "cond" "begin" "if a" "(f (g 1))" "forward (* 2 x)" "say hi" "set! x 2" "; hey" "x" "when (> x 1)")
+       '("define (f x)" "cond a" "begin" "if a then" "(f (g 1))" "forward 2 x x" "say hi" "set x to 2" "; hey" "x"
+         "when x > 1")
        (map block-label
             (append loaded (scheme-string->blocks "(fd (* 2 x)) (say \"hi\") (set! x 2) ; hey\nx (when (> x 1) (clear))"))))
 
@@ -683,15 +746,23 @@
   (check (string-append name " error") "" (result 'error))
   (check (string-append name " ok") #t (result 'ok?))
   (check (string-append name " cut short") '(#f #f) (list (result 'truncated-draw?) (result 'truncated-audio?)))
-  (check (string-append name " draws") (and (member name '("Square" "Rainbow Star" "Spiral" "Rainbow Flower")) #t)
+  (check (string-append name " draws") (and (member name '("Square" "Rainbow Star" "Two Colors" "Spiral" "Rainbow Flower")) #t)
          (pair? (qb/sandbox-turtle-ops)))
-  (if (string=? name "Logic Gate")
+  (if (string=? name "Gates")
       (check "logic gates" '((0 "INPUT" #t) (1 "INPUT" #f) (2 "XOR" #t) (3 "LED" #t))
-             (map (lambda (g) (list (car g) (cadr g) (list-ref g 4))) (qb/sandbox-logic-state)))))
+             (map (lambda (g) (list (car g) (cadr g) (list-ref g 4))) (qb/sandbox-logic-state))))
+  (if (string=? name "Two Colors")
+      (let ((colors (map (lambda (op) (list-tail op 7)) (qb/sandbox-turtle-ops))))
+        (check "twelve sides" 12 (length colors))
+        (check "both branches ran" #t
+               (and (equal? (car colors) (list-ref colors 5))
+                    (not (equal? (list-ref colors 5) (list-ref colors 6)))
+                    (equal? (list-ref colors 6) (list-ref colors 11)))))))
 
 ;; Some programs that began as code run too.
 (define waiting
   (append starters
+          (list (list "Gates" "" logic-blocks))
           (map (lambda (name) (list name "" (scheme-string->blocks (cdr (assoc name scheme-starters)))))
                '("Rainbow Flower" "Truth Table" "Half Adder"))))
 (define running #f)

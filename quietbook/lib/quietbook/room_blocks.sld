@@ -1,9 +1,11 @@
 ;;; (quietbook room-blocks) — snap blocks together, watch the Scheme they make, and run it.
 ;;;
 ;;; Everything that can be clicked is a target, (x y width height action argument ...), with one of these actions:
-;;;   (palette type) (block row) (nudge direction) (arg-pill row arg-pos) (lamp gate-id)
+;;;   (palette type) (block row) (else row body) (slot row slot-path) (nudge direction)
 ;;;   (run) (starter) (view) (graduate)
 ;;; Clicks and drawing both use the list of targets, so they always agree.
+;;;
+;;; A condition slot has points at its ends and holds a question. A value slot is round and holds a number.
 (define-library (quietbook room-blocks)
   (export room-blocks-init room-blocks-update! room-blocks-draw room-blocks-state-summary
           room-blocks-take-graduate-code! room-blocks-blocks room-blocks-code room-blocks-targets
@@ -17,6 +19,7 @@
     ;; The compiler, the evaluator, and the drawing all recurse, so a kid leaning on Enter must not nest without end.
     (define max-blocks 120)
     (define max-depth 8)
+    (define max-slot-depth 4) ; expressions in one slot
     (define drag-threshold-sq 36) ; 6 px squared
 
     ;; One step of history. Never changed after it is made.
@@ -27,31 +30,34 @@
       (blocks program-blocks)
       (selected program-selected)) ; a row of (block-flatten blocks), or 0 when there are none
 
-    ;; `rows`, `gate-table`, `wires`, `code`, `code-lines`, and `code-tokens` are cached in show!
+    ;; `rows`, `lines`, `categories`, `code`, `code-lines`, and `code-tokens` are cached in show!
     ;; so idle frames never re-flatten, re-compile, or re-tokenize.
     (define-record-type <room>
-      (make-room history starter rows code code-lines code-tokens gate-table wires
-                 selected scroll focus palette view ran run? handoff
-                 drag-kind drag-payload drag-start-x drag-start-y drag-x drag-y drag-active? drag-drop)
+      (make-room history starter rows lines categories code code-lines code-tokens
+                 selected slot scroll focus palette view ran run? handoff
+                 drag-kind drag-payload drag-click drag-start-x drag-start-y drag-x drag-y drag-active? drag-drop)
       room?
       (history history)
       (starter starter set-starter!)
       (rows rows set-rows!)
+      (lines lines set-lines!) ; see make-lines
+      (categories categories set-categories!) ; the palette, as in block-palette-categories
       (code room-blocks-code set-code!)
       (code-lines code-lines set-code-lines!)
       (code-tokens code-tokens set-code-tokens!)
-      (gate-table gate-table set-gate-table!)
-      (wires wires set-wires!)
       (selected selected set-selected!)
-      (scroll scroll set-scroll!)
+      (slot slot set-slot!) ; the slot path of the selected slot of the selected block, or #f
+      (scroll scroll set-scroll!) ; the first line that shows
       (focus focus set-focus!)
-      (palette palette set-palette!) ; the highlighted place in palette-types
+      (palette palette set-palette!) ; the highlighted place in (palette-types room)
       (view view set-view!)
       (ran ran set-ran!)
       (run? run? set-run!) ; whether to run at the end of this frame
       (handoff handoff set-handoff!)
+      ;; none, palette with a type, stack with a block's path, or slot with (path slot-path kind contents)
       (drag-kind drag-kind set-drag-kind!)
       (drag-payload drag-payload set-drag-payload!)
+      (drag-click drag-click set-drag-click!) ; the action to take if this turns out to be a click
       (drag-start-x drag-start-x set-drag-start-x!)
       (drag-start-y drag-start-y set-drag-start-y!)
       (drag-x drag-x set-drag-x!)
@@ -61,12 +67,13 @@
 
     (define (starter-program n) (make-program n (list-ref (list-ref (block-starters) n) 2) 0))
 
-    ;; The first program runs on the first update, so that there is something to look at.
-    (define (room-blocks-init)
-      (let* ((program (starter-program 0))
-             (room (make-room (history-new program max-steps) 0 '() "" '() '() '((paths) (kinds)) '()
-                              0 0 'stack 0 'split #f #t #f
-                              'none #f 0 0 0 0 #f #f)))
+    ;; The first program runs on the first update, so that there is something to look at. It is the first starter, or
+    ;; the blocks in the argument.
+    (define (room-blocks-init . blocks)
+      (let* ((program (if (pair? blocks) (make-program 0 (car blocks) 0) (starter-program 0)))
+             (room (make-room (history-new program max-steps) 0 '() '() '() "" '() '()
+                              0 #f 0 'stack 0 'split #f #t #f
+                              'none #f #f 0 0 0 0 #f #f)))
         (show! room program)
         room))
 
@@ -81,6 +88,7 @@
     (define (cancel-drag! room)
       (set-drag-kind! room 'none)
       (set-drag-payload! room #f)
+      (set-drag-click! room #f)
       (set-drag-start-x! room 0)
       (set-drag-start-y! room 0)
       (set-drag-x! room 0)
@@ -88,97 +96,114 @@
       (set-drag-active?! room #f)
       (set-drag-drop! room #f))
 
-    ;;; Helpers for paths, trees, and wires
-
-    (define (holder? node) (memq (car node) '(repeat if-gate)))
-
     (define (split-lines text)
       (let loop ((chars (string->list text)) (line '()) (lines '()))
         (cond ((null? chars) (reverse (if (null? line) lines (cons (list->string (reverse line)) lines))))
               ((char=? (car chars) #\newline) (loop (cdr chars) '() (cons (list->string (reverse line)) lines)))
               (else (loop (cdr chars) (cons (car chars) line) lines)))))
 
-    (define (extract-wires rows)
-      (let loop ((rest rows) (acc '()))
-        (if (null? rest)
-            (reverse acc)
-            (let ((node (list-ref (car rest) 2)))
-              (case (car node)
-                ((gate-reset) (loop (cdr rest) '()))
-                ((gate-wire)
-                 (loop (cdr rest) (cons (list (list-ref node 1) (list-ref node 2) (list-ref node 3)) acc)))
-                (else (loop (cdr rest) acc)))))))
+    ;;; What blocks say
 
-    (define (gate-table-kinds tbl)
-      (let ((entry (and (pair? tbl) (assq 'kinds tbl))))
-        (if (pair? entry) (cdr entry) '())))
+    ;; Places the parts of a node, from block-parts, on one line. Returns a list of
+    ;;   (text x width level string)
+    ;;   (slot x width level slot-path kind contents)
+    ;; where what is in a slot comes after it, one level deeper. x and width are in units of the text's scale, and a
+    ;; character takes 6.
+    (define slot-end 7)
+    (define (lay-out parts node)
+      (define items '()) ; last one first
+      (define (place! parts node path x level) ; returns where they end
+        (let loop ((parts parts) (x x))
+          (if (null? parts)
+              (- x 5)
+              (let ((part (car parts)))
+                (if (string? part)
+                    (let ((width (* 6 (string-length part))))
+                      (set! items (cons (list 'text x width level part) items))
+                      (loop (cdr parts) (+ x width 5)))
+                    (let* ((contents (list-ref node (car part)))
+                           (slot-path (append path (list (car part))))
+                           (before items))
+                      (set! items '())
+                      (let ((end (+ (place! (slot-parts contents) contents slot-path (+ x slot-end) (+ level 1))
+                                    slot-end)))
+                        (set! items
+                              (append items
+                                      (list (list 'slot x (- end x) level slot-path (cadr part) contents))
+                                      before))
+                        (loop (cdr parts) (+ end 5)))))))))
+      (place! parts node '() 0 0)
+      (reverse items))
 
-    (define (update-nth items i change)
-      (cond ((null? items) '())
-            ((= i 0) (cons (change (car items)) (cdr items)))
-            (else (cons (car items) (update-nth (cdr items) (- i 1) change)))))
+    (define (items-width items) (apply max 1 (map (lambda (item) (+ (cadr item) (list-ref item 2))) items)))
 
-    (define (list-prefix-n? a b n)
-      (cond ((<= n 0) #t)
-            ((or (null? a) (null? b)) #f)
-            ((equal? (car a) (car b)) (list-prefix-n? (cdr a) (cdr b) (- n 1)))
-            (else #f)))
+    (define (parts-of node path gate-table)
+      (if (memq (car node) '(gate-add gate-wire gate-set if-gate))
+          (list (block-display-label node path gate-table))
+          (block-parts node)))
 
-    (define (path-prefix? prefix path)
-      (cond ((null? prefix) #t)
-            ((null? path) #f)
-            ((equal? (car prefix) (car path)) (path-prefix? (cdr prefix) (cdr path)))
-            (else #f)))
+    ;; What the stack shows from top to bottom, as (row path depth node body items). body is 0 for a block itself.
+    ;; Before each body but a block's first there is a line for the gap that it goes in, and body is its number.
+    (define (make-lines blocks)
+      (define gate-table (blocks-gate-table blocks))
+      (define lines '()) ; last one first
+      (define row -1)
+      (define (line! . line) (set! lines (cons line lines)))
+      (let walk ((blocks blocks) (prefix '()) (depth 0))
+        (let loop ((rest blocks) (position 0))
+          (when (pair? rest)
+            (let ((node (car rest)) (path (append prefix (list position))))
+              (set! row (+ row 1))
+              (line! row path depth node 0 (lay-out (parts-of node path gate-table) node))
+              (let body-loop ((bodies (block-bodies node)) (body 0) (row row))
+                (when (pair? bodies)
+                  (when (> body 0)
+                    (line! row path depth node body
+                           (lay-out (if (eq? (car node) 'cond) (slot-parts (list-ref node (+ 1 (* 2 body)))) '("else"))
+                                    (list-ref node 1))))
+                  (walk (car bodies) (append path (list body)) (+ depth 1))
+                  (body-loop (cdr bodies) (+ body 1) row)))
+              (loop (cdr rest) (+ position 1))))))
+      (reverse lines))
 
-    (define (adjust-path-after-remove from to)
-      (let ((parent-len (- (length from) 1)))
-        (if (and (>= (length to) (length from))
-                 (list-prefix-n? from to parent-len))
-            (let ((from-idx (list-ref from parent-len))
-                  (to-idx (list-ref to parent-len)))
-              (if (> to-idx from-idx)
-                  (update-nth to parent-len (lambda (v) (- v 1)))
-                  to))
-            to)))
+    ;; The line of a block.
+    (define (row->line room row)
+      (let loop ((lines (lines room)) (n 0))
+        (cond ((null? lines) 0)
+              ((= (car (car lines)) row) n)
+              (else (loop (cdr lines) (+ n 1))))))
 
-    (define (block-at-path blocks path)
-      (and (pair? path)
-           (odd? (length path))
-           (let walk ((bs blocks) (p path))
-             (let ((i (car p)))
-               (cond ((or (< i 0) (>= i (length bs))) #f)
-                     ((null? (cdr p)) (list-ref bs i))
-                     (else
-                      (let ((node (list-ref bs i))
-                            (body-idx (cadr p)))
-                        (and (holder? node)
-                             (>= body-idx 0)
-                             (< body-idx (length (cddr node)))
-                             (walk (list-ref (cddr node) body-idx) (cddr p))))))))))
+    ;; The slots of the selected block as (slot-path kind contents), from left to right, each before those inside it.
+    (define (selected-slots room)
+      (if (null? (rows room))
+          '()
+          (let loop ((items (list-ref (list-ref (lines room) (row->line room (selected room))) 5)))
+            (cond ((null? items) '())
+                  ((eq? (car (car items)) 'slot) (cons (list-tail (car items) 4) (loop (cdr items))))
+                  (else (loop (cdr items)))))))
 
-    (define (subtree-height node)
-      (if (not (holder? node))
-          0
-          (let body-loop ((bodies (cddr node)) (best 0))
-            (if (null? bodies)
-                best
-                (let child-loop ((children (car bodies)) (best best))
-                  (if (null? children)
-                      (body-loop (cdr bodies) best)
-                      (child-loop (cdr children)
-                                  (max best (+ 1 (subtree-height (car children)))))))))))
+    (define (selected-contents room)
+      (blocks-slot-ref (room-blocks-blocks room) (selected room) (slot room)))
+
+    ;; How many expressions are inside each other, counting this one.
+    (define (nesting contents)
+      (if (pair? contents) (+ 1 (apply max 0 (map nesting (cdr contents)))) 0))
+
+    (define (fits-in-slot? contents slot-path)
+      (or (not (pair? contents))
+          (<= (+ (- (length slot-path) 1) (nesting contents)) max-slot-depth)))
 
     ;;; Editing
 
     (define (show! room program)
       (let* ((blocks (program-blocks program))
-             (flat (block-flatten blocks))
              (code (blocks->scheme-string blocks))
              (lines (split-lines code)))
         (set-starter! room (program-starter program))
-        (set-rows! room flat)
-        (set-gate-table! room (blocks-gate-table blocks))
-        (set-wires! room (extract-wires flat))
+        (set-rows! room (block-flatten blocks))
+        (set-lines! room (make-lines blocks))
+        (set-categories! room (palette-for blocks))
+        (set-palette! room (min (palette room) (- (length (palette-types room)) 1)))
         (set-code! room code)
         (set-code-lines! room lines)
         (set-code-tokens! room (scheme-tokenize-lines lines))
@@ -186,9 +211,16 @@
         (select! room (program-selected program))))
 
     (define (select! room row)
-      (let ((row (clamp row 0 (max 0 (- (length (rows room)) 1)))))
+      (let* ((row (clamp row 0 (max 0 (- (length (rows room)) 1)))) (line (row->line room row)))
         (set-selected! room row)
-        (set-scroll! room (clamp (scroll room) (- row (- (visible-rows) 1)) row))))
+        (set-slot! room #f)
+        (set-scroll! room (clamp (scroll room) (- line (- (visible-lines) 1)) line))))
+
+    ;; The slot after the selected one, and after the last one, none.
+    (define (next-slot! room)
+      (let* ((paths (map car (selected-slots room))) (rest (if (slot room) (member (slot room) paths) (cons #f paths))))
+        (set-focus! room 'stack)
+        (set-slot! room (and rest (pair? (cdr rest)) (cadr rest)))))
 
     (define (commit! room program)
       (history-push! (history room) program)
@@ -213,11 +245,45 @@
       (unless (equal? blocks (room-blocks-blocks room))
         (commit! room (make-program (starter room) blocks row))))
 
-    (define (tweak! room direction)
-      (edit! room (blocks-tweak-param (room-blocks-blocks room) (selected room) direction) (selected room)))
+    ;; An edit inside a block, which leaves this slot selected.
+    (define (edit-slot! room blocks row slot-path)
+      (edit! room blocks row)
+      (select! room row)
+      (set-slot! room slot-path))
 
+    (define (tweak! room direction)
+      (let ((blocks (room-blocks-blocks room)) (row (selected room)) (slot (slot room)))
+        (if slot
+            (edit-slot! room (blocks-tweak-slot blocks row slot direction) row slot)
+            (edit! room (blocks-tweak-param blocks row direction) row))))
+
+    ;; Empties the selected slot, or removes the selected block.
     (define (delete! room)
-      (edit! room (blocks-delete (room-blocks-blocks room) (selected room)) (selected room)))
+      (let ((blocks (room-blocks-blocks room)) (row (selected room)) (slot (slot room)))
+        (if slot
+            (edit-slot! room (blocks-clear-slot blocks row slot) row slot)
+            (edit! room (blocks-delete blocks row) row))))
+
+    ;; Puts a question or number in the selected slot. If it is not for that slot, or none is selected, it goes in the
+    ;; first one that takes it and holds nothing that a kid put there.
+    (define (fill-slot! room type)
+      (let* ((kind (block-slot-kind type))
+             (contents (block-default-node type))
+             (slots (selected-slots room))
+             (current (assoc (slot room) slots)))
+        (define (free? entry)
+          (and (eq? (cadr entry) kind)
+               (not (pair? (list-ref entry 2)))
+               (not (symbol? (list-ref entry 2)))))
+        (let ((entry (if (and current (eq? (cadr current) kind))
+                         current
+                         (let loop ((slots slots))
+                           (and (pair? slots) (if (free? (car slots)) (car slots) (loop (cdr slots))))))))
+          (when (and entry (fits-in-slot? contents (car entry)))
+            (edit-slot! room
+                        (blocks-set-slot (room-blocks-blocks room) (selected room) (car entry) contents)
+                        (selected room)
+                        (car entry))))))
 
     (define (move! room mover direction)
       (let ((path (selected-path room)))
@@ -225,12 +291,11 @@
           (let ((blocks (mover (room-blocks-blocks room) path)))
             (edit! room blocks (path->row blocks (path+ path direction)))))))
 
-    ;; The path into the first empty body of a repeat or if-gate, or #f.
+    ;; The path into the first empty body of a block, or #f.
     (define (empty-body row)
       (let ((path (car row)) (node (list-ref row 2)))
-        (and (holder? node)
-             (< (cadr row) max-depth)
-             (let loop ((bodies (cddr node)) (body 0))
+        (and (< (cadr row) max-depth)
+             (let loop ((bodies (block-bodies node)) (body 0))
                (cond ((null? bodies) #f)
                      ((null? (car bodies)) (append path (list body 0)))
                      (else (loop (cdr bodies) (+ body 1))))))))
@@ -245,9 +310,10 @@
               (else (loop (cdr rows) end)))))
 
     ;; Adds a block and selects it. It goes into the selected block if that has an empty body. Otherwise it goes beside
-    ;; the selected block: right after it, or with at-end? after all of its neighbors.
+    ;; the selected block: right after it, or with at-end? after all of its neighbors. A question or number fills a slot.
     (define (add! room type at-end?)
-      (when (< (length (rows room)) max-blocks)
+      (when (block-slot-kind type) (fill-slot! room type))
+      (when (and (not (block-slot-kind type)) (< (length (rows room)) max-blocks))
         (let* ((path (selected-path room))
                (place (cond ((not path) '(0))
                             ((empty-body (list-ref (rows room) (selected room))))
@@ -255,62 +321,6 @@
                             (else (path+ path 1))))
                (blocks (blocks-insert (room-blocks-blocks room) place (block-default-node type))))
           (edit! room blocks (path->row blocks place)))))
-
-    (define (cycle-arg! room row arg-pos)
-      (when (and (>= row 0) (< row (length (rows room))))
-        (let* ((node (list-ref (list-ref (rows room) row) 2))
-               (type (car node))
-               (gate-slot? (or (and (eq? type 'gate-wire) (or (= arg-pos 1) (= arg-pos 2)))
-                               (and (eq? type 'gate-set) (= arg-pos 1))))
-               (kinds (gate-table-kinds (gate-table room)))
-               (dir (if (and gate-slot? (>= (length kinds) 2))
-                        (let ((max-id (apply max (map car kinds)))
-                              (cur (list-ref node arg-pos)))
-                          (if (and (number? cur) (>= cur max-id)) (- cur) 1))
-                        1)))
-          (edit! room (blocks-tweak-arg (room-blocks-blocks room) row arg-pos dir) row))))
-
-    (define (find-last-gate-set rows gate-id)
-      (let loop ((rest rows) (last-set #f))
-        (if (null? rest)
-            last-set
-            (let ((path (car (car rest)))
-                  (node (list-ref (car rest) 2)))
-              (cond ((eq? (car node) 'gate-reset) (loop (cdr rest) #f))
-                    ((and (eq? (car node) 'gate-set) (equal? (list-ref node 1) gate-id))
-                     (loop (cdr rest) path))
-                    (else (loop (cdr rest) last-set)))))))
-
-    (define (gate-set-insert-path blocks)
-      (let ((len (length blocks)))
-        (let find-reset ((i 0) (after-reset 0))
-          (if (>= i len)
-              (let find-stop ((j after-reset))
-                (cond ((>= j len) (list len))
-                      ((memq (car (list-ref blocks j)) '(gate-tick if-gate)) (list j))
-                      (else (find-stop (+ j 1)))))
-              (find-reset (+ i 1)
-                          (if (eq? (car (list-ref blocks i)) 'gate-reset) (+ i 1) after-reset))))))
-
-    (define (sandbox-gate-on? gate-id)
-      (let loop ((gates (qb/sandbox-logic-state)))
-        (cond ((null? gates) #f)
-              ((equal? (car (car gates)) gate-id) (list-ref (car gates) 4))
-              (else (loop (cdr gates))))))
-
-    (define (toggle-input-lamp! room gate-id)
-      (let ((last-set (find-last-gate-set (rows room) gate-id)))
-        (if last-set
-            (begin
-              (edit! room (blocks-tweak-arg (room-blocks-blocks room) last-set 2 1) (selected room))
-              (set-run! room #t))
-            (when (< (length (rows room)) max-blocks)
-              (let* ((blocks (room-blocks-blocks room))
-                     (new-val (not (sandbox-gate-on? gate-id)))
-                     (place (gate-set-insert-path blocks))
-                     (new-blocks (blocks-insert blocks place (list 'gate-set gate-id new-val))))
-                (edit! room new-blocks (selected room))
-                (set-run! room #t))))))
 
     ;;; Actions
 
@@ -329,18 +339,32 @@
         (set-handoff! room #f)
         code))
 
+    ;; Highlights a type in the palette.
+    (define (point-at! room type)
+      (let ((types (palette-types room)))
+        (set-focus! room 'palette)
+        (set-palette! room (- (length types) (length (member type types))))))
+
+    ;; Goes to the palette, and with a slot selected, to the first type that fits it.
+    (define (open-palette! room)
+      (let* ((types (palette-types room))
+             (current (and (slot room) (assoc (slot room) (selected-slots room))))
+             (kind (and current (cadr current))))
+        (set-focus! room 'palette)
+        (when (and kind (not (eq? kind (block-slot-kind (list-ref types (palette room))))))
+          (let loop ((types types))
+            (if (eq? kind (block-slot-kind (car types))) (point-at! room (car types)) (loop (cdr types)))))))
+
     (define (act! room action)
       (case (car action)
         ((palette)
-         (set-focus! room 'palette)
-         (set-palette! room (- (length palette-types) (length (memq (cadr action) palette-types))))
+         (point-at! room (cadr action))
          (add! room (cadr action) #t))
-        ((block)
+        ((block else slot)
          (set-focus! room 'stack)
-         (select! room (cadr action)))
+         (select! room (cadr action))
+         (when (eq? (car action) 'slot) (set-slot! room (list-ref action 2))))
         ((nudge) (tweak! room (cadr action)))
-        ((arg-pill) (cycle-arg! room (cadr action) (list-ref action 2)))
-        ((lamp) (toggle-input-lamp! room (cadr action)))
         ((run) (set-run! room #t))
         ((starter) (next-starter! room))
         ((view) (next-view! room))
@@ -354,8 +378,6 @@
     (define button-height 36)
     (define indent 28)
     (define nudge-size 28)
-    (define lamp-width 108)
-    (define lamp-height 34)
 
     (define (pane-height) (- (km/height) top gap))
     (define (palette-width) (* 0.2 (km/width)))
@@ -364,136 +386,137 @@
     (define (right-left) (+ (stack-left) (stack-width) gap))
     (define (right-width) (- (km/width) (right-left) gap))
     (define (right-height) (- (pane-height) (* 2 button-height) (* 2 gap)))
-    (define (visible-rows) (max 1 (exact (floor (/ (- (pane-height) (* 2 gap)) row-height)))))
+    (define (visible-lines) (max 1 (exact (floor (/ (- (pane-height) (* 2 gap)) row-height)))))
 
     (define (in-rect? x y rx ry rw rh)
       (and (<= rx x) (< x (+ rx rw)) (<= ry y) (< y (+ ry rh))))
 
-    (define categories (block-palette-categories))
-    (define palette-types (apply append (map (lambda (category) (list-ref category 3)) categories)))
+    ;; More would leave no room for the rest of the palette.
+    ;; ponytail: later variables can only come from code; scroll the palette when Blocks lets kids name their own.
+    (define max-variables 8)
+
+    ;; The palette for a program: the blocks there are, with the program's variables after the numbers.
+    (define (palette-for blocks)
+      (map (lambda (category)
+             (if (eq? (car category) 'numbers)
+                 (let loop ((names (blocks-variables blocks)) (count 0) (types '()))
+                   (if (or (null? names) (= count max-variables))
+                       (list (car category) (cadr category) (list-ref category 2)
+                             (append (list-ref category 3) (reverse types)))
+                       (loop (cdr names) (+ count 1) (cons (list 'variable (car names)) types))))
+                 category))
+           (block-palette-categories)))
+
+    (define (palette-types room) (apply append (map (lambda (category) (list-ref category 3)) (categories room))))
     (define category-colors
-      (map (lambda (category) (cons (car category) (qb-hex->color (list-ref category 2)))) categories))
+      (map (lambda (entry) (cons (car entry) (qb-hex->color (cdr entry)))) (block-category-colors)))
     (define (type-color type) (cdr (assq (block-category type) category-colors)))
 
-    (define (arg-pill-specs type)
-      (case type
-        ((gate-wire) '((1 "From") (2 "To") (3 "Pin")))
-        ((gate-set) '((1 "Gate") (2 "On/Off")))
-        (else '())))
+    ;; Blocks for slots are short, so they go side by side.
+    (define (category-columns category) (if (memq (car category) '(questions numbers)) 2 1))
 
-    (define (arg-pill-label type arg-pos)
-      (let ((entry (assv arg-pos (arg-pill-specs type))))
-        (if entry (cadr entry) "")))
+    ;; Each category takes one line for its name, and then its blocks. The lines shrink to fit a short screen.
+    (define (category-lines category)
+      (+ 1 (exact (ceiling (/ (length (list-ref category 3)) (category-columns category))))))
+    (define (palette-line-height room)
+      (min 34 (/ (- (pane-height) gap) (apply + (map category-lines (categories room))))))
 
-    (define (arg-pill-layout x block-w specs)
-      (and (pair? specs)
-           (>= block-w 80)
-           (let* ((pill-gap 4)
-                  (count (length specs))
-                  (max-w (if (= count 3) 44 56))
-                  (pill-w (min max-w (max 20 (exact (floor (/ (- (* 0.45 block-w) (* pill-gap (- count 1))) count))))))
-                  (total-w (+ (* count pill-w) (* pill-gap (- count 1))))
-                  (pills-left (- (+ x block-w) total-w 4)))
-             (list pills-left pill-w pill-gap total-w))))
+    ;; Calls (visit category y) with the top of each category, and returns the list of results.
+    (define (map-categories room visit)
+      (define line (palette-line-height room))
+      (let loop ((rest (categories room)) (y (+ top (/ gap 2))))
+        (if (null? rest)
+            '()
+            (cons (visit (car rest) y)
+                  (loop (cdr rest) (+ y (* line (category-lines (car rest)))))))))
 
-    ;; Each category takes one line for its name and one for each block. They shrink to fit a short screen.
-    (define (palette-line-height)
-      (min 34 (/ (- (pane-height) gap) (+ (length categories) (length palette-types)))))
-
-    (define (palette-targets)
-      (let ((line (palette-line-height)))
-        (let each-category ((rest categories) (y (+ top (/ gap 2))))
-          (if (null? rest)
-              '()
-              (let each-type ((types (list-ref (car rest) 3)) (y (+ y line)))
-                (if (null? types)
-                    (each-category (cdr rest) y)
-                    (cons (list (* 2 gap) y (- (palette-width) (* 2 gap)) (- line 3) 'palette (car types))
-                          (each-type (cdr types) (+ y line)))))))))
+    (define (palette-targets room)
+      (let ((line (palette-line-height room)))
+        (apply append
+               (map-categories
+                room
+                (lambda (category y)
+                  (let* ((columns (category-columns category))
+                         (width (/ (- (palette-width) (* 2 gap)) columns)))
+                    (let loop ((types (list-ref category 3)) (n 0))
+                      (if (null? types)
+                          '()
+                          (cons (list (+ (* 2 gap) (* width (modulo n columns)))
+                                      (+ y (* line (+ 1 (quotient n columns))))
+                                      (- width (if (= columns 1) 0 4)) (- line 3) 'palette (car types))
+                                (loop (cdr types) (+ n 1)))))))))))
 
     (define (tweakable? node)
       (let ((blocks (list node)))
         (not (and (equal? (blocks-tweak-param blocks 0 1) blocks) (equal? (blocks-tweak-param blocks 0 -1) blocks)))))
 
-    (define (build-arg-pill-targets row node x y block-w)
-      (let* ((specs (arg-pill-specs (car node)))
-             (layout (arg-pill-layout x block-w specs)))
-        (if (not layout)
+    (define (tweakable-now? room node)
+      (if (slot room)
+          (let ((contents (selected-contents room))) (or (boolean? contents) (number? contents)))
+          (tweakable? node)))
+
+    (define (nudge-left) (- (+ (stack-left) (stack-width)) (* 2 (+ nudge-size 4)) 4))
+    (define (line-width line) (max 24 (- (nudge-left) (indent-x (list-ref line 2)) 6)))
+    (define line-height (- row-height 3))
+
+    ;; Items from lay-out start this far into a block, at a scale that makes them fit if it can.
+    (define text-inset 10)
+    (define (items-scale items width) (clamp (/ (- width (* 2 text-inset)) (items-width items)) 1 2))
+
+    ;; Where a slot is, as (x y width height), or #f when it is past the end of its block. A slot in a slot is a little
+    ;; lower than the one around it.
+    (define (slot-rect item x y width scale)
+      (let ((left (+ x text-inset (* scale (cadr item))))
+            (inset (min 9 (+ 3 (* 3 (list-ref item 3)))))
+            (end (+ x width -4)))
+        (and (< (+ left 8) end)
+             (list left (+ y inset) (min (* scale (list-ref item 2)) (- end left)) (- line-height (* 2 inset))))))
+
+    ;; Calls (visit line y) for each line that shows, and returns the list of results.
+    (define (map-lines room visit)
+      (define end (visible-lines))
+      (let loop ((lines (list-tail (lines room) (min (scroll room) (length (lines room))))) (n 0))
+        (if (or (null? lines) (= n end))
             '()
-            (let ((pills-left (car layout))
-                  (pill-w (cadr layout))
-                  (pill-gap (list-ref layout 2))
-                  (pill-y (+ y 5))
-                  (pill-h (- row-height 13)))
-              (let loop ((rest specs) (px pills-left))
-                (if (null? rest)
-                    '()
-                    (cons (list px pill-y pill-w pill-h 'arg-pill row (car (car rest)))
-                          (loop (cdr rest) (+ px pill-w pill-gap)))))))))
+            (cons (visit (car lines) (+ top gap (* n row-height))) (loop (cdr lines) (+ n 1))))))
+
+    ;; The slots of a line as ((x y width height slot row slot-path) kind contents), innermost first.
+    (define (line-slots line y)
+      (let* ((items (list-ref line 5)) (x (indent-x (list-ref line 2))) (width (line-width line))
+             (scale (items-scale items width)))
+        (let loop ((items items) (slots '()))
+          (if (null? items)
+              slots
+              (let* ((item (car items)) (rect (and (eq? (car item) 'slot) (slot-rect item x y width scale))))
+                (loop (cdr items)
+                      (if rect
+                          (cons (cons (append rect (list 'slot (car line) (list-ref item 4))) (list-tail item 5)) slots)
+                          slots)))))))
+
+    (define (stack-slots room) (apply append (map-lines room line-slots)))
+
+    ;; The buttons beside the selected block, when its line shows and there is something to change.
+    (define (nudge-targets room)
+      (let ((n (- (row->line room (selected room)) (scroll room))) (y (+ top gap 3)))
+        (if (and (pair? (rows room))
+                 (< -1 n (visible-lines))
+                 (tweakable-now? room (list-ref (list-ref (rows room) (selected room)) 2)))
+            (let ((y (+ y (* n row-height))))
+              (list (list (nudge-left) y nudge-size nudge-size 'nudge -1)
+                    (list (+ (nudge-left) nudge-size 4) y nudge-size nudge-size 'nudge 1)))
+            '())))
 
     (define (stack-targets room)
-      (let* ((nudge-left (- (+ (stack-left) (stack-width)) (* 2 (+ nudge-size 4)) 4))
-             (end (min (length (rows room)) (+ (scroll room) (visible-rows)))))
-        (let loop ((row (scroll room)) (y (+ top gap)))
-          (if (>= row end)
-              '()
-              (let* ((entry (list-ref (rows room) row))
-                     (node (list-ref entry 2))
-                     (x (+ (stack-left) gap (* indent (cadr entry))))
-                     (block-w (- nudge-left x 6))
-                     (base (cons (list x y block-w (- row-height 3) 'block row)
-                                 (loop (+ row 1) (+ y row-height)))))
-                (if (= row (selected room))
-                    (let* ((with-pills (append (build-arg-pill-targets row node x y block-w) base)))
-                      (if (tweakable? node)
-                          (cons (list nudge-left (+ y 3) nudge-size nudge-size 'nudge -1)
-                                (cons (list (+ nudge-left nudge-size 4) (+ y 3) nudge-size nudge-size 'nudge 1)
-                                      with-pills))
-                          with-pills))
-                    base))))))
-
-    (define (canvas-rect room)
-      (let ((x (right-left)) (w (right-width)) (h (right-height)))
-        (case (view room)
-          ((code) #f)
-          ((canvas) (list x top w h))
-          (else (list x top w (/ (- h gap) 2))))))
-
-    ;; Returns (id kind on? left top-y w h cx cy) for each gate lamp visible in the canvas pane.
-    (define (lamp-entries room)
-      (let ((rect (canvas-rect room))
-            (gates (qb/sandbox-logic-state)))
-        (if (or (not rect) (null? gates))
-            '()
-            (let* ((x (car rect))
-                   (y (cadr rect))
-                   (w (list-ref rect 2))
-                   (h (list-ref rect 3))
-                   (per-row (max 1 (exact (floor (/ (- w (* 2 gap)) lamp-width)))))
-                   (lamps-h (* lamp-height (quotient (+ (length gates) per-row -1) per-row)))
-                   (status-y (- (+ y h) 26))
-                   (start-x (+ x gap))
-                   (start-y (max (+ y 4) (- status-y lamps-h 4))))
-              (let loop ((rest gates) (n 0))
-                (if (null? rest)
-                    '()
-                    (let* ((gate (car rest))
-                           (left (+ start-x (* lamp-width (modulo n per-row))))
-                           (top-y (+ start-y (* lamp-height (quotient n per-row))))
-                           (cx (+ left 12))
-                           (cy (+ top-y (/ lamp-height 2))))
-                      (cons (list (car gate) (cadr gate) (list-ref gate 4)
-                                  left top-y lamp-width lamp-height cx cy)
-                            (loop (cdr rest) (+ n 1))))))))))
-
-    (define (lamp-targets room)
-      (let loop ((entries (lamp-entries room)))
-        (cond ((null? entries) '())
-              ((string=? (cadr (car entries)) "INPUT")
-               (let ((e (car entries)))
-                 (cons (list (list-ref e 3) (list-ref e 4) (- lamp-width 4) (- lamp-height 2) 'lamp (car e))
-                       (loop (cdr entries)))))
-              (else (loop (cdr entries))))))
+      (apply append
+             (nudge-targets room)
+             (map-lines
+              room
+              (lambda (line y)
+                (let ((rect (list (indent-x (list-ref line 2)) y (line-width line) line-height))
+                      (body (list-ref line 4)))
+                  (if (> body 0)
+                      (list (append rect (list 'else (car line) body)))
+                      (append (map car (line-slots line y)) (list (append rect (list 'block (car line)))))))))))
 
     (define (button-targets)
       (let* ((width (/ (- (right-width) gap) 2))
@@ -507,7 +530,7 @@
               (list right lower width button-height 'graduate))))
 
     (define (room-blocks-targets room)
-      (append (palette-targets) (stack-targets room) (lamp-targets room) (button-targets)))
+      (append (palette-targets room) (stack-targets room) (button-targets)))
 
     (define (target-at targets x y)
       (cond ((null? targets) #f)
@@ -529,70 +552,61 @@
             p
             (loop (path+ (holder-of (holder-of p)) 1) (- d 1)))))
 
+    ;; The place for a block between two lines, as (path x y width depth). The blocks there may belong to several bodies
+    ;; that end at the same height, and how far right the pointer is picks one.
     (define (stack-drop-candidate room mx my)
-      (let* ((rows (rows room))
-             (len (length rows))
-             (base-y (+ top gap)))
-        (if (= len 0)
-            (list '(0) (indent-x 0) base-y (line-w-for 0) 0)
-            (let* ((start (scroll room))
-                   (end (min len (+ start (visible-rows))))
-                   (bottom-y (+ base-y (* (- end start) row-height))))
-              (cond
-               ((< my base-y)
-                (let* ((entry (list-ref rows start))
-                       (d (cadr entry)))
-                  (list (car entry) (indent-x d) base-y (line-w-for d) d)))
-               ((>= my bottom-y)
-                (let* ((last-entry (list-ref rows (- end 1)))
-                       (last-path (car last-entry))
-                       (last-depth (cadr last-entry))
-                       (eb (empty-body last-entry)))
-                  (if (and eb (>= mx (+ (indent-x last-depth) indent)))
-                      (let ((d (+ last-depth 1)))
-                        (list eb (indent-x d) bottom-y (line-w-for d) d))
-                      (let* ((min-d (if (< end len) (cadr (list-ref rows end)) 0))
-                             (want-d (depth-from-mx mx min-d last-depth))
-                             (to-p (climb-path (path+ last-path 1) last-depth want-d)))
-                        (list to-p (indent-x want-d) bottom-y (line-w-for want-d) want-d)))))
-               (else
-                (let* ((offset (clamp (exact (floor (/ (- my base-y) row-height))) 0 (- end start 1)))
-                       (r (+ start offset))
-                       (ry (+ base-y (* offset row-height)))
-                       (frac (/ (- my ry) row-height))
-                       (entry (list-ref rows r))
-                       (path (car entry))
-                       (depth (cadr entry))
-                       (node (list-ref entry 2)))
-                  (if (< frac 0.5)
-                      (if (and (> r start) (> (cadr (list-ref rows (- r 1))) depth))
-                          (let* ((prev-entry (list-ref rows (- r 1)))
-                                 (prev-depth (cadr prev-entry))
-                                 (want-d (depth-from-mx mx depth prev-depth)))
-                            (if (> want-d depth)
-                                (let ((to-p (climb-path (path+ (car prev-entry) 1) prev-depth want-d)))
-                                  (list to-p (indent-x want-d) ry (line-w-for want-d) want-d))
-                                (list path (indent-x depth) ry (line-w-for depth) depth)))
-                          (list path (indent-x depth) ry (line-w-for depth) depth))
-                      (let ((next-y (+ ry row-height)))
-                        (if (holder? node)
-                            (if (and (< depth max-depth)
-                                     (or (>= mx (+ (indent-x depth) indent))
-                                         (pair? (list-ref node 2))))
-                                (let ((d (+ depth 1)))
-                                  (list (append path '(0 0)) (indent-x d) next-y (line-w-for d) d))
-                                (list (path+ path 1) (indent-x depth) next-y (line-w-for depth) depth))
-                            (let ((next-depth (if (< (+ r 1) len) (cadr (list-ref rows (+ r 1))) 0)))
-                              (if (< next-depth depth)
-                                  (let* ((want-d (depth-from-mx mx next-depth depth))
-                                         (to-p (climb-path (path+ path 1) depth want-d)))
-                                    (list to-p (indent-x want-d) next-y (line-w-for want-d) want-d))
-                                  (list (path+ path 1) (indent-x depth) next-y (line-w-for depth) depth)))))))))))))
+      (let* ((all (lines room))
+             (start (min (scroll room) (length all)))
+             (end (min (length all) (+ start (visible-lines))))
+             (at (clamp (+ start (exact (floor (+ 1/2 (/ (- my top gap) row-height))))) start end))
+             (above (and (> at 0) (list-ref all (- at 1))))
+             (below (and (< at (length all)) (list-ref all at)))
+             (opens? (and above (pair? (block-bodies (list-ref above 3)))))
+             (deepest (cond ((not above) 0) (opens? (+ (list-ref above 2) 1)) (else (list-ref above 2))))
+             ;; The line for a gap comes after what is in the body before it.
+             (shallowest (cond ((not below) 0)
+                               ((> (list-ref below 4) 0) (+ (list-ref below 2) 1))
+                               (else (list-ref below 2))))
+             (depth (depth-from-mx mx shallowest (min deepest max-depth)))
+             (path (cond ((not above) '(0))
+                         (opens? (append (cadr above) (list (list-ref above 4) 0)))
+                         (else (path+ (cadr above) 1)))))
+        (list (climb-path path deepest depth)
+              (indent-x depth) (+ top gap (* row-height (- at start))) (line-w-for depth) depth)))
+
+    ;; What is being dragged as (kind contents), if it goes in a slot, or #f.
+    (define (dragged-contents room)
+      (let ((payload (drag-payload room)))
+        (case (drag-kind room)
+          ((palette) (and (block-slot-kind payload) (list (block-slot-kind payload) (block-default-node payload))))
+          ((slot) (list-tail payload 2))
+          (else #f))))
+
+    ;; Whether the slot in an entry of line-slots can take what is being dragged.
+    (define (accepts? room entry)
+      (let ((piece (dragged-contents room)) (target (list-tail (car entry) 5)))
+        (and piece
+             (eq? (car piece) (cadr entry))
+             (fits-in-slot? (cadr piece) (cadr target))
+             (not (and (eq? (drag-kind room) 'slot)
+                       (equal? (car (drag-payload room)) (car (list-ref (rows room) (car target))))
+                       (path-prefix? (cadr (drag-payload room)) (cadr target)))))))
+
+    ;; The innermost slot here that takes what is being dragged, as (slot row slot-path x y width height), or #f.
+    (define (slot-drop-candidate room mx my)
+      (let loop ((slots (stack-slots room)))
+        (and (pair? slots)
+             (let* ((target (car (car slots))) (x (car target)) (y (cadr target)) (w (list-ref target 2))
+                    (h (list-ref target 3)))
+               (if (and (in-rect? mx my x y w h) (accepts? room (car slots)))
+                   (append (list-tail target 4) (list x y w h))
+                   (loop (cdr slots)))))))
 
     (define (compute-drop-target room mx my)
       (cond
        ((in-rect? mx my gap top (palette-width) (pane-height))
-        (and (eq? (drag-kind room) 'stack) 'delete))
+        (and (memq (drag-kind room) '(stack slot)) 'delete))
+       ((dragged-contents room) (slot-drop-candidate room mx my))
        ((in-rect? mx my (stack-left) top (stack-width) (pane-height))
         (let ((cand (stack-drop-candidate room mx my)))
           (and cand
@@ -603,7 +617,7 @@
                             (dragged (block-at-path (room-blocks-blocks room) from-path)))
                        (and dragged
                             (not (path-prefix? from-path to-path))
-                            (<= (+ depth (subtree-height dragged)) max-depth)
+                            (<= (+ depth (block-height dragged)) max-depth)
                             cand))
                      (and (<= depth max-depth) cand))))))
        (else #f)))
@@ -611,33 +625,46 @@
     (define (moved-enough? dx dy)
       (>= (+ (* dx dx) (* dy dy)) drag-threshold-sq))
 
-    (define (finish-drag! room kind payload active? drop)
-      (if (not active?)
-          (case kind
-            ((palette) (act! room (list 'palette payload)))
-            ((stack) (act! room (list 'block (path->row (room-blocks-blocks room) payload)))))
-          (case kind
-            ((palette)
-             (set-focus! room 'palette)
-             (set-palette! room (- (length palette-types) (length (memq payload palette-types))))
-             (when (and (pair? drop) (< (length (rows room)) max-blocks))
-               (let* ((to-path (car drop))
-                      (new-blocks (blocks-insert (room-blocks-blocks room) to-path (block-default-node payload))))
-                 (set-focus! room 'stack)
-                 (edit! room new-blocks (path->row new-blocks to-path)))))
-            ((stack)
-             (cond
-              ((eq? drop 'delete)
-               (let ((new-blocks (blocks-delete (room-blocks-blocks room) payload)))
-                 (set-focus! room 'stack)
-                 (edit! room new-blocks (selected room))))
-              ((pair? drop)
-               (let* ((to-path (car drop))
-                      (blocks (room-blocks-blocks room))
-                      (new-blocks (blocks-move-to blocks payload to-path))
-                      (new-path (adjust-path-after-remove payload to-path)))
-                 (set-focus! room 'stack)
-                 (edit! room new-blocks (path->row new-blocks new-path)))))))))
+    (define (finish-drag! room kind payload drop)
+      (let ((blocks (room-blocks-blocks room)) (slot-drop? (and (pair? drop) (eq? (car drop) 'slot))))
+        (when (eq? kind 'palette) (point-at! room payload))
+        (when drop (set-focus! room 'stack))
+        (cond
+         ((eq? kind 'slot)
+          (let* ((from (car payload)) (from-slot (cadr payload)) (without (blocks-clear-slot blocks from from-slot)))
+            (cond (slot-drop?
+                   (edit-slot! room
+                               (blocks-set-slot without (cadr drop) (list-ref drop 2) (list-ref payload 3))
+                               (cadr drop)
+                               (list-ref drop 2)))
+                  ((eq? drop 'delete) (edit-slot! room without (path->row blocks from) from-slot)))))
+         (slot-drop?
+          (edit-slot! room
+                      (blocks-set-slot blocks (cadr drop) (list-ref drop 2) (block-default-node payload))
+                      (cadr drop)
+                      (list-ref drop 2)))
+         ((eq? drop 'delete) (edit! room (blocks-delete blocks payload) (selected room)))
+         ((not (pair? drop)) #f)
+         ((eq? kind 'stack)
+          (let ((new-blocks (blocks-move-to blocks payload (car drop))))
+            (edit! room new-blocks (path->row new-blocks (adjust-path-after-remove payload (car drop))))))
+         ((< (length (rows room)) max-blocks)
+          (let ((new-blocks (blocks-insert blocks (car drop) (block-default-node payload))))
+            (edit! room new-blocks (path->row new-blocks (car drop))))))))
+
+    ;; What pressing on a target picks up, as (drag-kind payload). A number, or a true or false, stays in its block.
+    (define (pick-up room action)
+      (if (eq? (car action) 'palette)
+          (list 'palette (cadr action))
+          (let ((path (car (list-ref (rows room) (cadr action)))))
+            (let ((contents (and (eq? (car action) 'slot)
+                                 (blocks-slot-ref (room-blocks-blocks room) path (list-ref action 2)))))
+              (if (or (pair? contents) (symbol? contents))
+                  (let loop ((slots (stack-slots room)))
+                    (if (equal? (list-tail (car (car slots)) 4) action)
+                        (list 'slot (list path (list-ref action 2) (cadr (car slots)) contents))
+                        (loop (cdr slots))))
+                  (list 'stack path))))))
 
     (define (handle-pointer! room mx my left-pressed? left-down? left-released?)
       (cond
@@ -646,12 +673,11 @@
         (let ((target (target-at (room-blocks-targets room) mx my)))
           (when target
             (let ((action (list-tail target 4)))
-              (if (and left-down? (not left-released?) (memq (car action) '(palette block)))
-                  (let ((payload (if (eq? (car action) 'palette)
-                                     (cadr action)
-                                     (car (list-ref (rows room) (cadr action))))))
-                    (set-drag-kind! room (if (eq? (car action) 'palette) 'palette 'stack))
-                    (set-drag-payload! room payload)
+              (if (and left-down? (not left-released?) (memq (car action) '(palette block else slot)))
+                  (let ((picked (pick-up room action)))
+                    (set-drag-kind! room (car picked))
+                    (set-drag-payload! room (cadr picked))
+                    (set-drag-click! room action)
                     (set-drag-start-x! room mx)
                     (set-drag-start-y! room my)
                     (set-drag-x! room mx)
@@ -670,10 +696,11 @@
                 (set-drag-drop! room (compute-drop-target room mx my)))
               (let ((kind (drag-kind room))
                     (payload (drag-payload room))
+                    (click (drag-click room))
                     (drop (and active? (compute-drop-target room mx my))))
                 (cancel-drag! room)
                 (when left-released?
-                  (finish-drag! room kind payload active? drop))))))))
+                  (if active? (finish-drag! room kind payload drop) (act! room click)))))))))
 
     ;;; One frame
 
@@ -681,7 +708,7 @@
     (define (scroll-stack! room amount)
       (unless (= amount 0)
         (set-scroll! room (clamp (- (scroll room) (if (> amount 0) 1 -1))
-                                 0 (max 0 (- (length (rows room)) (visible-rows)))))))
+                                 0 (max 0 (- (length (lines room)) (visible-lines)))))))
 
     ;; `sticky` must already be updated for this frame. Tests can pass (pressed mods click-or-mouse):
     ;;   - click-or-mouse as #f
@@ -697,7 +724,7 @@
         (define (vertical! mover direction)
           (cond ((or (odd? mods) (sticky-shift-consume! sticky)) (move! room mover direction))
                 (in-palette?
-                 (set-palette! room (clamp (+ (palette room) direction) 0 (- (length palette-types) 1))))
+                 (set-palette! room (clamp (+ (palette room) direction) 0 (- (length (palette-types room)) 1))))
                 (else (select! room (+ (selected room) direction)))))
         (unless test?
           (scroll-stack! room (km/scroll-y)))
@@ -708,10 +735,11 @@
           (when (pressed? key-right) (tweak! room 1))
           (when (or (pressed? key-enter) (key? #\a))
             (if in-palette?
-                (add! room (list-ref palette-types (palette room)) #f)
-                (add! room (car palette-types) #t)))
+                (add! room (list-ref (palette-types room) (palette room)) #f)
+                (add! room (car (palette-types room)) #t)))
           (when (or (pressed? key-backspace) (pressed? key-delete)) (delete! room))
-          (when (key? #\p) (set-focus! room (if in-palette? 'stack 'palette)))
+          (when (key? #\p) (if in-palette? (set-focus! room 'stack) (open-palette! room)))
+          (when (key? #\s) (next-slot! room))
           (unless (odd? mods)
             (when (key? #\[) (show! room (history-rewind! (history room))))
             (when (key? #\]) (show! room (history-forward! (history room)))))
@@ -747,6 +775,7 @@
         (selected-index . ,(selected room))
         (focus-pane . ,(focus room))
         (right-view . ,(view room))
+        (selected-slot . ,(slot room))
         (running? . ,(or (run? room) (result 'pending?)))))
 
     ;;; Drawing
@@ -756,43 +785,99 @@
     (define paper (qb-palette-color 'canvas-bg))
     (define panel (qb-palette-color 'panel-bg))
     (define border (qb-palette-color 'panel-border))
-    (define wire-dim-color '(111 102 92 150))
+    (define drop-glow '(255 236 130 255)) ; shows on a block of any color
 
     (define (with-alpha color alpha)
       (list (car color) (cadr color) (list-ref color 2) alpha))
 
-    ;; Text that shrinks to fit a width, down to the smallest size that can be read.
+    ;; Text that shrinks to fit a width, down to the smallest size that can be read. What still does not fit is cut off.
     (define (draw-text text x y width color)
-      (apply km/text text x y (clamp (/ width (max 1 (* 6 (string-length text)))) 1 2) color))
+      (let ((scale (clamp (/ width (max 1 (* 6 (string-length text)))) 1 2)))
+        (apply km/text (cut-text text width scale) x y scale color)))
+
+    (define (cut-text text width scale)
+      (let ((room (max 0 (exact (floor (/ width (* 6 scale)))))))
+        (if (<= (string-length text) room) text (string-copy text 0 room))))
+
+    ;; A shape for a kind of slot: points at both ends for a condition, and round ends for a value.
+    (define (draw-shape kind x y w h color)
+      (let* ((r (/ (min w h) 2)) (right (+ x w)) (middle (+ y (/ h 2))))
+        (apply km/rect (+ x r) y (- w (* 2 r)) h color)
+        (cond ((eq? kind 'condition)
+               (apply km/triangle x middle (+ x r) y (+ x r) (+ y h) color)
+               (apply km/triangle right middle (- right r) y (- right r) (+ y h) color))
+              (else
+               (apply km/circle (+ x r) middle r color)
+               (apply km/circle (- right r) middle r color)))))
+
+    (define (draw-framed-shape kind x y w h frame frame-color color)
+      (draw-shape kind x y w h frame-color)
+      (draw-shape kind (+ x frame) (+ y frame) (- w (* 2 frame)) (- h (* 2 frame)) color))
+
+    ;; Draws items from lay-out in a block at (x, y). `frame-of` gives a slot's frame from its slot path, kind, and
+    ;; contents, as (thickness color).
+    (define (draw-items items x y width frame-of)
+      (let ((scale (items-scale items width)))
+        ;; Text is in the color that shows on what is under it.
+        (let loop ((items items) (text-colors (list paper)))
+          (when (pair? items)
+            (let* ((item (car items)) (level (list-ref item 3)))
+              (define (color-at level)
+                (if (or (= level 0) (null? (cdr text-colors)))
+                    (car (reverse text-colors))
+                    (list-ref text-colors (- (length text-colors) level 1))))
+              (if (eq? (car item) 'text)
+                  (let ((left (+ x text-inset (* scale (cadr item)))))
+                    (apply km/text (cut-text (list-ref item 4) (- (+ x width -4) left) scale)
+                           left (+ y (/ (- line-height (* 7 scale)) 2)) scale (color-at level))
+                    (loop (cdr items) text-colors))
+                  (let* ((rect (slot-rect item x y width scale))
+                         (kind (list-ref item 5))
+                         (contents (list-ref item 6))
+                         (filled? (or (pair? contents) (symbol? contents)))
+                         (frame (frame-of (list-ref item 4) kind contents)))
+                    (when rect
+                      (draw-framed-shape kind (car rect) (cadr rect) (list-ref rect 2) (list-ref rect 3)
+                                         (car frame) (cadr frame)
+                                         (cond ((not filled?) paper)
+                                               ((eq? kind 'condition) (type-color '=))
+                                               (else (type-color '+)))))
+                    (loop (cdr items)
+                          (cons (if filled? paper ink)
+                                (list-tail text-colors (- (length text-colors) level 1)))))))))))
+
+    (define (plain-frame slot-path kind contents) (list 1 (if (pair? contents) paper border)))
 
     (define (draw-panel x y w h fill active?)
       (apply km/rect x y w h fill)
       (apply km/rect-lines x y w h (if active? 2 1) (if active? (qb-palette-color 'accent-teal) border)))
 
-    (define (draw-category-names)
-      (let ((line (palette-line-height)))
-        (let loop ((rest categories) (y (+ top (/ gap 2))))
-          (when (pair? rest)
-            (draw-text (cadr (car rest)) (* 2 gap) (+ y (/ (- line 14) 2)) (- (palette-width) (* 2 gap))
-                       (cdr (assq (car (car rest)) category-colors)))
-            (loop (cdr rest) (+ y (* line (+ 1 (length (list-ref (car rest) 3))))))))))
+    (define (draw-category-names room)
+      (let ((line (palette-line-height room)))
+        (map-categories
+         room
+         (lambda (category y)
+           (draw-text (cadr category) (* 2 gap) (+ y (/ (- line 14) 2)) (- (palette-width) (* 2 gap))
+                      (cdr (assq (car category) category-colors)))))))
 
-    ;; A block, with a tab below that fits the notch at the top of the next one.
-    (define (draw-block room x y w h row)
-      (let* ((entry (list-ref (rows room) row))
-             (path (car entry))
-             (node (list-ref entry 2))
+    ;; A block, with a tab below that fits the notch at the top of the next one, or the line for a gap in one.
+    (define (draw-line room line y)
+      (let* ((row (car line)) (node (list-ref line 3)) (body (list-ref line 4)) (items (list-ref line 5))
+             (x (indent-x (list-ref line 2)))
+             (w (line-width line))
+             (h line-height)
              (color (type-color (car node)))
-             (chosen? (= row (selected room)))
-             (pill-layout (and chosen? (arg-pill-layout x w (arg-pill-specs (car node)))))
-             (text-w (if pill-layout (- w 20 (list-ref pill-layout 3) 6) (- w 20))))
+             (chosen? (and (= body 0) (= row (selected room)))))
+        (define (frame-of slot-path kind contents)
+          (cond ((and chosen? (equal? slot-path (slot room))) (list 3 ink))
+                ((and (drag-active? room) (accepts? room (list (list 0 0 0 0 'slot row slot-path) kind)))
+                 (list 3 drop-glow))
+                (else (plain-frame slot-path kind contents))))
         (apply km/rect x y w h color)
         (apply km/rect (+ x 14) y 16 3 panel)
-        (apply km/rect (+ x 15) (+ y h) 14 3 color)
-        (apply km/rect-lines x y w h (if chosen? 3 1) (if chosen? ink border))
-        (when (and (pair? (cdr path)) (equal? (list-tail path (- (length path) 2)) '(1 0)))
-          (apply km/text "else" (- x 26) (+ y 13) 1 ink))
-        (draw-text (block-display-label node path (gate-table room)) (+ x 12) (+ y 10) (max 12 text-w) paper)))
+        (apply km/rect (+ x (if (pair? (block-bodies node)) (+ indent 15) 15)) (+ y h) 14 3 color)
+        (apply km/rect-lines x y w h (if (and chosen? (not (slot room))) 3 1) (if chosen? ink border))
+        (draw-items items x y w frame-of)))
 
     (define (button-text action)
       (case action
@@ -804,19 +889,19 @@
     (define (draw-target room x y w h action . args)
       (case action
         ((palette)
-         (apply km/rect x y w h (type-color (car args)))
-         (when (eq? (car args) (list-ref palette-types (palette room)))
-           (apply km/rect-lines x y w h (if (eq? (focus room) 'palette) 3 1) ink))
-         (draw-text (block-label (block-default-node (car args))) (+ x 10) (+ y (/ (- h 14) 2)) (- w 16) paper))
-        ((block) (apply draw-block room x y w h args))
+         (let* ((type (car args))
+                (kind (block-slot-kind type))
+                (color (type-color type))
+                (frame (cond ((not (equal? type (list-ref (palette-types room) (palette room)))) 0)
+                             ((eq? (focus room) 'palette) 3)
+                             (else 1))))
+           (cond (kind (draw-framed-shape kind x y w h frame ink color))
+                 (else
+                  (apply km/rect x y w h color)
+                  (when (> frame 0) (apply km/rect-lines x y w h frame ink))))
+           (draw-text (block-palette-label type) (+ x (if kind 16 10)) (+ y (/ (- h 14) 2)) (- w (if kind 30 16))
+                      paper)))
         ((nudge) (qb-draw-pill x y w h (if (= (car args) 1) ">" "<") paper ink))
-        ((arg-pill)
-         (let* ((row (car args))
-                (arg-pos (cadr args))
-                (node (list-ref (list-ref (rows room) row) 2))
-                (label (arg-pill-label (car node) arg-pos)))
-           (qb-draw-pill x y w h label paper ink)))
-        ((lamp) #f)
         (else
          (qb-draw-pill x y w h (button-text action)
                        (qb-palette-color (case action
@@ -868,53 +953,6 @@
                (else (apply km/circle-lines x0 y0 r thick color)))))
          ops)))
 
-    (define (draw-lamp-wires room entries)
-      (for-each
-       (lambda (w)
-         (let ((src (assv (car w) entries))
-               (dst (assv (cadr w) entries)))
-           (when (and src dst)
-             (let* ((pin (list-ref w 2))
-                    (on? (list-ref src 2))
-                    (color (if on? (qb-palette-color 'accent-ochre) wire-dim-color))
-                    (thick (if on? 2 1.5))
-                    (sx (+ (list-ref src 3) (- lamp-width 6)))
-                    (sy (list-ref src 8))
-                    (dx (+ (list-ref dst 3) 4))
-                    (dy (list-ref dst 8))
-                    (pin-dy (if (= pin 1) 4 -4))
-                    (target-y (+ dy pin-dy)))
-               (if (= sy dy)
-                   (let ((jog-y (+ sy (if (= pin 1) 13 -13))))
-                     (apply km/line sx sy sx jog-y thick color)
-                     (apply km/line sx jog-y dx jog-y thick color)
-                     (apply km/line dx jog-y dx target-y thick color))
-                   (let ((mid-x (/ (+ sx dx) 2)))
-                     (apply km/line sx sy mid-x sy thick color)
-                     (apply km/line mid-x sy mid-x target-y thick color)
-                     (apply km/line mid-x target-y dx target-y thick color)))))))
-       (wires room)))
-
-    ;; A light for each gate, with clickable outline on INPUT gates.
-    (define (draw-lamps entries)
-      (for-each
-       (lambda (e)
-         (let ((id (car e))
-               (kind (cadr e))
-               (on? (list-ref e 2))
-               (left (list-ref e 3))
-               (top-y (list-ref e 4))
-               (cx (list-ref e 7))
-               (cy (list-ref e 8)))
-           (when (string=? kind "INPUT")
-             (apply km/rect-lines left (+ top-y 2) (- lamp-width 4) (- lamp-height 4) 1
-                    (if on? (qb-palette-color 'accent-ochre) border)))
-           (apply km/circle cx cy 8 (if on? (qb-palette-color 'accent-ochre) border))
-           (apply km/circle-lines cx cy 8 1 muted)
-           (draw-text (string-append "#" (number->string id) " " kind)
-                      (+ left 25) (- cy 6) (- lamp-width 32) ink)))
-       entries))
-
     (define (status-line room)
       (let ((status (qb/sandbox-result)))
         (define (get key) (cdr (assq key status)))
@@ -926,15 +964,10 @@
               (else "Done"))))
 
     (define (draw-canvas room x y w h)
-      (let* ((entries (lamp-entries room))
-             (per-row (max 1 (exact (floor (/ (- w (* 2 gap)) lamp-width)))))
-             (lamps (* lamp-height (quotient (+ (length entries) per-row -1) per-row)))
-             (status-y (- (+ y h) 26)))
+      (let ((status-y (- (+ y h) 26)))
         (draw-panel x y w h paper #f)
         (km/push-clip x y w h)
-        (draw-turtle (qb/sandbox-turtle-ops) x y w (max 40 (- h 30 lamps)))
-        (draw-lamp-wires room entries)
-        (draw-lamps entries)
+        (draw-turtle (qb/sandbox-turtle-ops) x y w (max 40 (- h 30)))
         (draw-text (status-line room) (+ x gap) (+ status-y 4) (- w (* 2 gap)) muted)
         (km/pop-clip)))
 
@@ -952,7 +985,7 @@
         (let ((kind (drag-kind room))
               (payload (drag-payload room))
               (drop (drag-drop room)))
-          (when (eq? kind 'stack)
+          (when (memq kind '(stack slot))
             (let ((over? (eq? drop 'delete))
                   (terra (qb-palette-color 'accent-terracotta)))
               (apply km/rect gap top (palette-width) (pane-height) (with-alpha terra (if over? 65 28)))
@@ -960,46 +993,45 @@
                 (apply km/rect-lines gap top (palette-width) (pane-height) 3 terra))
               (qb-draw-pill (+ gap 8) (- (+ top (pane-height)) 38) (- (palette-width) 16) 28
                             "Drop here to remove" (with-alpha terra (if over? 235 190)) paper)))
-          (when (pair? drop)
+          (when (and (pair? drop) (not (eq? (car drop) 'slot)))
             (let ((lx (cadr drop))
                   (ly (list-ref drop 2))
                   (lw (list-ref drop 3))
                   (teal (qb-palette-color 'accent-teal)))
               (apply km/rect lx (- ly 2) lw 4 teal)
               (apply km/circle lx ly 5 teal)))
-          (let* ((node (if (eq? kind 'stack)
-                           (block-at-path (room-blocks-blocks room) payload)
-                           (block-default-node payload))))
+          ;; The slot that it would go in is filled with a color.
+          (when (and (pair? drop) (eq? (car drop) 'slot))
+            (let ((rect (list-tail drop 3)))
+              (draw-shape (car (dragged-contents room)) (car rect) (cadr rect) (list-ref rect 2) (list-ref rect 3)
+                          (with-alpha drop-glow 200))))
+          (let* ((piece (dragged-contents room))
+                 (node (cond (piece #f)
+                             ((eq? kind 'stack) (block-at-path (room-blocks-blocks room) payload))
+                             (else (block-default-node payload))))
+                 (items (cond (piece (lay-out (list (list 0 (car piece))) (cdr piece)))
+                              (node (lay-out (parts-of node #f '()) node))
+                              (else '())))
+                 (gw (min 240 (+ (* 2 (+ text-inset 2)) (* 2 (items-width items)))))
+                 ;; What goes in a slot hangs below the pointer, so that the slot can be seen.
+                 (gx (if piece (drag-x room) (- (drag-x room) (/ gw 2))))
+                 (gy (if piece (+ (drag-y room) 6) (- (drag-y room) (/ row-height 2)))))
             (when node
-              (let* ((gw (min 240 (- (stack-width) (* 2 gap))))
-                     (gh row-height)
-                     (gx (- (drag-x room) (/ gw 2)))
-                     (gy (- (drag-y room) (/ gh 2)))
-                     (color (type-color (car node)))
-                     (label (if (eq? kind 'stack)
-                                (block-display-label node payload (gate-table room))
-                                (block-label node))))
-                (apply km/rect gx gy gw gh (with-alpha color 185))
-                (apply km/rect-lines gx gy gw gh 2 (with-alpha ink 200))
-                (draw-text label (+ gx 12) (+ gy 10) (- gw 20) paper)))))))
+              (apply km/rect gx gy gw row-height (with-alpha (type-color (car node)) 185))
+              (apply km/rect-lines gx gy gw row-height 2 (with-alpha ink 200)))
+            (draw-items items gx gy gw plain-frame)))))
 
     (define (room-blocks-draw room)
       (apply km/clear paper)
       (draw-panel gap top (palette-width) (pane-height) panel (eq? (focus room) 'palette))
       (draw-panel (stack-left) top (stack-width) (pane-height) panel (eq? (focus room) 'stack))
-      (draw-category-names)
+      (draw-category-names room)
       (when (null? (rows room))
         (draw-text "Press A to add a block" (+ (stack-left) gap) (+ top gap 10) (- (stack-width) (* 2 gap)) muted))
-      (let ((targets (room-blocks-targets room)))
-        (for-each (lambda (target)
-                    (unless (memq (list-ref target 4) '(arg-pill lamp))
-                      (apply draw-target room target)))
-                  targets)
-        (for-each (lambda (target)
-                    (when (eq? (list-ref target 4) 'arg-pill)
-                      (apply draw-target room target)))
-                  targets))
+      (map-lines room (lambda (line y) (draw-line room line y)))
+      (for-each (lambda (target) (apply draw-target room target))
+                (append (palette-targets room) (nudge-targets room) (button-targets)))
       (draw-right room)
       (draw-drag-overlays room)
       (qb-draw-room-header "Blocks" (starter-name room)
-                           "P: palette  Arrows: change  [ ]: time  Esc: rooms"))))
+                           "P: palette  S: slot  Arrows: change  [ ]: time  Esc: rooms"))))

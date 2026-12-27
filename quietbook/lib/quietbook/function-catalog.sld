@@ -107,6 +107,8 @@
                 "(<= 5 5)")
        (numbers ">=" '() '("a" "b") "Asks if the first number is bigger or the same."
                 "(>= 5 5)")
+       (numbers "random-between" '() '("low" "high") "Picks a whole number for you, from low to high."
+                "(circle (random-between 10 60))")
 
        (words "define" '() '("name" "value") "Gives a name to a number, some words, or your own steps."
               "(define (box size)" "  (repeat 4" "    (lambda () (forward size) (turn-right 90))))"

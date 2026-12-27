@@ -323,10 +323,11 @@ static void test_catalog_has_every_native(void) {
     new_data_dir();
     WITH_SHELL(host, "art", false) {
         SUMMA_TEST_ASSERT(catalog_size(host) > 0u);
-        /* Every name in the categories that hold only natives, aliases included. */
+        /* Every name in the categories that hold only natives, aliases included, and the native among the numbers. */
         expect_ui(host,
                   "(begin (define native-names (apply append (map (lambda (e)"
-                  "    (if (member (function-category e) '(\"Draw\" \"Sound\" \"Circuits\"))"
+                  "    (if (or (member (function-category e) '(\"Draw\" \"Sound\" \"Circuits\"))"
+                  "            (string=? (function-name e) \"random-between\"))"
                   "        (cons (function-name e) (function-aliases e)) '())) function-catalog))) #t)",
                   "#t");
         size_t count = 0u;

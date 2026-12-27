@@ -611,7 +611,7 @@ bool qb_host_create(QbHost** out, const QbHostConfig* cfg, char* err, size_t err
         broken = "the cartridge";
     else if (!(host->logic_canvas = simplogic_canvas_create(&host->engine)))
         broken = "the logic canvas";
-    else if (!qb_sandbox_create(&host->sandbox))
+    else if (!qb_sandbox_create(&host->sandbox, cfg->seed))
         broken = "the sandbox";
     else if (!qb_sfx_init(&host->sfx, &host->engine.audio))
         broken = "sound";
