@@ -120,6 +120,18 @@ static void click_text(QbHost* host, const char* label) {
     click_left_of(host, label, 0.0f);
 }
 
+/* Art's see-through tile at the brush. */
+static bool shows_art_preview(const QbHost* host) {
+    const KmDrawList* const dl = &host->engine.draw;
+    for (size_t i = 0u; i < dl->count; ++i) {
+        const KmDrawCmd* const cmd = &dl->cmds[i];
+        if (cmd->kind == KM_CMD_RECT && cmd->color.a < 255 && cmd->as.rect.rect.w == 40.0f &&
+            cmd->as.rect.rect.h == 40.0f)
+            return true;
+    }
+    return false;
+}
+
 /* ── What the shell reports ──────────────────────────────────────────────── */
 
 static bool state_has(const QbHost* host, const char* want) {
@@ -606,6 +618,22 @@ static void test_menu_closes(void) {
     }
 }
 
+static void test_menus_hide_the_art_preview(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        frame(host);
+        SUMMA_TEST_ASSERT(shows_art_preview(host));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host) && !shows_art_preview(host));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(shows_art_preview(host));
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(MENU(host) && !shows_art_preview(host));
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(shows_art_preview(host));
+    }
+}
+
 int main(int argc, char** argv) {
     const char* const runfiles = getenv("TEST_SRCDIR");
     snprintf(g_runfiles, sizeof(g_runfiles), "%s", runfiles ? runfiles : ".");
@@ -628,5 +656,6 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_sticky_shift_badge);
     SUMMA_TEST_RUN(test_quit_saves_the_story);
     SUMMA_TEST_RUN(test_menu_closes);
+    SUMMA_TEST_RUN(test_menus_hide_the_art_preview);
     return summa_test_end();
 }

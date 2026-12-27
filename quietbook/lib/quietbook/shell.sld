@@ -406,7 +406,9 @@
           (loop (+ i 1)))))
 
     (define (shell-draw s)
-      ((room-draw (list-ref rooms (room-index (room s)))) (shell-room-state s (room s)))
+      (if (eq? (room s) 'art) ; it hides the preview of the next mark under a menu
+          (room-art-draw (shell-room-state s 'art) (or (menu-open? s) (selected s)))
+          ((room-draw (list-ref rooms (room-index (room s)))) (shell-room-state s (room s))))
       (when (and (sticky-shift-armed? (sticky s)) (not (music-dark? s)))
         (qb-draw-pill (- (km/width) 100) 100 84 28 "SHIFT" (qb-palette-color 'accent-teal) (qb-palette-color 'canvas-bg)))
       (cond ((menu-open? s) (dim-room) (draw-menu s))

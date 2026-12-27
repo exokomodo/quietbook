@@ -7,7 +7,7 @@
 (define-library (quietbook room-art)
   (export room-art-init room-art-update! room-art-draw room-art-state-summary
           room-art-mode room-art-bar room-art-message room-art-marks room-art-history-cursor room-art-history-count
-          art-parse-command art-chord-color)
+          room-art-preview art-parse-command art-chord-color)
   (import (scheme base) (scheme char) (scheme inexact) (scheme write)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history))
   (begin
@@ -46,8 +46,9 @@
     ;; `picture` is what is on the canvas now. It differs from the current step of `history` only in where the brush is.
     ;; `bar` is the command being typed, or #f when the bar is closed. `held` is the color keys that are down.
     ;; `drag` is #f, 'scrub, or (list 'paint base sx sy lx ly color stroke-started?).
+    ;; `pointer-away?` is whether the mouse was used last, and is over the top bar or Time Travel.
     (define-record-type <art>
-      (make-art profile history picture mode shape bar held shortcut? message message-time drag)
+      (make-art profile history picture mode shape bar held shortcut? message message-time drag pointer-away?)
       art?
       (profile profile)
       (history history)
@@ -59,7 +60,8 @@
       (shortcut? shortcut? set-shortcut!)
       (message room-art-message set-message!)
       (message-time message-time set-message-time!)
-      (drag drag set-drag!))
+      (drag drag set-drag!)
+      (pointer-away? pointer-away? set-pointer-away!))
 
     (define (home marks color)
       (let ((x (/ (km/width) 2)))
@@ -69,7 +71,7 @@
     (define (room-art-init . profile)
       (let ((blank (home '() (qb-palette-color 'accent-teal))))
         (make-art (if (pair? profile) (car profile) "explorer")
-                  (history-new blank max-steps) blank 'paint 'tile #f '() #f #f 0 #f)))
+                  (history-new blank max-steps) blank 'paint 'tile #f '() #f #f 0 #f #f)))
 
     (define (room-art-marks art) (picture-marks (picture art)))
     (define (room-art-history-cursor art) (history-cursor (history art)))
@@ -478,6 +480,9 @@
                 (left-down? (list-ref mouse 5))
                 (left-released? (list-ref mouse 6))
                 (right-pressed? (list-ref mouse 7)))
+            (when (or left-pressed? right-pressed? (not (= dx 0)) (not (= dy 0)))
+              (set-pointer-away! art (or (< my header-height)
+                                         (and (>= my (strip-top)) (>= mx (car (rewind-button-rect 0)))))))
             (when (and right-pressed? (painting?) (in-canvas? art mx my))
               (finish-drag! art)
               (set-picture! art (glide-to art (picture art) mx my))
@@ -536,6 +541,9 @@
                 (when (pressed? 91) (travel! art history-rewind!))
                 (when (pressed? 93) (travel! art history-forward!)))
               (use-mouse! art mouse painting? pressed? down?)
+              (when (or (pressed? 32) (pair? (keep pressed? (letter-key-codes)))
+                        (down? key-left) (down? key-right) (down? key-up) (down? key-down))
+                (set-pointer-away! art #f))
               (unless (drag art) (glide! art dt down?))
               (cond ((room-art-bar art) (edit-bar! art sticky pressed? text))
                     ((painting?) (unless (drag art) (paint! art pressed? down?)))
@@ -609,11 +617,49 @@
           ((ring) (apply km/circle-lines (car args) (cadr args) (list-ref args 2) line-thickness (list-ref args 3)))
           (else (draw-shape kind (car args) (cadr args) (list-ref args 2))))))
 
+    ;; The color of the next mark: the blend of the held keys, or else the color of the brush.
+    (define (next-color art)
+      (or (art-chord-color (held art)) (picture-color (picture art))))
+
+    ;; The next mark as (shape x y color), or #f when it must not show. `covered?` is whether a menu is over the room.
+    (define (room-art-preview art . covered?)
+      (and (eq? (room-art-mode art) 'paint)
+           (not (or (room-art-bar art) (drag art) (pointer-away? art) (and (pair? covered?) (car covered?))))
+           (let ((p (picture art)))
+             (list (shape art) (int (picture-x p)) (int (picture-y p)) (next-color art)))))
+
+    ;; The corners of a shape around its middle, as (x y) in order.
+    (define (shape-corners shape)
+      (case shape
+        ((tile) '((-20 -20) (20 -20) (20 20) (-20 20)))
+        ((diamond) (let ((r (+ stamp-radius 3))) `((0 ,(- r)) (,r 0) (0 ,r) (,(- r) 0))))
+        (else ; each tip, then the inner corner after it, which the triangle two tips on ends with
+         (apply append (map (lambda (t after-next)
+                              (list (list (car t) (cadr t)) (list (list-ref after-next 4) (list-ref after-next 5))))
+                            star-triangles
+                            (append (cddr star-triangles) (list (car star-triangles) (cadr star-triangles))))))))
+
+    (define (draw-outline shape x y thickness color)
+      (if (eq? shape 'circle)
+          (apply km/circle-lines x y stamp-radius thickness color)
+          (let* ((corners (shape-corners shape)) (first (car corners)))
+            (let loop ((from first) (rest (cdr corners)))
+              (let ((to (if (pair? rest) (car rest) first)))
+                (apply km/line (+ x (car from)) (+ y (cadr from)) (+ x (car to)) (+ y (cadr to)) thickness color)
+                (when (pair? rest) (loop to (cdr rest))))))))
+
+    ;; A dark line inside a light one shows on any paint.
+    (define (draw-preview shape x y color)
+      (draw-shape shape x y (list (car color) (cadr color) (list-ref color 2) 150))
+      (draw-outline shape x y 4 (qb-palette-color 'canvas-bg))
+      (draw-outline shape x y 2 (qb-palette-color 'ink)))
+
     (define (draw-label text x y color) (apply km/text text x y 2 color))
     (define (label-width text) (* 12 (string-length text)))
 
-    ;; A ring for the brush with active/chord color dot, a small arm for the turtle, or a line under the next letter.
-    (define (draw-brush art)
+    ;; A ring for the brush around the preview or a dot of its color, a small arm for the turtle, or a line under the
+    ;; next letter.
+    (define (draw-brush art preview)
       (let* ((p (picture art)) (x (picture-x p)) (y (picture-y p)) (ink (qb-palette-color 'ink)))
         (cond ((room-art-bar art)
                (let ((angle (* radians (picture-heading p))))
@@ -623,10 +669,10 @@
               ((eq? (room-art-mode art) 'type)
                (apply km/rect (- x (/ letter-width 2)) (+ y (/ letter-height 2) 4) letter-width 3 (picture-color p)))
               (else
-               (let ((dot-color (or (and (pair? (held art)) (art-chord-color (held art)))
-                                    (picture-color p))))
-                 (apply km/circle x y (/ brush-thickness 2) dot-color)
-                 (apply km/circle-lines x y 30 2 ink))))))
+               (if preview
+                   (apply draw-preview preview)
+                   (apply km/circle x y (/ brush-thickness 2) (next-color art)))
+               (apply km/circle-lines x y 30 2 ink)))))
 
     ;; Each held key over its color, then the blend: [G] + [B] = [ ]
     ;; ponytail: shows six keys at most; most keyboards cannot report more than that anyway.
@@ -705,11 +751,12 @@
         (draw-label label (+ (car forward-rect) 40) (+ top 13) (qb-palette-color 'muted-ink))
         (draw-label message (- (km/width) 16 (label-width message)) (+ top 13) ink)))
 
-    (define (room-art-draw art)
+    ;; `covered?` is whether a menu will be drawn over the room.
+    (define (room-art-draw art . covered?)
       (apply km/clear (qb-palette-color 'canvas-bg))
       (km/push-clip 0 header-height (km/width) (- (km/height) header-height strip-height))
       (for-each draw-mark (reverse (room-art-marks art)))
-      (draw-brush art)
+      (draw-brush art (apply room-art-preview art covered?))
       (km/pop-clip)
       (when (> (length (held art)) 1) (draw-chord (held art)))
       (when (room-art-bar art) (draw-bar art))
