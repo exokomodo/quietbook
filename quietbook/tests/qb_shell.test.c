@@ -239,6 +239,7 @@ static void test_no_library_draws_scheme(void) {
                                             "theme",
                                             "room_art",
                                             "room_music",
+                                            "instrument-pictures",
                                             "room_play",
                                             "room_blocks",
                                             "room_scheme",
@@ -906,12 +907,39 @@ static void run_seconds(QbHost* host, int seconds) {
         frame(host);
 }
 
+static void test_instrument_picker(void) {
+    new_data_dir();
+    WITH_SHELL(host, "music", false) {
+        press(host, KM_KEY_F2);
+        SUMMARY(host, "picker . \\\"marimba\\\"");
+        SUMMA_TEST_ASSERT(shows(host, "Bells and mallets") && shows(host, "steel-drum"));
+        press(host, KM_KEY_ESCAPE); /* closes the picker, and only then opens the switcher */
+        SUMMARY(host, "picker . #f");
+        SUMMA_TEST_ASSERT(!SWITCHER(host) && !shows(host, "steel-drum"));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host));
+        press(host, KM_KEY_ESCAPE);
+
+        press(host, KM_KEY_F2);
+        click_text(host, "trumpet");
+        SUMMARY(host, "instrument . \\\"trumpet\\\"");
+        SUMMARY(host, "picker . #f");
+    }
+    WITH_SHELL(host, "music", true) { /* Littles Mode has no switcher, and Esc still closes the picker */
+        press(host, KM_KEY_F2);
+        SUMMARY(host, "picker . \\\"marimba\\\"");
+        press(host, KM_KEY_ESCAPE);
+        SUMMARY(host, "picker . #f");
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+    }
+}
+
 static void test_no_screen_music(void) {
     new_data_dir();
     WITH_SHELL(host, "music", false) {
         press(host, KM_KEY_TAB);
         SUMMARY(host, "no-screen? . #f");
-        SUMMA_TEST_ASSERT(shows(host, "F2: sound  Space: record  Esc: rooms"));
+        SUMMA_TEST_ASSERT(shows(host, "F2: instruments  Space: record  Esc: rooms"));
 
         press(host, KM_KEY_F10);
         click_text(host, NO_SCREEN);
@@ -1115,6 +1143,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_blocks_field);
     SUMMA_TEST_RUN(test_littles);
     SUMMA_TEST_RUN(test_littles_is_remembered);
+    SUMMA_TEST_RUN(test_instrument_picker);
     SUMMA_TEST_RUN(test_no_screen_music);
     SUMMA_TEST_RUN(test_write_room_setting);
     SUMMA_TEST_RUN(test_kids);

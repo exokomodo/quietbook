@@ -4,6 +4,7 @@
 #include <komodo/km_engine.h>
 #include <math.h>
 #include <quietbook/qb_sandbox.h>
+#include <quietbook/qb_sfx.h>
 #include <simplogic/simplogic_kernel.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -322,35 +323,63 @@ static bool parse_pitch(const char* name, double* out) {
     return true;
 }
 
+/* Finds a name on one of the lists in qb_sfx.h, whatever its capitals. */
+static const char* find_sound(const char* wanted, const char* (*name_at)(size_t index)) {
+    const char* name = nullptr;
+    for (size_t i = 0u; wanted && (name = name_at(i)); ++i) {
+        if (strcasecmp(wanted, name) == 0)
+            return name;
+    }
+    return nullptr;
+}
+
+static bool unknown_sound(const Call* c, const char* what, const char* wanted, const char* (*name_at)(size_t index)) {
+    char   names[256] = {};
+    size_t used       = 0u;
+    for (size_t i = 0u; name_at(i) && used < sizeof(names); ++i) {
+        const char* const joint = i == 0u ? "" : name_at(i + 1u) ? ", " : ", or ";
+        used += (size_t)snprintf(names + used, sizeof(names) - used, "%s%s", joint, name_at(i));
+    }
+    return fail(c, "I don't know the %s %.20s. Try %s", what, wanted, names);
+}
+
 static bool kid_note(const Call* c) {
-    const char* const name  = text_of(&c->argv[0]);
-    double            pitch = 0.0;
-    double            beats = 0.5;
+    const char* const name       = text_of(&c->argv[0]);
+    const char*       instrument = "marimba";
+    double            pitch      = 0.0;
+    double            beats      = 0.5;
     if (!(name ? parse_pitch(name, &pitch) : number(&c->argv[0], &pitch)))
         return false;
     if (c->argc > 1u && !number(&c->argv[1], &beats))
         return false;
-    queue_audio(c->sb,
-                &(const QbSandboxAudioOp){.kind         = QB_SANDBOX_AUDIO_NOTE,
-                                          .name         = "marimba",
-                                          .midi_note    = (int)clamp(pitch, 0.0, 127.0),
-                                          .duration_sec = clamp(beats, 0.05, 4.0),
-                                          .volume       = VOLUME});
+    if (c->argc > 2u) {
+        const char* const wanted = text_of(&c->argv[2]);
+        if (!wanted)
+            return false;
+        instrument = find_sound(wanted, qb_sfx_instrument_name);
+        if (!instrument)
+            return unknown_sound(c, "instrument", wanted, qb_sfx_instrument_name);
+    }
+    QbSandboxAudioOp op = {.kind         = QB_SANDBOX_AUDIO_NOTE,
+                           .midi_note    = (int)clamp(pitch, 0.0, 127.0),
+                           .duration_sec = clamp(beats, 0.05, 4.0),
+                           .volume       = VOLUME};
+    snprintf(op.name, sizeof(op.name), "%s", instrument);
+    queue_audio(c->sb, &op);
     return true;
 }
 
 static bool kid_drum(const Call* c) {
-    static const char* const drums[] = {"kick", "snare", "hihat", "bongo", "woodblock", "chime"};
-    const char* const        name    = text_of(&c->argv[0]);
-    for (size_t i = 0u; name && i < sizeof(drums) / sizeof(drums[0]); ++i) {
-        if (strcasecmp(name, drums[i]) == 0) {
-            QbSandboxAudioOp op = {.kind = QB_SANDBOX_AUDIO_DRUM, .volume = VOLUME};
-            snprintf(op.name, sizeof(op.name), "%s", drums[i]);
-            queue_audio(c->sb, &op);
-            return true;
-        }
-    }
-    return fail(c, "The drums are kick, snare, hihat, bongo, woodblock, and chime. Try it like this: (drum 'kick)");
+    const char* const wanted = text_of(&c->argv[0]);
+    if (!wanted)
+        return false;
+    const char* const name = find_sound(wanted, qb_sfx_drum_name);
+    if (!name)
+        return unknown_sound(c, "drum", wanted, qb_sfx_drum_name);
+    QbSandboxAudioOp op = {.kind = QB_SANDBOX_AUDIO_DRUM, .volume = VOLUME};
+    snprintf(op.name, sizeof(op.name), "%s", name);
+    queue_audio(c->sb, &op);
+    return true;
 }
 
 static bool kid_say(const Call* c) {
@@ -579,7 +608,7 @@ static const KidNative NATIVES[] = {
     {"dot", kid_dot, 1u, 1u, "(dot 5)"},
     {"circle", kid_circle, 1u, 1u, "(circle 20)"},
     {"clear", kid_clear, 0u, 0u, "(clear)"},
-    {"note", kid_note, 1u, 2u, "(note 'c4) or (note 60 1)"},
+    {"note", kid_note, 1u, 3u, "(note 'c4) or (note 'c4 1 'flute)"},
     {"drum", kid_drum, 1u, 1u, "(drum 'kick)"},
     {"say", kid_say, 1u, 1u, "(say \"hello\")"},
     {"random-between", kid_random_between, 2u, 2u, "(random-between 1 10)"},

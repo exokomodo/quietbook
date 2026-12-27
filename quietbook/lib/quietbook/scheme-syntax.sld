@@ -820,11 +820,19 @@
                (cons form (edge-definitions (cdr stream)))))
             (else (edge-definitions (cdr stream)))))
 
+    ;; The stream after `n` forms.
+    (define (skip-forms stream n)
+      (if (= n 0) stream (let-values (((_form rest) (parse-one stream))) (skip-forms rest (- n 1)))))
+
     ;; The function whose first argument is at the cursor, if it takes one of a few values: (name quote-char value ...).
+    ;; The instrument of a `note` is its third.
     (define (values-at-cursor stream)
+      (define (cursor-at? s) (and (pair? s) (string=? cursor-mark (tok-text (car s)))))
       (let loop ((s stream))
         (cond ((or (null? s) (null? (cdr s)) (null? (cddr s))) #f)
-              ((string=? cursor-mark (tok-text (list-ref s 2)))
+              ((and (opener? (car s)) (string=? "note" (tok-text (cadr s))) (cursor-at? (skip-forms (cddr s) 2)))
+               instrument-values)
+              ((cursor-at? (cddr s))
                (and (opener? (car s)) (assoc (tok-text (cadr s)) function-values)))
               (else (loop (cdr s))))))
 
@@ -858,7 +866,7 @@
                  (close (if (char=? quote-char #\") "\"" "")))
             (map (lambda (value)
                    (let ((text (string-append (string quote-char) value close)))
-                     (make-suggestion text 'value (string-append "(" (car entry) " " text ")"))))
+                     (make-suggestion text 'value (string-append "(" (car entry) (if (eq? entry instrument-values) " name beats " " ") text ")"))))
                  (fitting typed (cddr entry) list))))
         (define (name-suggestions)
           (let* ((edge (if (unclosed? stream) (edge-definitions stream) '()))

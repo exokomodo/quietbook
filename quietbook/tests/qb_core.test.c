@@ -85,25 +85,142 @@ static bool same_pcm(const float* a, uint32_t an, const float* b, uint32_t bn) {
     return a && b && an == bn && memcmp(a, b, an * sizeof(float)) == 0;
 }
 
-static void test_sfx_synthesis(void) {
-    static const char* const instruments[] = {"marimba", "bell", "synth"};
-    static const char* const drums[]       = {"kick", "snare", "hihat", "bongo", "woodblock", "chime"};
-    static const int         notes[]       = {-5, 24, 60, 108, 500};
+/* The RMS of the loudest 50 ms. */
+static float loudness(const float* pcm, uint32_t frames) {
+    const uint32_t window = 44100u / 20u;
+    double         sum    = 0.0;
+    double         best   = 0.0;
+    for (uint32_t i = 0u; pcm && i < frames; ++i) {
+        sum += (double)pcm[i] * (double)pcm[i];
+        if (i >= window)
+            sum -= (double)pcm[i - window] * (double)pcm[i - window];
+        best = fmax(best, sum);
+    }
+    return (float)sqrt(best / window);
+}
 
-    for (size_t i = 0u; i < sizeof(instruments) / sizeof(*instruments); ++i) {
+/* A click is a sound that starts or stops at once. */
+static void check_ends(const char* name, const float* pcm, uint32_t frames) {
+    SUMMA_TEST_ASSERT_MSG(pcm && frames > 1000u, name);
+    if (!pcm || frames <= 1000u)
+        return;
+    float last = 0.0f;
+    for (uint32_t i = frames - 44u; i < frames; ++i) /* 1 ms */
+        last = fmaxf(last, fabsf(pcm[i]));
+    SUMMA_TEST_ASSERT_MSG(fabsf(pcm[0]) < 0.001f && fabsf(pcm[1]) < 0.05f, name);
+    SUMMA_TEST_ASSERT_MSG(fabsf(pcm[frames - 1u]) < 0.001f && last < 0.02f, name);
+}
+
+/* How much of the energy of two sounds is in their difference: 0 for the same sound, about 1 for unrelated ones. */
+static double difference(const float* a, uint32_t an, const float* b, uint32_t bn) {
+    double apart = 0.0;
+    double total = 0.0;
+    for (uint32_t i = 0u; i < an || i < bn; ++i) {
+        const double x = i < an ? a[i] : 0.0;
+        const double y = i < bn ? b[i] : 0.0;
+        apart += (x - y) * (x - y);
+        total += x * x + y * y;
+    }
+    return total > 0.0 ? apart / total : 0.0;
+}
+
+enum {
+    MAX_NAMES = 32
+};
+
+typedef float* (*SynthFn)(const char* name, uint32_t* frames);
+
+static float* synth_middle_c(const char* name, uint32_t* frames) {
+    return qb_sfx_synth_note_alloc(name, 60, 44100u, frames);
+}
+
+static float* synth_drum(const char* name, uint32_t* frames) {
+    return qb_sfx_synth_drum_alloc(name, 44100u, frames);
+}
+
+static void check_family(const char* const* names, size_t count, SynthFn synth) {
+    float*   pcm[MAX_NAMES]    = {};
+    uint32_t frames[MAX_NAMES] = {};
+    float    mean              = 0.0f;
+    SUMMA_TEST_ASSERT(count <= MAX_NAMES);
+    for (size_t i = 0u; i < count; ++i) {
+        pcm[i] = synth(names[i], &frames[i]);
+        check_pcm(names[i], pcm[i], frames[i]);
+        check_ends(names[i], pcm[i], frames[i]);
+        mean += loudness(pcm[i], frames[i]) / (float)count;
+
+        uint32_t     again_frames = 0u;
+        float* const again        = synth(names[i], &again_frames);
+        SUMMA_TEST_ASSERT_MSG(same_pcm(pcm[i], frames[i], again, again_frames), names[i]);
+        free(again);
+    }
+    for (size_t i = 0u; i < count; ++i) {
+        const float level = loudness(pcm[i], frames[i]) / mean;
+        if (level <= 0.5f || level >= 1.6f)
+            fprintf(stderr, "%s is %.2f times as loud as usual\n", names[i], (double)level);
+        SUMMA_TEST_ASSERT_MSG(level > 0.5f && level < 1.6f, names[i]);
+        for (size_t j = 0u; j < i; ++j) {
+            const double apart = difference(pcm[i], frames[i], pcm[j], frames[j]);
+            if (apart <= 0.1)
+                fprintf(stderr, "%s and %s sound alike: %.3f\n", names[i], names[j], apart);
+            SUMMA_TEST_ASSERT_MSG(apart > 0.1, names[i]);
+        }
+    }
+    for (size_t i = 0u; i < count; ++i)
+        free(pcm[i]);
+}
+
+static void test_sfx_instruments(void) {
+    static const char* const wanted[] = {"marimba", "bell",      "synth",     "piano",   "music-box", "xylophone",
+                                         "organ",   "accordion", "flute",     "whistle", "clarinet",  "trumpet",
+                                         "violin",  "cello",     "guitar",    "banjo",   "harp",      "bass",
+                                         "choir",   "kalimba",   "steel-drum"};
+    static const char* const groups[] = {"Keys", "Strings", "Wind", "Bells and mallets", "Electronic"};
+    static const int         notes[]  = {-5, 24, 60, 88, 108, 500};
+    const char*              names[MAX_NAMES] = {};
+
+    size_t       count = 0u;
+    const size_t total = qb_sfx_instrument_count();
+    SUMMA_TEST_ASSERT(total >= 20u && total <= MAX_NAMES);
+    for (size_t g = 0u, i = 0u; g < sizeof(groups) / sizeof(*groups); ++g) {
+        const size_t first = i;
+        for (; i < total && strcmp(qb_sfx_instrument_group(i), groups[g]) == 0; ++i)
+            names[count++] = qb_sfx_instrument_name(i);
+        SUMMA_TEST_ASSERT_MSG(i > first, groups[g]);
+    }
+    SUMMA_TEST_ASSERT_EQ(total, count);
+    SUMMA_TEST_ASSERT(!qb_sfx_instrument_name(total) && !qb_sfx_instrument_group(total));
+    for (size_t w = 0u; w < sizeof(wanted) / sizeof(*wanted); ++w) {
+        size_t found = 0u;
+        for (size_t i = 0u; i < count; ++i)
+            found += strcmp(names[i], wanted[w]) == 0;
+        SUMMA_TEST_ASSERT_MSG(found == 1u, wanted[w]);
+    }
+
+    check_family(names, count, synth_middle_c);
+    for (size_t i = 0u; i < count; ++i) {
         for (size_t n = 0u; n < sizeof(notes) / sizeof(*notes); ++n) {
             uint32_t     frames = 0u;
-            float* const pcm    = qb_sfx_synth_note_alloc(instruments[i], notes[n], 44100u, &frames);
-            check_pcm(instruments[i], pcm, frames);
+            float* const pcm    = qb_sfx_synth_note_alloc(names[i], notes[n], 44100u, &frames);
+            check_pcm(names[i], pcm, frames);
+            check_ends(names[i], pcm, frames);
+            const float level = loudness(pcm, frames);
+            SUMMA_TEST_ASSERT_MSG(level > 0.1f && level < 0.5f, names[i]);
             free(pcm);
         }
     }
-    for (size_t i = 0u; i < sizeof(drums) / sizeof(*drums); ++i) {
-        uint32_t     frames = 0u;
-        float* const pcm    = qb_sfx_synth_drum_alloc(drums[i], 44100u, &frames);
-        check_pcm(drums[i], pcm, frames);
-        free(pcm);
-    }
+}
+
+static void test_sfx_drums(void) {
+    /* The number keys play these in this order. */
+    static const char* const wanted[] = {
+        "kick", "snare", "hihat", "bongo", "chime", "woodblock", "tom", "clap", "tambourine", "cowbell"};
+    const size_t count = sizeof(wanted) / sizeof(*wanted);
+    SUMMA_TEST_ASSERT_EQ(count, qb_sfx_drum_count());
+    for (size_t i = 0u; i < count; ++i)
+        SUMMA_TEST_ASSERT_EQ_STR(wanted[i], qb_sfx_drum_name(i));
+    SUMMA_TEST_ASSERT(!qb_sfx_drum_name(count));
+    check_family(wanted, count, synth_drum);
 }
 
 static void test_sfx_unknown_names_fall_back(void) {
@@ -163,6 +280,34 @@ static void test_sfx_playback(void) {
         SUMMA_TEST_ASSERT(qb_sfx_play_note(sfx, &mx, "marimba", note, 0.2, 0.5f) != 0u);
     }
     SUMMA_TEST_ASSERT(sounds_in_use(&mx) < KM_AUDIO_MAX_SOUNDS);
+
+    /* A note made ahead of time makes no sound and costs nothing to play. */
+    km_audio_stop_all(&mx);
+    qb_sfx_prepare_note(sfx, &mx, "flute", 60, 0.5);
+    SUMMA_TEST_ASSERT_EQ(0u, km_audio_active_voice_count(&mx));
+    const uint64_t made = qb_sfx_notes_made(sfx);
+    SUMMA_TEST_ASSERT(qb_sfx_play_note(sfx, &mx, "flute", 60, 0.5, 0.5f) != 0u);
+    SUMMA_TEST_ASSERT_EQ(made, qb_sfx_notes_made(sfx));
+
+    /* A loop with more notes than the mixer can hold makes each one only once. */
+    uint64_t after_first = 0u;
+    for (int round = 0; round < 3; ++round) {
+        for (int i = 0; i < 60; ++i) {
+            km_audio_stop_all(&mx);
+            const char* const name = qb_sfx_instrument_name((size_t)i % qb_sfx_instrument_count());
+            SUMMA_TEST_ASSERT(qb_sfx_play_note(sfx, &mx, name, 60 + i / 3, 0.5, 0.5f) != 0u);
+        }
+        if (round == 0)
+            after_first = qb_sfx_notes_made(sfx);
+    }
+    SUMMA_TEST_ASSERT_EQ(after_first, qb_sfx_notes_made(sfx));
+
+    /* Long notes are large, and the oldest make room for them. */
+    for (int note = 24; note <= 108; ++note) {
+        km_audio_stop_all(&mx);
+        SUMMA_TEST_ASSERT(qb_sfx_play_note(sfx, &mx, "harp", note, 4.0, 0.5f) != 0u);
+        SUMMA_TEST_ASSERT(qb_sfx_cached_bytes(sfx) <= QB_SFX_MAX_CACHE_BYTES);
+    }
 
     qb_sfx_free(sfx, &mx);
     SUMMA_TEST_ASSERT_EQ(0u, sounds_in_use(&mx));
@@ -517,7 +662,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     summa_test_begin("qb_core", argc, argv);
-    SUMMA_TEST_RUN(test_sfx_synthesis);
+    SUMMA_TEST_RUN(test_sfx_instruments);
+    SUMMA_TEST_RUN(test_sfx_drums);
     SUMMA_TEST_RUN(test_sfx_unknown_names_fall_back);
     SUMMA_TEST_RUN(test_sfx_playback);
     SUMMA_TEST_RUN(test_tts_sanitize);

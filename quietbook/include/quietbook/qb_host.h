@@ -10,9 +10,15 @@
  *
  *   (qb/text-input)                                 text typed this frame
  *   (qb/config)                                     alist: headless? kiosk? littles? initial-room data-dir
- * usb-pack-dir (qb/speak! text)                                #f if there is nothing to say (qb/sfx-note! instrument
- * midi-note seconds volume) (qb/sfx-drum! drum volume) (qb/sandbox-run! source [reset-first?])         queues a
- * program; #f if QB_HOST_MAX_PROGRAMS are waiting. With reset-first?, it replaces the ones waiting.
+ *                                                   usb-pack-dir
+ *   (qb/speak! text)                                #f if there is nothing to say
+ *   (qb/sfx-note! instrument midi-note seconds volume)
+ *   (qb/sfx-drum! drum volume)
+ *   (qb/sfx-prepare! instrument midi-note seconds)  makes a note ahead of time, so that playing it causes no pause
+ *   (qb/instruments)                                a list of (group name ...), from the one list in qb_sfx.h
+ *   (qb/drums)                                      a list of names, from the same place
+ *   (qb/sandbox-run! source [reset-first?])         queues a program; #f if QB_HOST_MAX_PROGRAMS are waiting. With
+ *                                                   reset-first?, it replaces the ones waiting.
  *   (qb/sandbox-reset!)                             queues a reset and drops waiting programs
  *   (qb/sandbox-result)                             alist about the last program: seq ok? pending? result stdout
  *                                                   stderr error truncated-draw? truncated-audio? turtle-x turtle-y

@@ -186,7 +186,7 @@
 (check "a click appends at the end of a body" (car (list-ref (car (blocks)) 2))
        '(repeat 4 ((dot 10) (circle 36) (drum "bongo"))))
 (click! '(nudge 1))
-(check "a click nudges" (car (list-ref (car (blocks)) 2)) '(repeat 4 ((dot 10) (circle 36) (drum "woodblock"))))
+(check "a click nudges" (car (list-ref (car (blocks)) 2)) '(repeat 4 ((dot 10) (circle 36) (drum "chime"))))
 
 (empty!)
 (times 250 (lambda () (click! '(palette repeat))))
@@ -665,7 +665,7 @@
    (room-blocks-draw room)
    (press! key-down key-enter)
    (check "a list" (car (blocks)) (cadr case)))
- '(((note "c4") (note "d4")) ((drum "chime") (drum "chime")) ((color "#ff8800") (color "teal")) ((if #t ()) (if #f ()))))
+ '(((note "c4") (note "d4")) ((drum "cowbell") (drum "cowbell")) ((color "#ff8800") (color "teal")) ((if #t ()) (if #f ()))))
 
 ;; A list at the bottom of the stack opens above its slot.
 (reset! (let loop ((n 0)) (if (= n 30) '() (cons '(color "teal") (loop (+ n 1))))))

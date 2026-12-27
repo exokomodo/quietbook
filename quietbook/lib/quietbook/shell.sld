@@ -366,6 +366,8 @@
                     (let ((st (shell-room-state s 'scheme)))
                       (or (room-scheme-close-suggestions! st) (room-scheme-close-functions! st))))
                #t)
+              ;; Esc closes the instrument picker first.
+              ((and switcher-key? (eq? (room s) 'music) (room-music-close-picker! (shell-room-state s 'music))) #t)
               ;; Esc closes an open slot first. A ` can be part of what is typed there.
               ((and switcher-key? (eq? (room s) 'blocks) (room-blocks-editing? (shell-room-state s 'blocks)))
                (when (km/key-pressed? key-escape) (room-blocks-close-field! (shell-room-state s 'blocks))))

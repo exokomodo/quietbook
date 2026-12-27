@@ -401,6 +401,11 @@
 (check "in quotes" (map names '("(color \"te^" "(color \"te^\")" "(color 'te^)" "(drum 'ki^" "(drum \"ki^"))
        '(("\"teal\"" "\"terracotta\"") ("\"teal\"" "\"terracotta\"") ("'teal" "'terracotta") ("'kick") ("\"kick\"")))
 (check "note" (first-n 3 (names "(note '^")) '("'c4" "'d4" "'e4"))
+(check "an instrument is the third argument of note"
+       (map names '("(note 'c4 1 'fl^)" "(note c4 (+ 1 1) \"steel^\")" "(note 'c4 1 'c5 'fl^)" "(note) 'c4 'fl^"))
+       '(("'flute") ("\"steel-drum\"") () ()))
+(check "and says so" (car (suggest "(note 'c4 1 'fl^)")) '("'flute" value "(note name beats 'flute)"))
+(check "the new drums" (names "(drum 'cow^") '("'cowbell"))
 (check "gate-add" (names "(gate-add \"a^") '("\"AND\""))
 (check "a close spelling" (first-name "(drum 'bogno^") "'bongo")
 (check "without a quote, then names" (first-n 2 (names "(define tent 1) (color te^")) '("\"teal\"" "\"terracotta\""))

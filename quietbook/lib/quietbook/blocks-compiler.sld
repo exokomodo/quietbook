@@ -75,6 +75,7 @@
   (import (scheme base)
           (scheme write)
           (quietbook code-reader)
+          (quietbook host)
           (only (quietbook scheme-syntax) scheme-builtin-aliases))
 
   (begin
@@ -93,7 +94,7 @@
     ;; (type default-node category sandbox-name tweak), in palette order. A tweak names the argument that
     ;; blocks-tweak-param changes: (position range step low high) or (position choices value ...).
     (define block-types
-      '((forward (forward 60) motion forward (1 range 10 10 300))
+      `((forward (forward 60) motion forward (1 range 10 10 300))
         (backward (backward 60) motion backward (1 range 10 10 300))
         (turn-right (turn-right 90) motion turn-right (1 range 15 15 180))
         (turn-left (turn-left 90) motion turn-left (1 range 15 15 180))
@@ -105,7 +106,7 @@
         (circle (circle 36) motion circle (1 range 6 6 160))
         (clear (clear) motion clear #f)
         (note (note "c4") music note (1 choices "c4" "d4" "e4" "g4" "a4" "c5" "d5" "e5"))
-        (drum (drum "bongo") music drum (1 choices "kick" "snare" "hihat" "bongo" "woodblock" "chime"))
+        (drum (drum "bongo") music drum (1 choices ,@(qb/drums)))
         (say (say "hello") music say (1 choices "hello" "quietbook" "ta-da" "star" "beep" "wow"))
         (repeat (repeat 4 ()) control repeat (1 range 1 1 24))
         (if (if #t ()) control if (1 choices #t #f))
