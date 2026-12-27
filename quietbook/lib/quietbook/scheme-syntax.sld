@@ -11,7 +11,8 @@
           suggestion-hint
           scheme-syntax-color
           scheme-draw-highlighted-line
-          scheme-draw-squiggly)
+          scheme-draw-squiggly
+          (rename builtin-aliases scheme-builtin-aliases))
   (import (scheme base)
           (scheme char)
           (summa fuzzy)

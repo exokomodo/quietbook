@@ -3,7 +3,8 @@
         (scheme read)
         (scheme write)
         (quietbook host)
-        (quietbook blocks-compiler))
+        (quietbook blocks-compiler)
+        (only (quietbook room-scheme) scheme-starters))
 
 (define (check name want got)
   (if (not (equal? want got))
@@ -377,6 +378,304 @@
     (list-ref category 3)))
  (block-palette-categories))
 
+;;; ── Code to blocks ─────────────────────────────────────────────────────────
+
+(define (check-load code want) (check code want (scheme-string->blocks code)))
+
+(define (string-contains? text part)
+  (let ((n (string-length part)))
+    (let loop ((i 0))
+      (cond ((> (+ i n) (string-length text)) #f)
+            ((string=? (string-copy text i (+ i n)) part) #t)
+            (else (loop (+ i 1)))))))
+
+(for-each
+ (lambda (case) (check-load (car case) (cadr case)))
+ '(("" ())
+   ("  \n " ())
+   ;; Turtle and sound, with aliases.
+   ("(fd 10) (bk 5) (rt 90) (right 1) (lt 2) (left 3) (pu) (pd)"
+    ((forward 10) (backward 5) (turn-right 90) (turn-right 1) (turn-left 2) (turn-left 3) (pen-up) (pen-down)))
+   ("(home) (goto 1 -2) (color 1 2 3) (note 'c4 2) (clear)"
+    ((home) (goto 1 -2) (color 1 2 3) (note (form quote c4) 2) (clear)))
+   ;; Slots hold a number, text, a boolean, a name, or another expression.
+   ("(forward (* step 4))" ((forward (form * step 4))))
+   ("(say name)" ((say name)))
+   ("(forward)" ((form forward)))
+   ;; Control.
+   ("(repeat n (lambda () (fd 1) (rt 2)))" ((repeat n ((forward 1) (turn-right 2)))))
+   ("(repeat 4 (lambda () #f))" ((repeat 4 ())))
+   ("(repeat 4 (lambda ()))" ((form repeat 4 (form lambda (form)))))
+   ("(repeat 4 (lambda (x) (fd x)))" ((form repeat 4 (form lambda (form x) (forward x)))))
+   ("(repeat 4 petal)" ((form repeat 4 petal)))
+   ("(if (> x 1) (fd 1) (begin (fd 2) x))" ((if (form > x 1) ((forward 1)) ((forward 2) (value x)))))
+   ("(if a b)" ((if a ((value b)))))
+   ("(if a (begin b) #f)" ((if a ((begin ((value b)))) ())))
+   ("(if a (begin (begin b c)))" ((if a ((begin ((value b) (value c)))))))
+   ("(if a)" ((form if a)))
+   ("(when a (clear))" ((when a ((clear)))))
+   ("(unless a #f)" ((unless a ())))
+   ("(when a)" ((form when a)))
+   ("(cond ((= x 1) (fd 1)) (else (fd 2) 3))" ((cond (form = x 1) ((forward 1)) else ((forward 2) (value 3)))))
+   ("(cond (a => car) (b))" ((form cond (form a => car) (form b))))
+   ("(define x 1) (set! x (+ x 1))" ((set-var x 1) (set! x (form + x 1))))
+   ("(define (f a . b) (define c 2) (fd a))"
+    ((define-function (dotted f a b) ((define c 2) (forward a)))))
+   ("(define (f))" ((form define (form f))))
+   ("(begin (clear) (pu))" ((begin ((clear) (pen-up)))))
+   ("(begin)" ((form begin)))
+   ;; Gates. A call that is not one of the palette's blocks exactly stays general.
+   ("(gate-reset!) (gate-add \"AND\" 1 2) (gate-wire 0 1 1) (gate-set 0 #t) (gate-tick 4)"
+    ((gate-reset) (gate-add "AND" 1 2) (gate-wire 0 1 1) (gate-set 0 #t) (gate-tick 4)))
+   ("(if (gate-out 3) (begin (clear)) (begin #f))" ((if-gate 3 ((clear)) ())))
+   ("(gate-add \"LED\" 1 2) (gate-wire a 1 1) (gate-set 0 1) (gate-tick)"
+    ((form gate-add "LED" 1 2) (form gate-wire a 1 1) (form gate-set 0 1) (form gate-tick)))
+   ("(if (gate-out 3) (clear))" ((if (form gate-out 3) ((clear)))))
+   ("(if (gate-out led) (begin 1 2) (begin 3 4))"
+    ((if (form gate-out led) ((value 1) (value 2)) ((value 3) (value 4)))))
+   ;; Everything else.
+   ("x 5 \"hi\" #t () #\\a" ((value x) (value 5) (value "hi") (value #t) (form) (value #\a)))
+   ("(f (g 1) \"a\")" ((form f (form g 1) "a")))
+   ("((f 1) 2)" ((form (form f 1) 2)))
+   ("'(a . b) #(1 (x))" ((form quote (dotted a b)) (vector 1 (form x))))
+   ("(let ((a 1)) (fd a))" ((form let (form (form a 1)) (forward a))))
+   ("'#0=(a . #0#)" ((form quote (label 0 (dotted a (label-ref 0))))))
+   ;; Data and names that look like calls are not calls.
+   ("'((fd 10) (if a b))" ((form quote (form (form fd 10) (form if a b)))))
+   ("`(fd ,(fd 1))" ((form quasiquote (form fd (form unquote (forward 1))))))
+   ("`(a `(b ,(fd ,(fd 1))))"
+    ((form quasiquote (form a (form quasiquote (form b (form unquote (form fd (form unquote (forward 1))))))))))
+   ("(define (left x) x) (left 5) (fd 1)"
+    ((define-function (form left x) ((value x))) (form left 5) (forward 1)))
+   ("(let ((right 5) (y (rt 2))) (right 1))"
+    ((form let (form (form right 5) (form y (turn-right 2))) (form right 1))))
+   ("(define (forward n) n) (fd 5)" ((define-function (form forward n) ((value n))) (form fd 5)))
+   ("(for-each fd '(1 2)) (fd 3)" ((form for-each fd (form quote (form 1 2))) (forward 3)))))
+
+;;; Comments
+(for-each
+ (lambda (case) (check-load (car case) (cadr case)))
+ '(("; one\n;; two\n(clear) ; three\n(pu)\n; four"
+    ((comment " one") (comment "; two") (clear) (comment " three") (pen-up) (comment " four")))
+   ("(repeat ; a\n 4 ; b\n (lambda ; c\n ( ; d\n ) ; e\n (fd ; f\n 1) ; g\n ) ; h\n ) ; i"
+    ((comment " a") (comment " b") (comment " h") (comment " c") (comment " d")
+     (repeat 4 ((comment " e") (comment " f") (forward 1) (comment " g"))) (comment " i")))
+   ("(repeat 4 (lambda () ; a\n #f))" ((repeat 4 ((comment " a")))))
+   ("(if x ; a\n (fd ; b\n 1) (begin ; c\n 2 3))"
+    ((comment " a") (comment " b") (if x ((forward 1)) ((comment " c") (value 2) (value 3)))))
+   ("(if x (begin ; c\n 2))" ((if x ((comment " c") (value 2)))))
+   ("(if x (begin ; c\n #f))" ((if x ((comment " c")))))
+   ("#| a\nb (|#(clear)#;(fd 1)" ((comment " a") (comment "b (") (clear) (comment "#;(fd 1)")))
+   ("(f #| x #| y |# |# 1 . ; z\n 2)" ((comment " x #| y |# ") (comment " z") (dotted f 1 2)))
+   ("'; a\nb #u8(1 ; c\n 2) #(; d\n)"
+    ((comment " a") (form quote b) (comment " c") (value #u8(1 2)) (comment " d") (vector)))))
+
+;;; Both ways
+
+(define corpus
+  (append
+   (map cdr scheme-starters)
+   (map (lambda (starter) (blocks->scheme-string (list-ref starter 2))) starters)
+   '(""
+     "(let* ((a 1) (b (+ a 1))) (display b) (* a b))"
+     "(let loop ((i 0)) (if (< i 5) (begin (fd i) (rt 90) (loop (+ i 1)))))"
+     "(define (sign n) (cond ((< n 0) 'minus) ((assv n '((0 . zero))) => cdr) (else 'plus)))"
+     "(cond ((> x 1) (fd 1)) ((= x 1) (rt 1) (fd 2)) (else 3))"
+     "(cond (else (cond (a (fd 1)) (else #f))))"
+     "(do ((i 0 (+ i 1)) (acc '() (cons i acc))) ((= i 5) (display acc) acc) (fd i))"
+     "`(1 ,(+ 1 1) ,@(map abs '(-1 2)) . ,x) `#(a ,b) `(x `(y ,(z ,w))) (quasiquote (unquote @a))"
+     "(define-record-type <point> (make-point left y) point? (left point-left set-left!) (y point-y))"
+     "(define-syntax swap! (syntax-rules () ((_ a b) (let ((t a)) (set! a b) (set! b t)))))\n(define-syntax times (syntax-rules () ((_ n e ...) (repeat n (lambda () e ...)))))\n(times 3 (fd 10) (rt 120))"
+     "(say \"a \\\"quote\\\", a \\\\, a \\n, a \\t, \\x3bb;, \\x7;, and a real\nnew line\")"
+     "(define s \"; not a comment (\") (say s)"
+     "; one\n(define ; two\n x ; three\n 1 ; four\n) ; five\n#| six\nseven |#\n(repeat 2 ; eight\n (lambda () ; nine\n (fd ; ten\n 1) ; eleven\n))\n#;(twelve) (let (; thirteen\n (a 1) ; fourteen\n) ; fifteen\n a) '(1 ; sixteen\n . 2) ; seventeen"
+     "(for-each (lambda (n) (repeat n (lambda () ; deep\n (fd n) ; end\n)) (when n (clear))) '(1 2 3))"
+     "#\\a #\\space #\\( #\\; #\\\" #\\x41 #\\λ #\\newline #t #false 1.5 -2 1/3 #xff 1e3 'sym |a b| |x;(| || #u8(1 2 255) #() ()"
+     "(a . b) (a b . c) (a . (b c)) (define . x) (fd . 1) (quote) (quote a b) (quote . a) (if . a) ((a . b) . c)"
+     "'() ''a '`(a ,b) '(quote a) #(1 #(2) \"x\" y) '#(fd (fd 1))"
+     "'#0=(a b . #0#) '(#1=(x) #1# #1#)"
+     "#!fold-case (FD 10) #!no-fold-case (SAY 1)"
+     "(if a b) (if a b c) (if a (begin) c) (if a (begin b) (begin c d)) (if a (begin (begin b)) (begin (begin b c))) (if a #f #f) (if a (begin #f)) (if) (if a b c d)"
+     "(if (gate-out 1) (begin (note \"c4\")) (begin #f)) (if (gate-out 1) 2 3) (if (gate-out x) (begin 1) (begin 2))"
+     "(gate-reset!) (gate-reset! 1) (gate-reset) (gate-add \"AND\" 0 0) (gate-add 'AND 0 0) (gate-add \"DFF\" 0 0) (gate-wire 0 1 2) (gate-set 0 #f) (gate-set a #f) (gate-tick 1) (gate-tick)"
+     "(set-var x 1) (if-gate 0 (a) (b)) (comment \"x\") (value 1) (form f) (dotted a b) (vector 1) (label 0 x) (define-function (f) x)"
+     "(set! x) (set! (x) 1) (define) (define x) (define x 1 2) (define ((f a) b) c) (define () 1) (when) (unless a b c) (begin #f) (begin (begin)) (begin 1 #f) (repeat) (repeat 1 2 3) (cond) (cond ()) (cond (a)) (cond a)"
+     "(define (f x) (define y 1) (define (g) y) (set! y 2) (begin (define z 3)) (g))"
+     "(case x ((left right) 'side) ((pu) => f) (else (fd 1)))"
+     "(guard (e ((string? e) (say e)) (else #f)) (raise \"oops\")) (let-values (((a b) (values 1 2))) a) (case-lambda ((a) a) ((a b) b)) (parameterize ((p 1)) (p))"
+     "(define f #;(hidden (call)) 1) (f #:size 2)"
+     "((lambda (x) (x x)) (lambda (x) (x x)))"
+     "(display (list (list \"one\" 1 (+ 1 2 3)) (list \"two\" 2 (+ 4 5 6)) (list \"three\" 3 (if (> 1 2) \"never happens\" (repeat 2 (lambda () (fd 1)))))))"
+     "[a b] {c} a'b (λ x)")))
+
+;; The same data with every alias turned into its canonical name, for programs that bind none of them.
+(define alias-names
+  '((fd . forward) (bk . backward) (rt . turn-right) (right . turn-right) (lt . turn-left) (left . turn-left)
+    (pu . pen-up) (pd . pen-down)))
+(define (canonical form)
+  (cond ((and (pair? form) (assq (car form) alias-names))
+         => (lambda (alias) (cons (cdr alias) (canonical (cdr form)))))
+        ((pair? form) (cons (canonical (car form)) (canonical (cdr form))))
+        (else form)))
+
+(define (written value)
+  (let ((out (open-output-string)))
+    (write value out)
+    (get-output-string out)))
+(define (cyclic? code) (string-contains? code "#0#"))
+
+;; Every comment in the blocks, sorted out of their nesting.
+(define (all-comments node)
+  (cond ((and (pair? node) (eq? (car node) 'comment) (pair? (cdr node)) (string? (cadr node))) (list (cadr node)))
+        ((pair? node) (append (all-comments (car node)) (all-comments (cdr node))))
+        (else '())))
+
+(for-each
+ (lambda (code)
+   (let* ((blocks (scheme-string->blocks code))
+          (again (blocks->scheme-string blocks)))
+     (check (string-append "loads: " code) #t (list? blocks))
+     (check (string-append "blocks survive: " again) blocks (scheme-string->blocks again))
+     (check (string-append "code settles: " code) again (blocks->scheme-string (scheme-string->blocks again)))
+     (if (cyclic? code)
+         (check "same cyclic data" (written (read-all code)) (written (read-all again)))
+         (check (string-append "same data: " code) (canonical (read-all code)) (canonical (read-all again))))
+     (for-each (lambda (row) (check "label" #t (string? (block-display-label (list-ref row 2) (car row) '()))))
+               (block-flatten blocks))
+     (for-each (lambda (row) (check "category" #t (symbol? (block-category (car (list-ref row 2))))))
+               (block-flatten blocks))))
+ corpus)
+
+(for-each
+ (lambda (starter)
+   (let ((blocks (list-ref starter 2)))
+     (check (car starter) blocks (scheme-string->blocks (blocks->scheme-string blocks)))))
+ starters)
+(for-each
+ (lambda (category)
+   (for-each
+    (lambda (type)
+      (let ((blocks (list (block-default-node type))))
+        (check "default survives" blocks (scheme-string->blocks (blocks->scheme-string blocks)))))
+    (list-ref category 3)))
+ categories)
+
+(define numbers
+  '("one" "two" "three" "four" "five" "six" "seven" "eight" "nine" "ten" "eleven" "twelve" "thirteen" "fourteen"
+    "fifteen" "sixteen" "seventeen"))
+(let* ((code (let loop ((rest corpus)) (if (string-contains? (car rest) "; seventeen") (car rest) (loop (cdr rest)))))
+       (comments (all-comments (scheme-string->blocks code))))
+  (check "comment count" (length numbers) (length comments))
+  (for-each
+   (lambda (word)
+     (check word #t (let loop ((rest comments))
+                      (and (pair? rest) (or (string-contains? (car rest) word) (loop (cdr rest)))))))
+   numbers))
+
+;; Editing cannot let a comment swallow code.
+(check "comment lines" ";a\n;(clear)\n(pen-up)\n" (blocks->scheme-string '((comment "a\n(clear)") (pen-up))))
+(check "comment last in a body" "(repeat 2 (lambda ()\n  (clear)\n  ; x\n  ))\n"
+       (blocks->scheme-string '((repeat 2 ((clear) (comment " x"))))))
+(check "comment alone in a branch" '((if a ((comment "x")) ()))
+       (scheme-string->blocks (blocks->scheme-string '((if a ((comment "x")) ())))))
+
+;;; Layout
+(for-each
+ (lambda (code) (check "layout" code (blocks->scheme-string (scheme-string->blocks code))))
+ '("; hi\n(define step 0)\n(forward (* step 4))\n(for-each display '(a b))\n"
+   "(define (bit x)\n  (if x 1 0))\n"
+   "(when (> step 10)\n  (color \"teal\")\n  (set! step 0))\n"
+   "(cond\n  ((= x 1)\n    (forward 1))\n  (else\n    #f))\n"
+   "(if x\n  (begin\n    ; why\n    (forward 1))\n  2)\n"
+   "(display \"a long line of text that goes on and on\"\n  \"another long line of text that goes on and on\")\n"
+   "(begin\n  (clear)\n  (home))\n"))
+
+;;; Mistakes: (line column part-of-message)
+(for-each
+ (lambda (case)
+   (let ((error (scheme-string->blocks (car case))))
+     (check (string-append "is an error: " (car case)) #t (blocks-error? error))
+     (check (car case) (cdr case)
+            (list (blocks-error-line error) (blocks-error-column error)))
+     (check "message" #t (> (string-length (blocks-error-message error)) 10))))
+ '(("(" 1 1)
+   (")" 1 1)
+   ("(fd 10" 1 1)
+   ("(fd 10))" 1 8)
+   ("(clear)\n  (fd (+ 1 2)\n(rt 90)\n" 2 3)
+   ("(repeat 4 (lambda ()\n  (fd 10)\n  (rt 90))" 1 1)
+   ("(repeat 4\n  (lambda ()\n    (fd 10)\n" 2 3)
+   ("(clear)\n(fd 10))\n(rt 90)" 2 8)
+   ("; ( (\n\"(\" #\\( #| ( |#\n )" 3 2)
+   ("#(1 2" 1 2)
+   ("(say \"hi)\n" 1 6)
+   ("(a |b)" 1 4)
+   ("\n #| x" 2 2)
+   ("(a #;)" 1 4)
+   ("(a ')" 1 4)
+   ("'" 1 1)
+   ("( . a)" 1 3)
+   ("(a . )" 1 4)
+   ("(a . b c)" 1 4)
+   ("#(a . b)" 1 5)
+   ("." 1 1)
+   ("(a\n #wat)" 2 2)
+   ("#\\nope" 1 1)
+   ("#u8(1 256)" 1 4)
+   ("#0#" 1 1)
+   ("#0=#0#" 1 1)
+   ("(#0=a #0=b)" 1 7)
+   ("\"\\q\"" 1 1)))
+
+(define (nest n open close)
+  (let loop ((n n) (text "x")) (if (= n 0) text (loop (- n 1) (string-append open text close)))))
+(define (settles? code)
+  (let ((blocks (scheme-string->blocks code)))
+    (and (not (blocks-error? blocks)) (equal? blocks (scheme-string->blocks (blocks->scheme-string blocks))))))
+;; Scheme's own reader stops at the same depth.
+(check "deep" #t (settles? (nest 199 "(" ")")))
+(check "deep functions" #t (settles? (nest 90 "(repeat 2 (lambda () " "))")))
+(check "deep choices" #t (settles? (nest 190 "(if a b " ")")))
+(check "deep quotes" #t (settles? (nest 199 "'" "")))
+(check "too deep" #t (blocks-error? (scheme-string->blocks (nest 1000 "(" ")"))))
+(check "too deep and open" #t (blocks-error? (scheme-string->blocks (nest 1000 "(" ""))))
+(let* ((code (apply string-append (make-list 1500 "(repeat 2 (lambda ()\n  (forward 1)))\n")))
+       (blocks (scheme-string->blocks code)))
+  (check "long" 1500 (length blocks))
+  (check "long code" #t (string=? code (blocks->scheme-string blocks))))
+
+;;; Editing what was loaded
+(define loaded
+  (scheme-string->blocks
+   "(define (f x) (fd x) (rt 90))\n(cond (a (clear)) (else (pu) (pd)))\n(begin (home))\n(if a (clear) (begin 1 2))\n(f (g 1))"))
+(check "flatten loaded"
+       '((0) (0 0 0) (0 0 1) (1) (1 0 0) (1 1 0) (1 1 1) (2) (2 0 0) (3) (3 0 0) (3 1 0) (3 1 1) (4))
+       (map car (block-flatten loaded)))
+(check "insert in a function" '(define-function (form f x) ((clear) (forward x) (turn-right 90)))
+       (car (blocks-insert loaded '(0 0 0) '(clear))))
+(check "insert in else" '(cond a ((clear)) else ((pen-up) (dot 2) (pen-down)))
+       (cadr (blocks-insert loaded '(1 1 1) '(dot 2))))
+(check "delete in begin" '(begin ()) (list-ref (blocks-delete loaded '(2 0 0)) 2))
+(check "move up in a branch" '(if a ((clear)) ((value 2) (value 1)))
+       (list-ref (blocks-move-up loaded '(3 1 1)) 3))
+(check "move between bodies"
+       '((define-function (form f x) ((turn-right 90))) (cond a ((clear) (forward x)) else ((pen-up) (pen-down))))
+       (let ((moved (blocks-move-to loaded '(0 0 0) '(1 0 1)))) (list (car moved) (cadr moved))))
+(check "move into itself" loaded (blocks-move-to loaded '(1) '(1 1 0)))
+(check "no such body" loaded (blocks-insert loaded '(4 0 0) '(clear)))
+(check "no body before the first" loaded (blocks-insert loaded '(3 -1 0) '(clear)))
+(check "tweak in a function" '((define-function (form f) ((forward 70))))
+       (blocks-tweak-param (scheme-string->blocks "(define (f) (fd 60))") '(0 0 0) 1))
+(for-each
+ (lambda (code)
+   (check "an expression is not tweaked away" (scheme-string->blocks code)
+          (blocks-tweak-param (scheme-string->blocks code) 0 1)))
+ '("(color (pick 1))" "(color name)" "(fd (* 2 3))" "(f 1)" "(if a b)" "; x" "x"))
+(check "loaded labels"
+       '("define (f x)" "cond" "begin" "if a" "(f (g 1))" "forward (* 2 x)" "say hi" "set! x 2" "; hey" "x" "when (> x 1)")
+       (map block-label
+            (append loaded (scheme-string->blocks "(fd (* 2 x)) (say \"hi\") (set! x 2) ; hey\nx (when (> x 1) (clear))"))))
+
 ;; Programs run between frames: each update checks the previous starter and queues the next.
 (define (result key) (cdr (assq key (qb/sandbox-result))))
 
@@ -384,13 +683,17 @@
   (check (string-append name " error") "" (result 'error))
   (check (string-append name " ok") #t (result 'ok?))
   (check (string-append name " cut short") '(#f #f) (list (result 'truncated-draw?) (result 'truncated-audio?)))
-  (check (string-append name " draws") (and (member name '("Square" "Rainbow Star" "Spiral")) #t)
+  (check (string-append name " draws") (and (member name '("Square" "Rainbow Star" "Spiral" "Rainbow Flower")) #t)
          (pair? (qb/sandbox-turtle-ops)))
   (if (string=? name "Logic Gate")
       (check "logic gates" '((0 "INPUT" #t) (1 "INPUT" #f) (2 "XOR" #t) (3 "LED" #t))
              (map (lambda (g) (list (car g) (cadr g) (list-ref g 4))) (qb/sandbox-logic-state)))))
 
-(define waiting starters)
+;; Some programs that began as code run too.
+(define waiting
+  (append starters
+          (map (lambda (name) (list name "" (scheme-string->blocks (cdr (assoc name scheme-starters)))))
+               '("Rainbow Flower" "Truth Table" "Half Adder"))))
 (define running #f)
 
 (define (km-update dt)
