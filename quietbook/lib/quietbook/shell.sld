@@ -35,7 +35,7 @@
                   room-play-update! room-play-draw room-play-state-summary no-typing)
        (make-room 'blocks "Blocks" 'accent-sky
                   room-blocks-update! room-blocks-draw room-blocks-state-summary '(() 0 #f))
-       (make-room 'scheme "Scheme" 'accent-plum
+       (make-room 'scheme "Code" 'accent-plum
                   room-scheme-update! room-scheme-draw room-scheme-state-summary no-typing)
        (make-room 'logic "Logic" 'accent-teal
                   room-logic-update! room-logic-draw room-logic-state-summary '(() 0 (0 0 0 0 #f #f 0)))

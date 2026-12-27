@@ -88,6 +88,14 @@ cc_test(
     ]
 ]
 
+# Another spelling of --room scheme.
+quietbook_smoke_test(
+    name = "smoke_code",
+    expected_dron_substrings = [":room \"scheme\""],
+    frames = 15,
+    room = "code",
+)
+
 quietbook_smoke_test(
     name = "smoke_littles",
     expected_dron_substrings = [

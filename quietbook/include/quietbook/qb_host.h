@@ -51,7 +51,7 @@ typedef struct {
     bool        headless; /* no sound, speech, or printing */
     bool        kiosk;
     bool        littles;
-    const char* initial_room; /* art, music, play, blocks, scheme, logic, or write; null means art */
+    const char* initial_room; /* art, music, play, blocks, scheme (or code), logic, or write; null means art */
     const char* data_dir;     /* null means $QUIETBOOK_DATA_DIR_STATE, then $HOME/.local/share/quietbook */
     const char* usb_pack_dir; /* null means $QUIETBOOK_USB_PACK_DIR, then /run/quietbook-usb */
 } QbHostConfig;
