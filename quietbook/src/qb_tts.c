@@ -244,10 +244,7 @@ bool qb_tts_speak(QbTts* tts, const char* text) {
     if (tts->backend == QB_TTS_BACKEND_NONE)
         return false;
 
-    /* Cut off the last utterance; qb_tts_poll collects it once it exits. */
-    qb_tts_poll(tts);
-    signal_speech(tts, SIGTERM);
-    memset(tts->pids, 0, sizeof(tts->pids));
+    qb_tts_stop(tts);
 
     if (tts->backend == QB_TTS_BACKEND_PIPER)
         return speak_with_piper(tts, clean);
@@ -260,6 +257,22 @@ bool qb_tts_speak(QbTts* tts, const char* text) {
         tts->pids[0]       = spawn(argv, -1, -1);
     }
     return tts->pids[0] > 0;
+}
+
+bool qb_tts_speaking(const QbTts* tts) {
+    for (int i = 0; tts && i < MAX_PIDS; ++i) {
+        if (tts->pids[i] > 0)
+            return true;
+    }
+    return false;
+}
+
+void qb_tts_stop(QbTts* tts) {
+    if (!tts)
+        return;
+    qb_tts_poll(tts);
+    signal_speech(tts, SIGTERM);
+    memset(tts->pids, 0, sizeof(tts->pids)); /* a later poll collects them once they exit */
 }
 
 void qb_tts_poll(QbTts* tts) {

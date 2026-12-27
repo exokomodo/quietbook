@@ -37,6 +37,12 @@ bool qb_tts_sanitize_text(const char* in, char* out, size_t out_cap);
  * Returns false if there is nothing to say or nothing to say it with. */
 bool qb_tts_speak(QbTts* tts, const char* text);
 
+/* True until every process of the last utterance has ended and qb_tts_poll has collected it. Never true headless. */
+bool qb_tts_speaking(const QbTts* tts);
+
+/* Cuts off whatever is being spoken. */
+void qb_tts_stop(QbTts* tts);
+
 /* Collects finished children; call once per frame. It reaps every child of this process, so any other
  * code that forks must collect its own children before returning. */
 void qb_tts_poll(QbTts* tts);

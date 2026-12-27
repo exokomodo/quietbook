@@ -13,16 +13,19 @@
 #include <summa/color/color.h>
 #include <summa/scheme/scheme.h>
 
-static constexpr uint64_t MAX_STEPS =
+static constexpr uint64_t MAX_EVENTS =
     3'000'000u; /* evaluator events per eval; at most about a second in a release build */
 static constexpr size_t MAX_NATIVES = 40u;
-static constexpr size_t MAX_GATES   = 128u;     /* the kernel's own limit */
-static constexpr double MAX_MOVE    = 2000.0;   /* per command, and the largest radius */
-static constexpr double MAX_COORD   = 100000.0; /* keeps every coordinate exact enough for a float */
-static constexpr double HEADING_UP  = -90.0;
-static constexpr float  PEN_WIDTH   = 3.0f;
-static constexpr float  VOLUME      = 0.7f;
-static constexpr double PI          = 3.14159265358979323846;
+static constexpr size_t MAX_FORMS   = 4096u; /* nested; the evaluator gives up at about 2000 */
+/* Drawn before the program, during its trace, and after its trace is full. See kid_clear. */
+static constexpr size_t MAX_KEPT_DRAW = 2u * QB_SANDBOX_MAX_DRAW_OPS + QB_SANDBOX_MAX_STEPS;
+static constexpr size_t MAX_GATES     = 128u;     /* the kernel's own limit */
+static constexpr double MAX_MOVE      = 2000.0;   /* per command, and the largest radius */
+static constexpr double MAX_COORD     = 100000.0; /* keeps every coordinate exact enough for a float */
+static constexpr double HEADING_UP    = -90.0;
+static constexpr float  PEN_WIDTH     = 3.0f;
+static constexpr float  VOLUME        = 0.7f;
+static constexpr double PI            = 3.14159265358979323846;
 
 typedef struct {
     const char* name;
@@ -57,21 +60,29 @@ typedef struct {
 struct QbSandbox {
     KmEngine               engine;
     KmCartridge*           cart;
-    SummaSchemeEnvironment env; /* the cartridge's global environment; the cartridge owns it */
+    SummaSchemeEnvironment env;   /* the cartridge's global environment; the cartridge owns it */
+    SummaSchemeSourceTable spans; /* where each form of the last program is */
     SimplogicKernelState*  gates;
     NativeSlot             slots[MAX_NATIVES];
 
     SummaColorRgba8       pen;
+    size_t                draw_first; /* draw[draw_first..draw_count) is on the page; earlier ones were cleared */
     size_t                draw_count;
+    size_t                draw_before; /* draw_count when the last program began */
     size_t                audio_count;
     size_t                gate_count;
     size_t                logic_ops; /* this eval */
-    uint64_t              steps;     /* this eval */
+    uint64_t              events;    /* this eval */
     int64_t               ticks;     /* since the last gate-reset! */
     QbSandboxStatus       status;
-    QbTurtleOp            draw[QB_SANDBOX_MAX_DRAW_OPS];
+    size_t                step_count;
+    size_t                form_count; /* forms being evaluated now */
+    QbTurtleOp            draw[MAX_KEPT_DRAW];
     QbSandboxAudioOp      audio[QB_SANDBOX_MAX_AUDIO_OPS];
     QbSandboxGateSnapshot snapshots[MAX_GATES];
+    QbSandboxStep         trace[QB_SANDBOX_MAX_STEPS];
+    size_t                trace_draw_first[QB_SANDBOX_MAX_STEPS]; /* draw_first after each step */
+    SummaSchemeSourceSpan forms[MAX_FORMS]; /* outermost first; start_line is 0 for a form with no span */
 };
 
 /* ── Arguments ───────────────────────────────────────────────────────────── */
@@ -134,7 +145,7 @@ static bool gate_id(const KmHostValue* v, int32_t* out) {
 /* ── Turtle ──────────────────────────────────────────────────────────────── */
 
 static void draw(QbSandbox* sb, QbTurtleOpKind kind, double x1, double y1, double radius) {
-    if (sb->draw_count == QB_SANDBOX_MAX_DRAW_OPS) {
+    if (sb->draw_count - sb->draw_first == QB_SANDBOX_MAX_DRAW_OPS) {
         sb->status.truncated_draw = true;
         return;
     }
@@ -237,9 +248,14 @@ static bool kid_circle(const Call* c) {
     return stamp(c, QB_TURTLE_CIRCLE);
 }
 
+/* What was drawn stays in the buffer, so that playback can show it until this step. Each traced step draws at most
+ * one op. Once the trace is full, nothing can ask for the ops after it, so those are dropped. */
 static bool kid_clear(const Call* c) {
-    c->sb->draw_count            = 0u;
-    c->sb->status.truncated_draw = false;
+    QbSandbox* const sb = c->sb;
+    if (sb->status.truncated_trace)
+        sb->draw_count = sb->trace[QB_SANDBOX_MAX_STEPS - 1u].draw_end;
+    sb->draw_first            = sb->draw_count;
+    sb->status.truncated_draw = false;
     return true;
 }
 
@@ -558,12 +574,114 @@ static const char* const BLOCKED[] = {
     "with-output-to-file",
 };
 
+/* ── The trace ───────────────────────────────────────────────────────────── */
+
+/* Adds a step that has made nothing yet, or returns null if the trace is full. */
+static QbSandboxStep* add_step(QbSandbox* sb, const SummaSchemeSourceSpan* span) {
+    if (sb->step_count == QB_SANDBOX_MAX_STEPS) {
+        sb->status.truncated_trace = true;
+        return nullptr;
+    }
+    sb->trace_draw_first[sb->step_count] = sb->draw_first;
+
+    QbSandboxStep* const step = &sb->trace[sb->step_count++];
+
+    step->has_span   = span->start_line > 0u;
+    step->start_line = span->start_line;
+    step->start_col  = span->start_col;
+    step->end_line   = span->end_line;
+    step->end_col    = span->end_col;
+    step->draw_start = step->draw_end = sb->draw_count;
+    step->audio_start = step->audio_end = sb->audio_count;
+    step->logic_start = step->logic_end = sb->logic_ops;
+    return step;
+}
+
+/* The innermost form that is in this program's text. The call itself may be in the prelude, or in a procedure that
+ * an earlier program defined. */
+static const SummaSchemeSourceSpan* current_span(const QbSandbox* sb) {
+    static const SummaSchemeSourceSpan none = {};
+    for (size_t i = sb->form_count; i > 0u; --i) {
+        if (sb->forms[i - 1u].start_line > 0u)
+            return &sb->forms[i - 1u];
+    }
+    return &none;
+}
+
+/* The first word of a form such as (define x 1), or an empty string. */
+static const char* head_of(const SummaSchemeValue* form) {
+    if (form->type != SummaSchemePairType || !form->value.pair || form->value.pair->car.type != SummaSchemeSymbolType)
+        return "";
+    return form->value.pair->car.value.symbol.value->value;
+}
+
+static bool is_step_form(const SummaSchemeValue* form) {
+    static const char* const names[] = {"define", "set!", "if", "cond", "case", "when", "unless"};
+    const char* const        head    = head_of(form);
+    for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); ++i) {
+        if (strcmp(head, names[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
+/* The evaluator reports no form for a definition at the start of a procedure's body, so this looks for them.
+ * ponytail: it misses those at the start of a let body, until Summa reports them. */
+static void trace_inner_defines(QbSandbox* sb, const SummaSchemeDebugContext* dbg) {
+    SummaSchemeDebugFrame frame = {};
+    if (summa_scheme_debug_get_stack(dbg, &frame, 1u) == 0u || !frame.proc || !frame.proc->body)
+        return;
+    const SummaList body = frame.proc->body;
+    for (size_t i = 0u; i < body->length && strcmp(head_of(&body->value[i]), "define") == 0; ++i) {
+        SummaSchemeSourceSpan span = {};
+        if (summa_scheme_source_table_get(sb->spans, body->value[i].value.pair, &span))
+            (void)add_step(sb, &span);
+    }
+}
+
+static void on_event(SummaSchemeDebugContext* dbg, const SummaSchemeDebugEvent* event, void* userdata) {
+    QbSandbox* const sb = userdata;
+    if (++sb->events > MAX_EVENTS)
+        summa_scheme_debug_request_abort(dbg);
+    switch (event->kind) {
+    case SUMMA_SCHEME_DBG_BEFORE_FORM:
+        sb->form_count = event->depth < MAX_FORMS ? event->depth + 1u : MAX_FORMS;
+        if (event->depth < MAX_FORMS)
+            sb->forms[event->depth] = event->has_span ? event->span : (SummaSchemeSourceSpan){};
+        /* The prelude has no spans, and neither do procedures from an earlier program. */
+        if (event->has_span && is_step_form(event->form))
+            (void)add_step(sb, &event->span);
+        break;
+    case SUMMA_SCHEME_DBG_AFTER_FORM:
+        sb->form_count = event->depth < MAX_FORMS ? event->depth : MAX_FORMS;
+        break;
+    case SUMMA_SCHEME_DBG_CALL:
+    case SUMMA_SCHEME_DBG_TAIL_CALL:
+        trace_inner_defines(sb, dbg);
+        break;
+    default:
+        break;
+    }
+}
+
+/* ── Setting up the interpreter ──────────────────────────────────────────── */
+
 static bool
 call_native(size_t argc, const KmHostValue* argv, KmHostValue* out, char* err_buf, size_t err_cap, void* userdata) {
     const NativeSlot* const slot = userdata;
     const KidNative* const  def  = slot->def;
-    const Call call = {.sb = slot->sb, .argc = argc, .argv = argv, .out = out, .err = err_buf, .err_cap = err_cap};
-    if (argc >= def->min_args && argc <= def->max_args && def->fn(&call))
+    QbSandbox* const        sb   = slot->sb;
+    const Call call = {.sb = sb, .argc = argc, .argv = argv, .out = out, .err = err_buf, .err_cap = err_cap};
+
+    QbSandboxStep* const step = add_step(sb, current_span(sb));
+    const bool           ok   = argc >= def->min_args && argc <= def->max_args && def->fn(&call);
+    if (step) {
+        step->draw_end                            = sb->draw_count;
+        step->audio_end                           = sb->audio_count;
+        step->logic_end                           = sb->logic_ops;
+        sb->trace_draw_first[sb->step_count - 1u] = sb->draw_first;
+    }
+    if (ok)
         return true;
     return err_buf[0] != '\0' ? false : fail(&call, "Try it like this: %s", def->usage);
 }
@@ -658,6 +776,7 @@ void qb_sandbox_destroy(QbSandbox* sb) {
     if (!sb)
         return;
     km_cartridge_destroy(sb->cart);
+    summa_scheme_source_table_free(sb->spans);
     simplogic_kernel_vtable()->destroy(sb->gates);
     km_engine_free(&sb->engine);
     free(sb);
@@ -667,17 +786,13 @@ bool qb_sandbox_reset(QbSandbox* sb) {
     if (!sb || !reset_cart(sb) || !reset_gates(sb))
         return false;
     sb->pen         = INK;
+    sb->draw_first  = 0u;
     sb->draw_count  = 0u;
+    sb->draw_before = 0u;
     sb->audio_count = 0u;
+    sb->step_count  = 0u;
     sb->status      = (QbSandboxStatus){.ok = true, .turtle_heading_deg = HEADING_UP, .pen_down = true};
     return true;
-}
-
-static void
-count_step(SummaSchemeDebugContext* dbg, [[maybe_unused]] const SummaSchemeDebugEvent* event, void* userdata) {
-    QbSandbox* const sb = userdata;
-    if (++sb->steps > MAX_STEPS)
-        summa_scheme_debug_request_abort(dbg);
 }
 
 /* Reads back what a program printed; what does not fit is dropped. */
@@ -702,19 +817,29 @@ bool qb_sandbox_eval(QbSandbox* sb, const char* source, bool clear_audio_first) 
     st->stderr_text[0]        = '\0';
     st->error_text[0]         = '\0';
     sb->logic_ops             = 0u;
-    sb->steps                 = 0u;
+    sb->events                = 0u;
+    sb->step_count            = 0u;
+    sb->form_count            = 0u;
+    st->truncated_trace       = false;
+    /* The last program's steps are gone, so nothing can ask for what it cleared. */
+    sb->draw_count -= sb->draw_first;
+    memmove(sb->draw, sb->draw + sb->draw_first, sb->draw_count * sizeof(sb->draw[0]));
+    sb->draw_first  = 0u;
+    sb->draw_before = sb->draw_count;
 
     /* km_cartridge_eval_capture cannot stop a program that never ends, so this does the same work through the
      * evaluator's debugger, whose events can.
      * ponytail: one huge native call, such as (make-string 1000000000), is a single event and is not bounded;
      * run the sandbox in its own process if kids run into that. */
-    SummaSchemeDebugContext* const dbg = source ? summa_scheme_debug_context_make(nullptr) : nullptr;
+    summa_scheme_source_table_free(sb->spans);
+    sb->spans                          = summa_scheme_source_table_make();
+    SummaSchemeDebugContext* const dbg = source && sb->spans ? summa_scheme_debug_context_make(sb->spans) : nullptr;
     if (!dbg) {
         snprintf(
             st->error_text, sizeof(st->error_text), "%s", source ? "Out of memory" : "There is no program to run");
         return false;
     }
-    summa_scheme_debug_set_event_callback(dbg, count_step, sb);
+    summa_scheme_debug_set_event_callback(dbg, on_event, sb);
 
     FILE* const out_file = tmpfile();
     FILE* const err_file = tmpfile();
@@ -749,8 +874,22 @@ const QbSandboxStatus* qb_sandbox_status(const QbSandbox* sb) {
 
 const QbTurtleOp* qb_sandbox_turtle_ops(const QbSandbox* sb, size_t* out_count) {
     if (out_count)
-        *out_count = sb ? sb->draw_count : 0u;
-    return sb ? sb->draw : nullptr;
+        *out_count = sb ? sb->draw_count - sb->draw_first : 0u;
+    return sb ? sb->draw + sb->draw_first : nullptr;
+}
+
+const QbTurtleOp* qb_sandbox_turtle_ops_at(const QbSandbox* sb, size_t steps, size_t* out_count) {
+    const size_t n     = sb && steps > sb->step_count ? sb->step_count : steps;
+    const size_t first = sb && n > 0u ? sb->trace_draw_first[n - 1u] : 0u;
+    if (out_count)
+        *out_count = !sb ? 0u : n > 0u ? sb->trace[n - 1u].draw_end - first : sb->draw_before;
+    return sb ? sb->draw + first : nullptr;
+}
+
+const QbSandboxStep* qb_sandbox_steps(const QbSandbox* sb, size_t* out_count) {
+    if (out_count)
+        *out_count = sb ? sb->step_count : 0u;
+    return sb ? sb->trace : nullptr;
 }
 
 const QbSandboxAudioOp* qb_sandbox_audio_ops(const QbSandbox* sb, size_t* out_count) {
