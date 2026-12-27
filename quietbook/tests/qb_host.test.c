@@ -70,6 +70,11 @@ static void test_libraries_are_registered(void) {
         expect(host, "(begin (import (summa path)) (procedure? path-join-safe))", "#t");
         expect(host, "(and (procedure? simplogic/draw-canvas!) (procedure? simplogic/draw-waveform!))", "#t");
         expect(host, "(fuzzy-levenshtein \"dino\" \"dno\")", "1");
+        expect(host, "(begin (import (quietbook words)) (procedure? near-words))", "#t");
+        expect(host, "(near-words \"dgo\" '((\"cat\") (\"dog\" . 1) 7 (\"dgo\")) 1)", "((0 \"dgo\") (1 \"dog\" . 1))");
+        expect(host, "(near-words \"dgo\" 5 1)", "()");
+        expect(host, "(guard (e (#t 'refused)) (near-words 'dgo '() 1))", "refused");
+        expect(host, "(guard (e (#t 'refused)) (near-words \"dgo\" '() -1))", "refused");
     }
 }
 

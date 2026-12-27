@@ -1,5 +1,5 @@
 ;;; (quietbook room-play) — type a word, a sum, or a number pattern, spelled any old way, and see it drawn.
-;;; Reading a line gives an alist, always with a `kind`. A picture is a symbol, one of the names in `drawings`.
+;;; Reading a line gives an alist, always with a `kind`. A picture is a symbol, one of `play-pictures`.
 ;;;   ((kind . empty))
 ;;;   ((kind . word) (word . "dino") (picture . dino)), or kind `color` for a paint splash
 ;;;   ((kind . math) (value . 6) (expr . "2 * 3") (icon . star) (grid . (2 . 3)) (noun . "stars") (items 2 * 3))
@@ -7,11 +7,12 @@
 ;;;   ((kind . pattern) (numbers 2 4 6 8) (step . 2) (next 10 12 14))
 ;;;   ((kind . sentence) (text . "the dog") (pictures dog) (close)), or with no pictures, up to three (word . picture) in `close`
 (define-library (quietbook room-play)
-  (export room-play-init room-play-update! room-play-draw room-play-state-summary room-play-tips room-play-merge-custom-words!
-          room-play-input room-play-result room-play-recent
-          play-pictures play-evaluate-input play-detect-pattern play-normalize-math play-spoken-text play-caption)
-  (import (scheme base) (scheme char) (scheme inexact) (summa color) (summa expr) (summa fuzzy)
-          (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook play-words))
+  (export room-play-init room-play-update! room-play-draw room-play-state-summary room-play-merge-custom-words!
+          room-play-tips room-play-open! room-play-suggestions room-play-input room-play-result room-play-recent
+          play-evaluate-input play-detect-pattern play-normalize-math play-spoken-text play-caption)
+  (import (scheme base) (scheme char) (scheme inexact) (summa expr)
+          (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook play-pictures)
+          (quietbook play-words) (quietbook words))
   (begin
     (define strip-height 40)
     (define box-top 72)
@@ -32,94 +33,7 @@
           ""
           (apply string-append (car strings) (map (lambda (s) (string-append between s)) (cdr strings)))))
 
-    ;;; Pictures
-
-    (define colors
-      (map (lambda (entry)
-             (cons (car entry) (map (lambda (n) (exact (round (* 255 n)))) (color-parse (cadr entry)))))
-           '((red "#b8504a") (blue "#5b82a3") (green "#6b8e78") (yellow "#e0bc6a") (purple "#7d6a8f")
-             (teal "#3d6b66") (orange "#d08158") (pink "#d99aa0")
-             (paper "#f6f1e7") (white "#fffdf8") (ink "#2b2723") (brown "#82603f") (tan "#c9a06c") (gray "#9c9388")
-             (sky "#8fb4cc") (leaf "#557a66") (cream "#ebdcb4") (mist "#bccbd2"))))
-
     (define radians (/ (acos -1.0) 180))
-    (define (around count start radius) ; points on a circle
-      (let loop ((n 0) (points '()))
-        (if (= n count)
-            (reverse points)
-            (let ((angle (* radians (+ start (* n (/ 360 count))))))
-              (loop (+ n 1) (cons (list (* radius (cos angle)) (* radius (sin angle))) points))))))
-
-    ;; Each shape is (circle x y radius color), (rect x y w h color), (triangle x y x y x y color), or
-    ;; (line x y x y thickness color), in a square from -50 to 50 that is `paper` underneath.
-    (define (splash name)
-      `((circle 0 0 27 ,name) (circle -20 -12 15 ,name) (circle 19 -14 17 ,name) (circle -17 16 16 ,name)
-        (circle 18 15 14 ,name) (circle 2 -28 9 ,name) (circle -42 -28 5 ,name) (circle 41 -36 6 ,name)
-        (circle 43 24 4 ,name) (circle -38 34 6 ,name) (circle 6 43 5 ,name)
-        (circle -12 -12 6 white) (circle -2 -17 3 white)))
-
-    (define drawings
-      `((sun ,@(map (lambda (in out) `(line ,@in ,@out 6 orange)) (around 8 0 33) (around 8 0 46))
-             (circle 0 0 27 yellow) (circle -9 -4 3 ink) (circle 9 -4 3 ink)
-             (line -7 8 0 11 2 ink) (line 0 11 7 8 2 ink))
-        (moon (circle 0 0 40 yellow) (circle 18 -10 33 paper) (circle 30 -26 3 yellow) (circle 20 4 2 yellow))
-        ;; Five overlapping triangles, each from a tip to the two inner corners beyond the middle.
-        (star ,@(map (lambda (tip a b) `(triangle ,@tip ,@a ,@b yellow))
-                     (around 5 270 46) (around 5 378 21) (around 5 522 21)))
-        (cat (triangle -34 -6 -32 -46 -4 -28 gray) (triangle 34 -6 32 -46 4 -28 gray)
-             (triangle -30 -20 -28 -38 -14 -28 pink) (triangle 30 -20 28 -38 14 -28 pink)
-             (circle 0 4 36 gray) (circle -14 -4 5 ink) (circle 14 -4 5 ink) (circle -13 -6 2 white)
-             (circle 15 -6 2 white) (triangle -5 9 5 9 0 15 pink) (line -8 17 0 22 2 ink) (line 0 22 8 17 2 ink)
-             (line -20 12 -46 7 2 ink) (line -20 17 -46 20 2 ink) (line 20 12 46 7 2 ink) (line 20 17 46 20 2 ink))
-        (dog (circle 0 0 34 tan) (circle -32 -14 12 brown) (circle 32 -14 12 brown) (rect -44 -14 24 28 brown)
-             (rect 20 -14 24 28 brown) (circle -32 14 12 brown) (circle 32 14 12 brown) (circle 0 16 18 cream)
-             (circle -11 -8 5 ink) (circle 11 -8 5 ink) (circle -10 -10 2 white) (circle 12 -10 2 white)
-             (circle 0 8 6 ink) (line 0 12 0 20 2 ink) (rect -4 21 8 5 pink) (circle 0 26 4 pink))
-        (dino (triangle -4 -2 -50 26 -6 30 green) (triangle -30 8 -20 0 -24 -10 orange)
-              (triangle -18 0 -6 -6 -14 -18 orange) (triangle -4 -6 8 -12 0 -26 orange)
-              (triangle 5 -14 13 -24 4 -36 orange)
-              (circle -2 14 22 green) (line 8 8 21 -28 17 green) (circle 22 -32 13 green) (rect 22 -36 20 15 green)
-              (circle 42 -28 7 green) (rect -17 26 11 20 green) (rect 4 26 11 20 green)
-              (circle -4 18 11 cream) (circle 23 -36 3 ink) (line 32 -25 45 -25 2 ink))
-        (rocket (triangle -13 24 13 24 0 48 orange) (triangle -7 24 7 24 0 38 yellow)
-                (triangle -14 2 -34 28 -14 24 red) (triangle 14 2 34 28 14 24 red)
-                (rect -15 -20 30 46 mist) (triangle -15 -20 15 -20 0 -48 red)
-                (circle 0 -4 9 blue) (circle 0 -4 6 white) (rect -15 16 30 4 red))
-        (tree (rect -7 10 14 38 brown) (circle -18 0 20 green) (circle 18 0 20 green) (circle 0 -20 24 green)
-              (circle 0 4 18 green) (circle -10 -16 4 leaf) (circle 12 -6 4 leaf) (circle -16 6 4 leaf))
-        (flower (line 0 0 0 48 5 leaf) (triangle 0 40 22 24 6 26 leaf) (triangle 0 44 -22 28 -6 30 leaf)
-                ,@(map (lambda (at) `(circle ,(car at) ,(- (cadr at) 16) 11 pink)) (around 6 30 18))
-                (circle 0 -16 11 yellow))
-        (house (rect 16 -42 9 24 brown) (rect -32 -8 64 52 cream) (triangle -44 -8 44 -8 0 -44 red)
-               (rect -8 14 16 30 brown) (circle 4 30 2 yellow) (rect -26 4 13 13 sky) (rect 13 4 13 13 sky))
-        (boat (rect -2 -46 4 58 brown) (triangle 5 -42 5 6 34 6 white) (triangle 5 -38 5 6 30 6 orange)
-              (triangle -5 -30 -5 6 -28 6 yellow)
-              (rect -26 12 52 20 red) (triangle -44 12 -26 12 -26 32 red) (triangle 44 12 26 12 26 32 red)
-              (line -48 38 -24 38 4 blue) (line -14 38 14 38 4 blue) (line 24 38 48 38 4 blue))
-        (rainbow ,@(map (lambda (radius color) `(circle 0 22 ,radius ,color))
-                        '(48 42 36 30 24 18) '(red orange yellow green blue purple))
-                 (circle 0 22 12 paper) (rect -50 22 100 49 paper)
-                 (circle -38 24 9 mist) (circle -27 22 11 mist) (circle -18 26 8 mist)
-                 (circle 38 24 9 mist) (circle 27 22 11 mist) (circle 18 26 8 mist))
-        (heart (circle -18 -14 21 red) (circle 18 -14 21 red) (triangle -36 -3 36 -3 0 42 red) (rect -18 -14 36 12 red)
-               (circle -22 -20 6 pink))
-        (music (circle -24 30 12 purple) (circle 22 22 12 purple) (rect -17 -32 5 62 purple) (rect 29 -40 5 62 purple)
-               (triangle -17 -32 34 -40 34 -26 purple) (triangle -17 -32 34 -26 -17 -18 purple))
-        (cloud (circle -24 8 18 mist) (circle 26 8 16 mist) (circle -6 -8 23 mist) (circle 14 -2 18 mist)
-               (rect -24 6 50 18 mist) (circle 0 12 14 mist))
-        (fish (triangle 16 0 46 -24 46 24 orange) (triangle -14 -18 14 -18 8 -36 orange) (circle -8 0 27 orange)
-              (triangle -14 0 10 0 6 14 yellow) (circle -21 -6 5 white) (circle -22 -6 3 ink)
-              (circle -44 -20 3 sky) (circle -40 -32 4 sky))
-        (bird (triangle 14 4 48 -8 40 16 blue) (circle 0 6 26 blue) (circle -17 -16 17 blue)
-              (triangle -31 -20 -31 -10 -48 -13 orange) (triangle -4 2 24 2 12 24 sky) (circle -21 -20 3 ink)
-              (line -4 30 -4 44 3 orange) (line 8 30 8 44 3 orange) (line -10 44 -2 44 3 orange) (line 2 44 10 44 3 orange))
-        (apple (circle -14 4 24 red) (circle 14 4 24 red) (circle -9 20 22 red) (circle 9 20 22 red) (line 0 -12 4 -34 5 brown)
-               (triangle 4 -24 28 -38 22 -20 leaf) (circle -20 -2 5 pink))
-        ,@(map (lambda (name) (cons name (splash name))) '(red blue green yellow purple teal orange pink))))
-
-    (define color-names '(red blue green yellow purple teal orange pink))
-
-    (define play-pictures (map car drawings))
 
     ;;; Forgiving words
 
@@ -140,25 +54,20 @@
 
     (define (two-words? text) (and (memv #\space (string->list text)) #t))
 
-    ;; How far `typed` is from `word`, or #f if that is too far to be a slip.
-    (define (slip typed word)
-      (let ((n (string-length typed)) (m (string-length word)))
-        (and (> n 2) (> m 2)
-             (<= (abs (- n m)) 2)
-             (or (not (= n m)) (same-length-slip? typed word))
-             (let ((distance (fuzzy-damerau typed word)))
-               (and (<= distance (if (< (min n m) 6) 1 2))
-                    (eq? (two-words? typed) (two-words? word)) ; red fish is not reddish
-                    distance)))))
+    ;; Whether `entry` can be what was meant by `typed`, which is as many slips from it as `near-words` allowed.
+    (define (slip? typed entry)
+      (let ((word (car entry)))
+        (and (> (string-length word) 2)
+             (or (not (= (string-length typed) (string-length word))) (same-length-slip? typed word))
+             (eq? (two-words? typed) (two-words? word))))) ; red fish is not reddish
 
+    ;; The closest entry to a misspelled word, or #f. Two slips are only allowed if both words have six letters or more.
     (define (closest typed words)
-      (let loop ((words words) (best #f) (best-distance 3))
-        (if (null? words)
-            best
-            (let ((distance (slip typed (caar words))))
-              (if (and distance (< distance best-distance))
-                  (loop (cdr words) (car words) distance)
-                  (loop (cdr words) best best-distance))))))
+      (let loop ((near (if (> (string-length typed) 2) (near-words typed words (if (< (string-length typed) 6) 1 2)) '())))
+        (and (pair? near)
+             (if (and (or (< (caar near) 2) (> (string-length (car (cdar near))) 5)) (slip? typed (cdar near)))
+                 (cdar near)
+                 (loop (cdr near))))))
 
     (define (without-ending word ending)
       (let ((n (- (string-length word) (string-length ending))))
@@ -180,21 +89,27 @@
                  (n 0))
         (if (null? words) '(("a" . 1) ("an" . 1)) (cons (cons (car words) n) (loop (cdr words) (+ n 1))))))
 
+    (define odd-singulars (map (lambda (entry) (cons (cdr entry) (car entry))) play-odd-plurals))
+
     ;; These take a lowercase word and return its (word . picture) entry, or #f. The picture is #f for a word that is
     ;; known to have none. Of equally close words the first wins, so family words and pictures come before those.
     (define (known-word typed vocab)
-      (define (known word) (and word (assoc word vocab)))
+      (define (known word) ; the same as `assoc`, but in half the time for a word that is not there
+        (let ((found (if word (near-words word vocab 0) '()))) (and (pair? found) (cdar found))))
       (or (known typed)
           (known (without-ending typed "s"))
           (known (without-ending typed "es"))
           (let ((stem (without-ending typed "ies"))) (and stem (known (string-append stem "y"))))
-          (let ((odd (keep (lambda (entry) (string=? (cdr entry) typed)) play-odd-plurals)))
-            (and (pair? odd) (known (caar odd))))))
+          (let ((odd (assoc typed odd-singulars))) (and odd (known (cdr odd))))))
     (define (match-word typed vocab)
       (let ((one (without-ending typed "s")))
         (or (known-word typed vocab)
             (and (not (assoc typed number-words)) ; three is not a tree
-                 (or (closest typed vocab) (and one (closest one vocab)))))))
+                 (let ((entry (or (closest typed vocab) (and one (closest one vocab)))))
+                   (and entry (or (not (two-words? typed)) (misspelled? typed vocab)) entry))))))
+    ;; Whether one of the words in a name is not a word itself. "The hat" is not a slip in "chef hat".
+    (define (misspelled? name vocab)
+      (pair? (keep (lambda (word) (not (or (known-word word vocab) (assoc word number-words)))) (split name #f))))
     (define (match-picture typed vocab) (let ((entry (match-word typed vocab))) (and entry (cdr entry) entry)))
 
     ;; The longest name of up to three words at the start of `backward`, which has its last word first, as
@@ -214,24 +129,13 @@
             (let* ((name (last-name backward vocab)) (picture (and name (cdar name))))
               (loop (list-tail backward (if name (cdr name) 1)) (if picture (cons picture pictures) pictures))))))
 
-    ;; Up to three words with different pictures to offer for `typed`, closest first. This reaches further than `slip`,
+    ;; Up to three words with different pictures to offer for `typed`, closest first. This reaches further than `slip?`,
     ;; since these are only offered.
     (define (close-words typed vocab)
-      (let* ((n (string-length typed))
-             (reach (min 3 (quotient n 2)))
-             (near (apply append
-                          (map (lambda (entry)
-                                 (if (and (cdr entry) (<= (abs (- n (string-length (car entry)))) reach))
-                                     (let ((distance (fuzzy-damerau typed (car entry))))
-                                       (if (<= distance reach) (list (cons distance entry)) '()))
-                                     '()))
-                               vocab))))
-        (let loop ((distance 0) (rest near) (found '()))
-          (cond ((or (= (length found) 3) (> distance reach)) (reverse found))
-                ((null? rest) (loop (+ distance 1) near found))
-                ((and (= (caar rest) distance) (not (memq (cdr (cdar rest)) (map cdr found))))
-                 (loop distance (cdr rest) (cons (cdar rest) found)))
-                (else (loop distance (cdr rest) found))))))
+      (let loop ((entries (map cdr (near-words typed vocab (min 3 (quotient (string-length typed) 2))))) (found '()))
+        (cond ((or (null? entries) (= (length found) 3)) (reverse found))
+              ((and (cdar entries) (not (memq (cdar entries) (map cdr found)))) (loop (cdr entries) (cons (car entries) found)))
+              (else (loop (cdr entries) found)))))
 
     ;;; Numbers
 
@@ -320,16 +224,17 @@
                 (else #f)))))
 
     (define (word->operator word vocab)
-      (let ((entry (or (assoc word operator-words)
-                       (and (not (known-word word vocab)) (closest word operator-words)))))
-        (and entry (cdr entry))))
+      (let ((entry (closest word operator-words)))
+        (cond ((assoc word operator-words) => cdr)
+              (else (and entry (not (known-word word vocab)) (cdr entry))))))
 
     ;; A noun is (picture one many), with how to write one of it and many. One with no picture has #f, and is written as
     ;; typed if it is not known. Of several known words the last is the thing, and the others stay around it: 3 red fish.
+    (define (entry->noun entry) (list (cdr entry) (car entry) (plural (car entry))))
     (define (read-noun words vocab)
       (let ((whole (match-word (join words " ") vocab)))
         (if whole
-            (list (cdr whole) (car whole) (plural (car whole)))
+            (entry->noun whole)
             (let loop ((after '()) (before (reverse words)))
               (if (null? before)
                   (list #f (join words " ") (join words " "))
@@ -361,12 +266,16 @@
                 (else
                  (let* ((after (if number (cdr rest) rest))
                         (words (span after plain?))
-                        (noun (and (pair? words) (read-noun words vocab))))
-                   (and (cond ((not number) (match-picture (join words " ") vocab))
+                        (thing? (or number (match-picture (join words " ") vocab)))
+                        (noun (cond (number (and (pair? words) (read-noun words vocab))) (thing? (entry->noun thing?)) (else #f))))
+                   (and (cond ((not number) thing?)
                               ;; "a big dog" is one dog, but "a cat in the hat" is a sentence.
                               ((and noun (member token '("a" "an")))
                                (or (match-picture (join words " ") vocab)
-                                   (let ((name (last-name (reverse words) vocab))) (and name (cdar name)))))
+                                   (let ((name (last-name (reverse words) vocab)))
+                                     (and name (cdar name)
+                                          (= 1 (length (keep (lambda (picture) (not (memq picture play-color-names)))
+                                                             (pictures-in words vocab))))))))
                               (else #t))
                         (loop (list-tail after (length words)) (cons (cons number noun) items)))))))))
 
@@ -455,7 +364,7 @@
     (define (play-evaluate-input text vocab)
       (let* ((line (string-downcase (trim text))) (word (known-word line vocab)))
         (define (show word entry)
-          `((kind . ,(if (memq (cdr entry) color-names) 'color 'word)) (word . ,word) (picture . ,(cdr entry))))
+          `((kind . ,(if (memq (cdr entry) play-color-names) 'color 'word)) (word . ,word) (picture . ,(cdr entry))))
         (cond ((string=? line "") '((kind . empty)))
               ((and word (cdr word)) (show line word)) ; as typed: stars, not star
               ((play-detect-pattern line))
@@ -523,8 +432,9 @@
 
     ;; `recent` is newest first, without repeats in a row. While Up and Down look through it, `recalled` is an index into
     ;; it and `draft` is what was being typed before. After Enter the line is `done?`, so typing starts a new one.
+    ;; `suggestions` are the (word . picture) entries on the start screen.
     (define-record-type <play>
-      (make-play input result vocab custom-count recent recalled draft done?)
+      (make-play input result vocab custom-count recent recalled draft done? suggestions)
       play?
       (input room-play-input set-input!)
       (result room-play-result set-result!)
@@ -533,9 +443,21 @@
       (recent room-play-recent set-recent!)
       (recalled recalled set-recalled!)
       (draft draft set-draft!)
-      (done? done? set-done!))
+      (done? done? set-done!)
+      (suggestions room-play-suggestions set-suggestions!))
 
-    (define (room-play-init) (make-play "" '((kind . empty)) play-vocabulary 0 '() #f "" #f))
+    (define (room-play-init) (make-play "" '((kind . empty)) play-vocabulary 0 '() #f "" #f '()))
+
+    (define things (keep (lambda (group) (not (memq (car group) play-color-names))) play-picture-words))
+
+    ;; Call this each time the room opens. The start screen then suggests three words that it did not suggest last time,
+    ;; from the seed the app started with.
+    (define (room-play-open! play)
+      (let loop ((left (keep (lambda (group) (not (assoc (cadr group) (room-play-suggestions play)))) things)) (found '()))
+        (if (= (length found) 3)
+            (set-suggestions! play found)
+            (let ((group (list-ref left (exact (floor (* (km/rand) (length left)))))))
+              (loop (keep (lambda (other) (not (eq? other group))) left) (cons (known-word (cadr group) (vocab play)) found))))))
 
     (define (show! play text)
       (let ((text (string-copy text 0 (min max-input (string-length text)))))
@@ -630,9 +552,11 @@
       (let* ((top (+ box-top box-height 24)) (height (- (caption-y) 36 top)))
         (list (/ (km/width) 2) (+ top (/ height 2)) (- (km/width) 80) height)))
 
-    ;; The close words to click under an unknown one, as (left top size word picture).
-    (define (close-cards play)
-      (let* ((words (or (field 'close (room-play-result play)) '()))
+    ;; The words to click, as (left top size word picture): close ones under an unknown word, or suggestions on the start
+    ;; screen.
+    (define (word-cards play)
+      (let* ((result (room-play-result play))
+             (words (if (eq? (field 'kind result) 'empty) (room-play-suggestions play) (or (field 'close result) '())))
              (area (result-area))
              (space (- (list-ref area 3) 130)) ; below the big word
              (size (max 1 (min 260 space (/ (list-ref area 2) 3))))
@@ -669,7 +593,7 @@
             (let ((cards (keep (lambda (card)
                                  (let ((right (- (car mouse) (car card))) (down (- (cadr mouse) (cadr card))))
                                    (and (<= 0 right) (< right (list-ref card 2)) (<= 0 down) (< down (list-ref card 2)))))
-                               (close-cards play))))
+                               (word-cards play))))
               (when (pair? cards)
                 (show! play (list-ref (car cards) 3))
                 (enter! play)))))))
@@ -687,21 +611,8 @@
 
     ;;; Drawing
 
-    (define (color name) (let ((entry (assq name colors))) (if entry (cdr entry) (qb-palette-color name))))
-
-    (define (draw-picture name x y size)
-      (let ((s (/ size 100.0)))
-        (define (px n) (+ x (* s n)))
-        (define (py n) (+ y (* s n)))
-        (for-each
-         (lambda (shape)
-           (let ((n (lambda (i) (list-ref shape i))))
-             (case (car shape)
-               ((circle) (apply km/circle (px (n 1)) (py (n 2)) (* s (n 3)) (color (n 4))))
-               ((rect) (apply km/rect (px (n 1)) (py (n 2)) (* s (n 3)) (* s (n 4)) (color (n 5))))
-               ((line) (apply km/line (px (n 1)) (py (n 2)) (px (n 3)) (py (n 4)) (max 1 (* s (n 5))) (color (n 6))))
-               (else (apply km/triangle (px (n 1)) (py (n 2)) (px (n 3)) (py (n 4)) (px (n 5)) (py (n 6)) (color (n 7)))))))
-         (field name drawings))))
+    (define (color name)
+      (let ((entry (assq name play-picture-colors))) (if entry (cdr entry) (qb-palette-color name))))
 
     ;; Centered on x and y, and shrunk if it is wider than `width`.
     (define (text-scale text scale width) (min scale (/ width (max 1 (- (* 6 (string-length text)) 1)))))
@@ -735,7 +646,7 @@
           (when (pair? icons)
             (let ((icon (car icons)) (cx (+ left (* cell (remainder n columns)))) (cy (+ top (* cell (quotient n columns)))))
               (if icon
-                  (draw-picture icon cx cy (* 0.85 cell))
+                  (draw-play-picture icon cx cy (* 0.85 cell))
                   (apply km/circle cx cy (* 0.36 cell) (color 'accent-sage))))
             (loop (cdr icons) (+ n 1))))))
 
@@ -813,6 +724,16 @@
                (draw-caption equation caption-y))
               (else (draw-text equation x y 9 width 'ink)))))
 
+    (define (draw-cards cards)
+      (for-each
+       (lambda (card)
+         (let* ((left (car card)) (top (cadr card)) (size (list-ref card 2)) (middle (+ left (/ size 2))))
+           (apply km/rect left top size size (color 'paper))
+           (apply km/rect-lines left top size size 2 (color 'panel-border))
+           (draw-play-picture (list-ref card 4) middle (+ top (* 0.43 size)) (* 0.7 size))
+           (draw-text (list-ref card 3) middle (+ top (* 0.9 size)) 3 (* 0.9 size) 'ink)))
+       cards))
+
     (define (draw-result play)
       (let* ((result (room-play-result play))
              (area (result-area))
@@ -823,33 +744,26 @@
              (caption-y (caption-y)))
         (case (field 'kind result)
           ((empty)
-           (draw-things '(star) 1 x (- y 60) 110 110)
-           (draw-text "Type a word, a sum, or a number pattern" x (+ y 30) 4 width 'muted-ink)
-           (draw-text "dino     2 + 3     2 x 3 stars     2 4 6 8" x (+ y 80) 3 width 'muted-ink))
+           (draw-text "Type a word, a sum, or a number pattern" x (+ (- y (/ height 2)) 40) 4 width 'muted-ink)
+           (draw-text "2 + 3     2 x 3 stars     2 4 6 8" x (+ (- y (/ height 2)) 86) 3 width 'muted-ink)
+           (draw-cards (word-cards play)))
           ((word color)
-           (draw-picture (field 'picture result) x y (min 420 height))
+           (draw-play-picture (field 'picture result) x y (min 420 height))
            (draw-caption (field 'word result) caption-y))
           ((math) (draw-math result x y width height caption-y))
           ((pattern)
            (draw-pattern result x y width)
            (draw-caption (string-append "next: " (join (map number->label (field 'next result)) ", ")) caption-y))
           (else
-           (let ((pictures (take (field 'pictures result) 5)) (cards (close-cards play)))
+           (let ((pictures (take (field 'pictures result) 5)) (cards (word-cards play)))
              (if (null? pictures)
                  (draw-text (field 'text result) x (if (null? cards) y (+ (- y (/ height 2)) 56)) 14 width 'ink)
                (let ((cell (min 300 height (/ width (length pictures)))))
                  (let loop ((rest pictures) (cx (- x (* cell (/ (- (length pictures) 1) 2)))))
                    (when (pair? rest)
-                     (draw-picture (car rest) cx y (* 0.85 cell))
+                     (draw-play-picture (car rest) cx y (* 0.85 cell))
                      (loop (cdr rest) (+ cx cell))))))
-             (for-each
-              (lambda (card)
-                (let* ((left (car card)) (top (cadr card)) (size (list-ref card 2)) (middle (+ left (/ size 2))))
-                  (apply km/rect left top size size (color 'paper))
-                  (apply km/rect-lines left top size size 2 (color 'panel-border))
-                  (draw-picture (list-ref card 4) middle (+ top (* 0.43 size)) (* 0.7 size))
-                  (draw-text (list-ref card 3) middle (+ top (* 0.9 size)) 3 (* 0.9 size) 'ink)))
-              cards)
+             (draw-cards cards)
              (draw-caption "Press Enter to hear it" caption-y))))))
 
     ;; Recent lines, newest first, from a little before the recalled one.

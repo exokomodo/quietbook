@@ -565,6 +565,91 @@ NATIVE(host_request_quit) {
     return true;
 }
 
+/* ── (quietbook words) ───────────────────────────────────────────────────── */
+
+typedef struct {
+    size_t                  distance;
+    const SummaSchemeValue* entry;
+} NearWord;
+
+/* One bit for each letter in the text. */
+static uint32_t letters_in(SummaString text) {
+    uint32_t bits = 0u;
+    for (size_t i = 0u; i < text->length; ++i)
+        bits |= 1u << ((unsigned char)text->value[i] % 32u);
+    return bits;
+}
+
+/* (near-words typed entries reach) returns a (distance . entry) for each (word . anything) in `entries` that is at
+ * most `reach` slips from `typed`, the closest first and otherwise in order. In Scheme, this takes milliseconds. */
+static SummaSchemeError near_words([[maybe_unused]] const SummaSchemeEnvironment env,
+                                   const SummaList                               args,
+                                   [[maybe_unused]] void*                        userdata,
+                                   SummaSchemeValue*                             out) {
+    if (!args || args->length != 3u || args->value[0].type != SummaSchemeStringType ||
+        !args->value[0].value.string.value || args->value[2].type != SummaSchemeIntegerType ||
+        args->value[2].value.integer.value < 0)
+        return summa_make_error("near-words - expects (typed entries reach)");
+    const SummaString typed   = args->value[0].value.string.value;
+    const size_t      reach   = (size_t)args->value[2].value.integer.value;
+    const uint32_t    letters = letters_in(typed);
+    NearWord*         near    = nullptr;
+    size_t            count   = 0u;
+    size_t            cap     = 0u;
+    bool              ok      = true;
+    for (const SummaSchemeValue* rest = &args->value[1]; ok && rest->type == SummaSchemePairType && rest->value.pair;
+         rest                         = &rest->value.pair->cdr) {
+        const SummaSchemeValue* const entry = &rest->value.pair->car;
+        if (entry->type != SummaSchemePairType || !entry->value.pair ||
+            entry->value.pair->car.type != SummaSchemeStringType || !entry->value.pair->car.value.string.value)
+            continue;
+        const SummaString word = entry->value.pair->car.value.string.value;
+        const size_t      longer =
+            word->length > typed->length ? word->length - typed->length : typed->length - word->length;
+        /* A slip changes the length by at most one, and the set of letters by at most two. These skip most words. */
+        if (longer > reach || (size_t)__builtin_popcount(letters ^ letters_in(word)) > 2u * reach)
+            continue;
+        size_t distance = 0u;
+        ok = summa_fuzzy_damerau_levenshtein(typed->value, typed->length, word->value, word->length, &distance) ==
+             SUMMA_FUZZY_OK;
+        if (!ok || distance > reach)
+            continue;
+        if (count == cap) {
+            cap                   = cap ? cap * 2u : 64u;
+            NearWord* const grown = realloc(near, cap * sizeof(*near));
+            ok                    = grown != nullptr;
+            if (!ok)
+                break;
+            near = grown;
+        }
+        near[count++] = (NearWord){.distance = distance, .entry = entry};
+    }
+
+    SummaSchemeValue result = summa_make_scheme_null();
+    for (size_t distance = reach + 1u; ok && distance-- > 0u;) {
+        for (size_t i = count; ok && i-- > 0u;) {
+            if (near[i].distance != distance)
+                continue;
+            SummaSchemeValue entry = {};
+            ok                     = !summa_scheme_value_copy(&entry, near[i].entry).had;
+            if (ok)
+                result = summa_scheme_pair_make(
+                    summa_scheme_pair_make(summa_make_scheme_integer((int64_t)distance), entry), result);
+        }
+    }
+    free(near);
+    if (!ok) {
+        summa_scheme_value_free(&result);
+        return summa_make_error("near-words - out of memory");
+    }
+    *out = result;
+    return summa_success();
+}
+
+static bool register_words(SummaSchemeEnvironment env) {
+    return !summa_scheme_environment_define_native(env, "near-words", near_words, nullptr).had;
+}
+
 /* A library body cannot see the cartridge's global natives, so the ones named with a prefix are copied into a library.
  * KmSchemeRegisterFn has no userdata, so the source environment is passed through here while registering. */
 static thread_local SummaSchemeEnvironment g_natives_source;
@@ -629,6 +714,7 @@ static bool register_libraries(QbHost* host) {
         {{"summa", "expr"}, summa_expr_scheme_register},
         {{"summa", "pdf"}, summa_pdf_scheme_register},
         {{"summa", "path"}, summa_path_scheme_register},
+        {{"quietbook", "words"}, register_words},
     };
     for (size_t i = 0u; i < sizeof(bindings) / sizeof(bindings[0]); ++i) {
         if (!km_cartridge_register_binding(host->ui_cart, bindings[i].name, 2u, bindings[i].fn, false))
