@@ -21,6 +21,7 @@ enum {
     QB_SANDBOX_MAX_DRAW_OPS  = 4096,
     QB_SANDBOX_MAX_AUDIO_OPS = 64,
     QB_SANDBOX_MAX_LOGIC_OPS = 256, /* circuit changes and ticks per eval; reading is free */
+    QB_SANDBOX_MAX_STEPS     = 4096,
 };
 
 typedef enum {
@@ -59,10 +60,25 @@ typedef struct {
     bool    value;
 } QbSandboxGateSnapshot;
 
+/* One thing the last program did: a call to a turtle, sound, or gate native, a define, a set!, or an if, cond,
+ * case, when, or unless. A form that runs many times makes a step each time.
+ *
+ * The ranges count what the program has made so far, from start up to but not including end. They are empty for a
+ * step that made nothing. */
+typedef struct {
+    bool     has_span;               /* false if no form in this program led here */
+    uint32_t start_line, end_line;   /* from 1 */
+    uint32_t start_col, end_col;     /* from 1; the end column is just past the last character */
+    size_t   draw_start, draw_end;   /* drawings from earlier programs count too, and (clear) takes nothing away */
+    size_t   audio_start, audio_end; /* these index qb_sandbox_audio_ops */
+    size_t   logic_start, logic_end;
+} QbSandboxStep;
+
 typedef struct {
     bool   ok;
     bool   truncated_draw;
     bool   truncated_audio;
+    bool   truncated_trace; /* there were more than QB_SANDBOX_MAX_STEPS steps; the rest are not listed */
     char   result[2048];
     char   stdout_text[4096];
     char   stderr_text[2048];
@@ -85,9 +101,13 @@ bool qb_sandbox_reset(QbSandbox* sb);
  * call, so programs can grow line by line; call qb_sandbox_reset first for a fresh run. */
 bool qb_sandbox_eval(QbSandbox* sb, const char* source, bool clear_audio_first);
 
-/* These stay valid until the sandbox is destroyed; eval, reset, and clear change what they point to. */
-const QbSandboxStatus*       qb_sandbox_status(const QbSandbox* sb);
-const QbTurtleOp*            qb_sandbox_turtle_ops(const QbSandbox* sb, size_t* out_count);
+/* Eval, reset, and clear change what these return, so ask again after each. */
+const QbSandboxStatus* qb_sandbox_status(const QbSandbox* sb);
+const QbTurtleOp*      qb_sandbox_turtle_ops(const QbSandbox* sb, size_t* out_count);
+/* The drawing as it was after this many steps of the last program. 0 means before it began. */
+const QbTurtleOp* qb_sandbox_turtle_ops_at(const QbSandbox* sb, size_t steps, size_t* out_count);
+/* The last program's steps, in the order they happened. */
+const QbSandboxStep*         qb_sandbox_steps(const QbSandbox* sb, size_t* out_count);
 const QbSandboxAudioOp*      qb_sandbox_audio_ops(const QbSandbox* sb, size_t* out_count);
 void                         qb_sandbox_clear_audio_ops(QbSandbox* sb);
 const QbSandboxGateSnapshot* qb_sandbox_logic_gates(const QbSandbox* sb, size_t* out_count);

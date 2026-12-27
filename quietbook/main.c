@@ -303,7 +303,7 @@ static bool run_frames(QbHost* host, KmWindow* win, const KmReplayLog* replay, u
             fprintf(stderr, "quietbook: cartridge error on frame %llu: %s\n", (unsigned long long)f, err);
             return false;
         }
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, dt);
         if (!win)
             continue;
         if (!km_window_present(win, engine, err, sizeof(err))) {

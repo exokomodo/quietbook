@@ -11,6 +11,9 @@
 #include <summa/path/path_scheme.h>
 #include <summa/pdf/pdf_scheme.h>
 
+static constexpr double DRUM_SECONDS       = 0.25;
+static constexpr double MAX_SPEECH_SECONDS = 15.0;
+
 static const char* const ROOMS[] = {"art", "music", "play", "blocks", "scheme", "logic", "write"};
 
 [[gnu::format(printf, 3, 4)]] static bool fail(char* err, size_t err_cap, const char* fmt, ...) {
@@ -112,6 +115,161 @@ NATIVE(host_sfx_drum) {
     return true;
 }
 
+/* ── Playback ────────────────────────────────────────────────────────────── */
+
+/* Starts one sound and returns how long the next step waits for it. */
+static double play_sound(QbHost* host, const QbSandboxAudioOp* op) {
+    QbPlayback* const   p     = &host->playback;
+    KmAudioMixer* const mixer = &host->engine.audio;
+    const bool          quiet = host->cfg.headless;
+    switch (op->kind) {
+    case QB_SANDBOX_AUDIO_NOTE:
+        if (!quiet)
+            p->voice = qb_sfx_play_note(host->sfx, mixer, op->name, op->midi_note, op->duration_sec, op->volume);
+        return op->duration_sec;
+    case QB_SANDBOX_AUDIO_DRUM:
+        if (!quiet)
+            p->voice = qb_sfx_play_drum(host->sfx, mixer, op->name, op->volume);
+        return DRUM_SECONDS;
+    case QB_SANDBOX_AUDIO_SAY:
+        if (!qb_tts_speak(host->tts, op->text))
+            return 0.0;
+        p->speaking = !quiet;
+        /* Headless there is no voice to wait for, so guess how long one would take. */
+        return quiet ? fmin(0.3 + 0.06 * (double)strlen(op->text), MAX_SPEECH_SECONDS) : MAX_SPEECH_SECONDS;
+    }
+    return 0.0;
+}
+
+static bool has_more(const QbHost* host) {
+    size_t steps  = 0u;
+    size_t sounds = 0u;
+    (void)qb_sandbox_steps(host->sandbox, &steps);
+    (void)qb_sandbox_audio_ops(host->sandbox, &sounds);
+    return host->playback.step < steps || host->playback.next_sound < sounds;
+}
+
+/* Releases one step or, after the last step of a truncated trace, one of the sounds it left out.
+ * Returns true if there was a sound to play. */
+static bool release_step(QbHost* host) {
+    QbPlayback* const             p      = &host->playback;
+    size_t                        count  = 0u;
+    size_t                        total  = 0u;
+    const QbSandboxStep* const    steps  = qb_sandbox_steps(host->sandbox, &count);
+    const QbSandboxAudioOp* const sounds = qb_sandbox_audio_ops(host->sandbox, &total);
+    const size_t                  end    = p->step < count ? steps[p->step++].audio_end : total;
+    p->all_shown                         = p->all_shown || p->step == count;
+    p->wait += p->delay;
+    if (p->next_sound >= end)
+        return false;
+    p->hold += play_sound(host, &sounds[p->next_sound++]);
+    return true;
+}
+
+static void advance_playback(QbHost* host, double dt) {
+    QbPlayback* const p = &host->playback;
+    if (!p->playing || p->paused)
+        return;
+    /* What a frame overshoots by comes off the next wait, so a tune keeps its time. */
+    p->wait = fmax(p->wait - dt, -dt);
+    p->hold = fmax(p->hold - dt, -dt);
+    if (p->speaking && (p->hold <= 0.0 || !qb_tts_speaking(host->tts))) {
+        qb_tts_stop(host->tts);
+        p->speaking = false;
+        p->hold     = 0.0;
+    }
+    while (p->wait <= 0.0 && p->hold <= 0.0 && has_more(host)) {
+        if (release_step(host))
+            break; /* one sound a frame, however long the frame was */
+    }
+    p->playing = p->hold > 0.0 || has_more(host);
+}
+
+/* Ends the program's sounds. What it drew so far stays. */
+static void stop_playback(QbHost* host) {
+    QbPlayback* const p = &host->playback;
+    if (p->speaking)
+        qb_tts_stop(host->tts);
+    km_audio_stop_voice(&host->engine.audio, p->voice);
+    p->speaking = false;
+    p->playing  = false;
+    p->voice    = 0u;
+}
+
+/* Begins at the first step of whatever the sandbox holds now. */
+static void start_playback(QbHost* host) {
+    const QbPlayback old = host->playback;
+    host->playback =
+        (QbPlayback){.delay = old.delay, .paused = old.paused, .playing = true, .all_shown = old.delay <= 0.0};
+}
+
+static void set_delay(QbPlayback* p, double seconds) {
+    p->delay     = fmax(seconds, 0.0);
+    p->wait      = fmin(p->wait, p->delay);
+    p->all_shown = p->all_shown || (p->playing && p->delay <= 0.0);
+}
+
+NATIVE(host_sandbox_playback) {
+    const QbHost* const        host  = userdata;
+    const QbPlayback* const    p     = &host->playback;
+    size_t                     count = 0u;
+    const QbSandboxStep* const steps = qb_sandbox_steps(host->sandbox, &count);
+    const QbSandboxStep* const last  = p->step > 0u ? &steps[p->step - 1u] : nullptr;
+    KmHostValue                span  = km_host_bool(false);
+    if (last && last->has_span) {
+        span = km_host_list_new(4u);
+        (void)km_host_list_push(&span, km_host_int(last->start_line));
+        (void)km_host_list_push(&span, km_host_int(last->start_col));
+        (void)km_host_list_push(&span, km_host_int(last->end_line));
+        (void)km_host_list_push(&span, km_host_int(last->end_col));
+    }
+    *out = km_host_list_new(5u);
+    put(out, "step", km_host_uint64(p->step));
+    put(out, "count", km_host_uint64(count));
+    put(out, "span", span);
+    put(out, "playing?", km_host_bool(p->playing && !p->paused));
+    put(out, "truncated-trace?", km_host_bool(qb_sandbox_status(host->sandbox)->truncated_trace));
+    return true;
+}
+
+NATIVE(host_sandbox_playback_set) {
+    QbHost* const     host    = userdata;
+    QbPlayback* const p       = &host->playback;
+    const char* const command = strings(argc, argv, 1u) ? argv[0].as.string : "";
+    double            seconds = 0.0;
+    if (strcmp(command, "delay") == 0 && argc == 2u && number(&argv[1], &seconds)) {
+        set_delay(p, seconds);
+    } else if (strcmp(command, "pause") == 0) {
+        p->paused = true;
+    } else if (strcmp(command, "resume") == 0) {
+        p->paused = false;
+    } else if (strcmp(command, "step") == 0) {
+        p->paused = true;
+        if (p->playing && has_more(host)) {
+            p->wait = 0.0;
+            /* Speech goes on until it ends or the next utterance cuts it off. */
+            if (!p->speaking)
+                p->hold = 0.0;
+            (void)release_step(host);
+        }
+    } else if (strcmp(command, "finish") == 0) {
+        (void)qb_sandbox_steps(host->sandbox, &p->step);
+        (void)qb_sandbox_audio_ops(host->sandbox, &p->next_sound);
+        p->all_shown = true;
+    } else if (strcmp(command, "stop") == 0) {
+        stop_playback(host);
+    } else {
+        return fail(
+            err,
+            err_cap,
+            "qb/sandbox-playback-set! expects 'delay and seconds, or 'pause, 'resume, 'step, 'finish, or 'stop");
+    }
+    *out = km_host_bool(true);
+    return true;
+}
+
+/* ── Programs ────────────────────────────────────────────────────────────── */
+
 static void drop_programs(QbHost* host) {
     for (size_t i = 0u; i < host->program_count; ++i)
         free(host->programs[i]);
@@ -131,10 +289,12 @@ NATIVE(host_sandbox_run) {
         host->reset_pending = true;
     }
     const bool room = host->program_count < QB_HOST_MAX_PROGRAMS;
-    if (room)
+    if (room) {
         host->programs[host->program_count++] = source;
-    else
+        host->playback.paused                 = false; /* pausing after this call pauses the new program */
+    } else {
         free(source);
+    }
     *out = km_host_bool(room);
     return true;
 }
@@ -142,8 +302,9 @@ NATIVE(host_sandbox_run) {
 NATIVE(host_sandbox_reset) {
     QbHost* const host = userdata;
     drop_programs(host);
-    host->reset_pending = true;
-    *out                = km_host_bool(true);
+    host->reset_pending   = true;
+    host->playback.paused = false;
+    *out                  = km_host_bool(true);
     return true;
 }
 
@@ -159,7 +320,7 @@ NATIVE(host_sandbox_result) {
     put(out, "stderr", km_host_string_dup(st->stderr_text));
     put(out, "error", km_host_string_dup(st->error_text));
     put(out, "truncated-draw?", km_host_bool(st->truncated_draw));
-    put(out, "truncated-audio?", km_host_bool(host->truncated_audio));
+    put(out, "truncated-audio?", km_host_bool(st->truncated_audio));
     put(out, "turtle-x", km_host_float(st->turtle_x));
     put(out, "turtle-y", km_host_float(st->turtle_y));
     put(out, "turtle-heading", km_host_float(st->turtle_heading_deg));
@@ -172,7 +333,9 @@ NATIVE(host_sandbox_turtle_ops) {
         [QB_TURTLE_LINE] = "line", [QB_TURTLE_DOT] = "dot", [QB_TURTLE_CIRCLE] = "circle"};
     const QbHost* const     host  = userdata;
     size_t                  count = 0u;
-    const QbTurtleOp* const ops   = qb_sandbox_turtle_ops(host->sandbox, &count);
+    const QbTurtleOp* const ops   = host->playback.all_shown
+                                        ? qb_sandbox_turtle_ops(host->sandbox, &count)
+                                        : qb_sandbox_turtle_ops_at(host->sandbox, host->playback.step, &count);
     *out                          = km_host_list_new(count);
     for (size_t i = 0u; i < count; ++i) {
         const QbTurtleOp* const op        = &ops[i];
@@ -367,6 +530,8 @@ static bool register_libraries(QbHost* host) {
         {"qb/sandbox-run!", host_sandbox_run, host},
         {"qb/sandbox-reset!", host_sandbox_reset, host},
         {"qb/sandbox-result", host_sandbox_result, host},
+        {"qb/sandbox-playback", host_sandbox_playback, host},
+        {"qb/sandbox-playback-set!", host_sandbox_playback_set, host},
         {"qb/sandbox-turtle-ops", host_sandbox_turtle_ops, host},
         {"qb/sandbox-logic-state", host_sandbox_logic_state, host},
         {"qb/storage-save!", host_storage_save, host},
@@ -482,50 +647,32 @@ void qb_host_destroy(QbHost* host) {
 
 /* ── Between frames ──────────────────────────────────────────────────────── */
 
-static void play_program_sounds(QbHost* host) {
-    size_t                        count = 0u;
-    const QbSandboxAudioOp* const ops   = qb_sandbox_audio_ops(host->sandbox, &count);
-    for (size_t i = 0u; i < count; ++i) {
-        const QbSandboxAudioOp* const op = &ops[i];
-        switch (op->kind) {
-        case QB_SANDBOX_AUDIO_NOTE:
-            (void)qb_sfx_play_note(
-                host->sfx, &host->engine.audio, op->name, op->midi_note, op->duration_sec, op->volume);
-            break;
-        case QB_SANDBOX_AUDIO_DRUM:
-            (void)qb_sfx_play_drum(host->sfx, &host->engine.audio, op->name, op->volume);
-            break;
-        case QB_SANDBOX_AUDIO_SAY:
-            (void)qb_tts_speak(host->tts, op->text);
-            break;
-        }
-    }
-}
-
-void qb_host_drain_sandbox(QbHost* host) {
+void qb_host_drain_sandbox(QbHost* host, double dt) {
     if (!host)
         return;
+    qb_tts_poll(host->tts);
     if (host->reset_pending) {
-        host->reset_pending   = false;
-        host->truncated_audio = false;
+        host->reset_pending = false;
+        stop_playback(host);
         if (!qb_sandbox_reset(host->sandbox))
             fprintf(stderr, "quietbook: cannot reset the sandbox\n");
+        start_playback(host);
     }
     if (host->program_count > 0u) {
         char* const source = host->programs[0];
         host->program_count -= 1u;
         memmove(host->programs, host->programs + 1, host->program_count * sizeof(host->programs[0]));
+        stop_playback(host);
         (void)qb_sandbox_eval(host->sandbox, source, true); /* the status holds the outcome */
         free(source);
         host->eval_seq += 1u;
-        host->truncated_audio = qb_sandbox_status(host->sandbox)->truncated_audio;
-        if (!host->cfg.headless)
-            play_program_sounds(host);
-        qb_sandbox_clear_audio_ops(host->sandbox);
+        start_playback(host);
+        advance_playback(host, 0.0);
+    } else {
+        advance_playback(host, dt);
     }
-    qb_tts_poll(host->tts);
 }
 
-void qb_host_drain_now_for_test(QbHost* host) {
-    qb_host_drain_sandbox(host);
+void qb_host_drain_now_for_test(QbHost* host, double dt) {
+    qb_host_drain_sandbox(host, dt);
 }
