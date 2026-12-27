@@ -48,6 +48,8 @@
 
 (define (summary key) (cdr (assq key (room-blocks-state-summary room))))
 (define (blocks) (room-blocks-blocks room))
+;; The code that the room hands over, or #f.
+(define (take-code!) (let ((program (room-blocks-take-program! room))) (and program (cadr program))))
 (define (steps) (list (room-blocks-history-cursor room) (room-blocks-history-count room)))
 (define (reset! . program) (set! room (apply room-blocks-init program)) (set! sticky (make-sticky-input)))
 (define (starter n) (list-ref (list-ref (block-starters) n) 2))
@@ -61,7 +63,7 @@
          (selected-slot . #f) (editing . #f) (message . #f) (running? . #t)))
 (check "first blocks" (blocks) (starter 0))
 (check "first code" (room-blocks-code room) (blocks->scheme-string (starter 0)))
-(check "no code to hand over" (room-blocks-take-graduate-code! room) #f)
+(check "no code to hand over" (take-code!) #f)
 (room-blocks-draw room)
 
 ;;; Editing
@@ -113,7 +115,7 @@
 (check "Sticky Shift" (blocks) (starter 0))
 (check "Sticky Shift is used up" (sticky-shift-armed? sticky) #f)
 (frame! (list key-delete (char->integer #\e)) mod-ctrl #f)
-(check "shortcuts do nothing" (list (blocks) (room-blocks-take-graduate-code! room)) (list (starter 0) #f))
+(check "shortcuts do nothing" (list (blocks) (take-code!)) (list (starter 0) #f))
 
 ;;; Time Travel
 
@@ -212,18 +214,21 @@
        '("Rainbow Star" "Drum & Melody" "Two Colors" "Spiral" "Square"))
 
 (define (next-view) (press! key-tab) (room-blocks-draw room) (summary 'right-view))
-(check "Tab" (let* ((a (next-view)) (b (next-view)) (c (next-view))) (list a b c)) '(code canvas split))
+(check "Tab, and no view shows only code" (let* ((a (next-view)) (b (next-view))) (list a b)) '(canvas split))
+(check "a line of code can be clicked" (pair? (find-target '(code-line 0))) #t)
 (click! '(view))
-(check "the view button" (summary 'right-view) 'code)
+(check "the view button" (summary 'right-view) 'canvas)
+(check "no code to click" (find-target '(code-line 0)) #f)
+(click! '(view))
 (click! '(starter))
 (check "the starter button" (summary 'starter-name) "Rainbow Star")
 
 (press! key-delete #\e)
-(define handed (room-blocks-take-graduate-code! room))
+(define handed (take-code!))
 (check "E hands over the code" handed (blocks->scheme-string (cdr (starter 1))))
-(check "only once" (room-blocks-take-graduate-code! room) #f)
+(check "only once" (take-code!) #f)
 (click! '(graduate))
-(check "the button does too" (room-blocks-take-graduate-code! room) handed)
+(check "the button does too" (take-code!) handed)
 
 ;;; Drag-and-drop
 
@@ -595,7 +600,7 @@
 (check "Tab goes around, and never changes the view"
        (list (car (blocks)) (editing) (summary 'right-view)) '((goto -3 0.5) "-3" split))
 (press! key-escape key-tab)
-(check "Tab changes the view again" (summary 'right-view) 'code)
+(check "Tab changes the view again" (summary 'right-view) 'canvas)
 (press! key-down)
 (press! key-enter)
 (type! "-30")
@@ -610,7 +615,7 @@
 (type! "Rep a[1]` \"ps\"")
 (check "letters go in the field" (editing) "Rep a[1]` \"ps\"")
 (check "and nowhere else"
-       (list (room-blocks-take-graduate-code! room) (summary 'focus-pane) (summary 'running?) (steps) (blocks))
+       (list (take-code!) (summary 'focus-pane) (summary 'running?) (steps) (blocks))
        (list #f 'stack seq-before '(0 1) slots-program))
 (press! key-enter)
 (check "say takes any text" (cadr (blocks)) '(say "Rep a[1]` \"ps\""))
@@ -692,6 +697,78 @@
 (click! '(block 2))
 (press! #\s #\p)
 (check "the palette opens from a slot that takes no block" (summary 'focus-pane) 'palette)
+
+;;; One program with Code
+
+(define (open! title text index) (room-blocks-open! room title text (scheme-string->blocks text) index))
+(define (index-of text part)
+  (let loop ((i 0)) (if (string=? part (string-copy text i (+ i (string-length part)))) i (loop (+ i 1)))))
+
+(define spaced "; my  square\n(repeat   4 ; sides\n   (lambda () (fd 50)\n (rt 90)))\n\n(display 1)")
+(reset!)
+(open! "Mine" spaced (+ 2 (index-of spaced "(rt")))
+(check "the block at the cursor" (list-ref (list-ref (block-flatten (blocks)) (summary 'selected-index)) 2) '(turn-right 90))
+(check "its title" (summary 'starter-name) "Mine")
+(check "it runs" (summary 'running?) #t)
+(check "an untouched starter is no work to keep" (summary 'message) #f)
+(check "but it is a step back all the same" (steps) '(1 2))
+(check "the exact text" (room-blocks-code room) spaced)
+(room-blocks-draw room)
+(press! #\e)
+(check "handed over with its title and the cursor where it was"
+       (room-blocks-take-program! room) (list "Mine" spaced (+ 2 (index-of spaced "(rt"))))
+(press! key-up #\e)
+(check "or at another block" (room-blocks-take-program! room) (list "Mine" spaced (index-of spaced "(fd")))
+(press! key-right key-left)
+(check "a change that is undone by hand is no change" (room-blocks-code room) spaced)
+(press! key-right #\e)
+(define neat "; my  square\n; sides\n(repeat 4 (lambda ()\n  (forward 60)\n  (turn-right 90)))\n(display 1)\n")
+(check "a change writes it out neatly" (room-blocks-take-program! room) (list "Mine" neat (index-of neat "(forward")))
+(open! "Mine" neat (index-of neat "(display"))
+(check "the same program is no new step" (list (steps) (summary 'message)) '((4 5) #f))
+(check "but the cursor counts" (summary 'selected-index) 5)
+(press! #\[)
+(check "Time Travel knows the text" (room-blocks-code room) spaced)
+(press! #\])
+(press! key-delete)
+(define mine (blocks))
+(open! "Other" "(dot 1)" 0)
+(check "other work is one step back" (summary 'message) "Press [ to see your other blocks")
+(press! #\[)
+(check "there it is" (blocks) mine)
+(press! key-f2)
+(check "a starter has its own title" (summary 'starter-name) "Rainbow Star")
+(open! "Empty" "" 0)
+(room-blocks-draw room)
+(press! #\e)
+(check "nothing at all" (room-blocks-take-program! room) '("Empty" "" 0))
+
+;; Variables that a program never defines get a line of their own at the top.
+(reset! '((repeat 2 ((change-by step 5) (dot 3)))))
+(times 2 (lambda () (press! key-down)))
+(press! #\e)
+(let ((program (room-blocks-take-program! room)))
+  (check "past the extra line" (list-ref program 2) (index-of (cadr program) "(dot 3)"))
+  (open! "From Blocks" (cadr program) (list-ref program 2))
+  (check "and back" (list (summary 'selected-index) (steps)) '(2 (0 1))))
+
+;; A click on a line of code opens that line.
+(reset!)
+(click! '(code-line 3))
+(check "a clicked line" (room-blocks-take-program! room)
+       (list #f (room-blocks-code room) (index-of (room-blocks-code room) "(forward 80)")))
+
+;; Long programs scroll to the selected block, and deep ones still open.
+(define long (apply string-append (let loop ((n 0)) (if (= n 150) '() (cons "(fd 10)\n" (loop (+ n 1)))))))
+(open! "Long" long 0)
+(check "the last line is far down" (find-target '(code-line 149)) #f)
+(open! "Long" long (- (string-length long) 3))
+(check "until its block is selected" (list (summary 'selected-index) (pair? (find-target '(code-line 149)))) '(149 #t))
+(room-blocks-draw room)
+(define (deep n) (if (= n 0) "(fd 1)" (string-append "(when x " (deep (- n 1)) ")")))
+(open! "Deep" (deep 150) 0)
+(check "deep" (length (block-flatten (blocks))) 151)
+(room-blocks-draw room)
 
 ;;; Running. The host runs programs between frames, so the results of this file's last run come later.
 

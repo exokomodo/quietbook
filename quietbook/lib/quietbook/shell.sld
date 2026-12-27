@@ -49,11 +49,11 @@
 
     ;;; State
 
-    ;; `states` is an alist from room name to state, and `desks` one from slug to the (art . scheme) states of each kid
-    ;; seen since the start, because those two rooms save their work for one kid.
+    ;; `states` is an alist from room name to state, and `desks` one from slug to the (art scheme blocks) states of each
+    ;; kid seen since the start, because the work in those rooms belongs to one kid.
     ;; `selected` is a place in `rooms` while the switcher is open, and #f while it is closed.
     ;; `release` is a key that the room must not see until it is let go, or #f.
-    ;; `blocks-seq` counts the programs that had run when the kid left Blocks.
+    ;; `blocks-seq` counts the programs that had run when the kid left Blocks, or is #f after a change of kid.
     (define-record-type <shell>
       (make-shell profiles sticky states desks room selected release switcher-held? menu-held? blocks-seq
                   new-name message scroll)
@@ -77,6 +77,8 @@
     (define (menu-open? s) (profiles-parent-menu-open? (profiles s)))
     (define (littles? s) (profiles-littles? (profiles s)))
 
+    (define (new-desk slug) (list (room-art-init slug) (room-scheme-init slug) (room-blocks-init)))
+
     (define (shell-init)
       (let* ((config (qb/config))
              (flag (lambda (key) (cdr (assq key config))))
@@ -87,13 +89,13 @@
           (profiles-set-littles! p #t)
           (profiles-set-littles-room! p (if (eq? wanted 'art) 'art 'music)))
         (let* ((slug (profiles-active-slug p))
-               (desk (cons (room-art-init slug) (room-scheme-init slug)))
+               (desk (new-desk slug))
                (s (make-shell p (make-sticky-input)
                               (list (cons 'art (car desk))
                                     (cons 'music (room-music-init))
                                     (cons 'play (room-play-init))
-                                    (cons 'blocks (room-blocks-init))
-                                    (cons 'scheme (cdr desk))
+                                    (cons 'blocks (list-ref desk 2))
+                                    (cons 'scheme (cadr desk))
                                     (cons 'logic (room-logic-init))
                                     (cons 'write (room-write-init slug)))
                               (list (cons slug desk))
@@ -115,16 +117,29 @@
            (set-blocks-seq! s (programs-run)))
           ((write) (room-write-flush! (shell-room-state s 'write)))) ; if this fails, it tries again on the next visit
         (set-room! s name)
-        ;; Blocks shows what the sandbox did last. If that was a program from Scheme, press R to run the blocks again.
-        (when (and (eq? name 'blocks) (not (= (blocks-seq s) (programs-run))))
-          (room-blocks-update! (shell-room-state s 'blocks) 0 (sticky s) '(114) 0 #f))))
+        (when (and (eq? name 'blocks) (not (equal? (blocks-seq s) (programs-run)))) (rerun-blocks! s))))
 
-    (define (graduate! s)
-      (let ((code (room-blocks-take-graduate-code! (shell-room-state s 'blocks))))
-        (when code
-          (room-scheme-load-code! (shell-room-state s 'scheme) "From Blocks" code)
-          (set-release! s 101) ; e
-          (enter! s 'scheme))))
+    ;; Blocks shows what the sandbox did last. If that was another program, press R to run the blocks again.
+    (define (rerun-blocks! s)
+      (room-blocks-close-field! (shell-room-state s 'blocks)) ; it would take the R
+      (room-blocks-update! (shell-room-state s 'blocks) 0 (sticky s) '(114) 0 #f))
+
+    ;; When the kid asks for it, opens the program in Blocks in Code, or the other way around.
+    (define (carry-program! s)
+      (let ((blocks (shell-room-state s 'blocks)) (scheme (shell-room-state s 'scheme)))
+        (case (room s)
+          ((blocks)
+           (let ((program (room-blocks-take-program! blocks)))
+             (when program
+               (room-scheme-load-code! scheme (or (car program) "From Blocks") (cadr program) (list-ref program 2))
+               (set-release! s 101) ; e
+               (enter! s 'scheme))))
+          ((scheme)
+           (let ((program (room-scheme-take-program! scheme)))
+             (when program
+               (apply room-blocks-open! blocks program)
+               (set-release! s key-f4)
+               (enter! s 'blocks)))))))
 
     ;; While the Parent Menu has No-Screen Music on, Tab cannot leave it.
     (define (keep-music-dark! s)
@@ -230,10 +245,13 @@
     (define (switch-kid! s slug)
       (if (room-write-set-profile! (shell-room-state s 'write) slug)
           (let ((desk (or (assoc slug (desks s))
-                          (cons slug (cons (room-art-init slug) (room-scheme-init slug))))))
+                          (cons slug (new-desk slug)))))
             (unless (memq desk (desks s)) (set-desks! s (cons desk (desks s))))
             (set-state! s 'art (cadr desk))
-            (set-state! s 'scheme (cddr desk))
+            (set-state! s 'scheme (list-ref desk 2))
+            (set-state! s 'blocks (list-ref desk 3))
+            (set-blocks-seq! s #f)
+            (when (eq? (room s) 'blocks) (rerun-blocks! s))
             (profiles-switch! (profiles s) slug)
             (set-message! s (string-append "Hello, " (profiles-active-name (profiles s))))
             (save-settings! s))
@@ -377,7 +395,7 @@
                (quiet? (or covered? (menu-open? s) (selected s) (release s))))
           (apply (room-update! r) (shell-room-state s (room s)) dt (sticky s) (if quiet? (room-quiet r) '()))))
       (keep-music-dark! s)
-      (when (eq? (room s) 'blocks) (graduate! s))
+      (carry-program! s)
       (publish! s))
 
     ;;; Drawing
