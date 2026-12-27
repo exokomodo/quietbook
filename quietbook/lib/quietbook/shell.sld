@@ -121,8 +121,9 @@
 
     ;; Blocks shows what the sandbox did last. If that was another program, press R to run the blocks again.
     (define (rerun-blocks! s)
-      (room-blocks-close-field! (shell-room-state s 'blocks)) ; it would take the R
-      (room-blocks-update! (shell-room-state s 'blocks) 0 (sticky s) '(114) 0 #f))
+      (room-blocks-close-field! (shell-room-state s 'blocks))
+      (room-blocks-run! (shell-room-state s 'blocks))
+      (room-blocks-update! (shell-room-state s 'blocks) 0 (sticky s) '() 0 #f))
 
     ;; When the kid asks for it, opens the program in Blocks in Code, or the other way around.
     (define (carry-program! s)

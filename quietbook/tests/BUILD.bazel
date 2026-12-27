@@ -114,7 +114,7 @@ quietbook_smoke_test(
         name = src.removesuffix(".scm"),
         srcs = ["//quietbook:scheme_srcs"],
         entry = src,
-        frames = 10,
+        frames = 25,
         lib_paths = ["../lib"],
     )
     for src in glob(

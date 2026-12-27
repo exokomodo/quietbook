@@ -182,7 +182,7 @@ static void advance_playback(QbHost* host, double dt) {
         if (release_step(host))
             break; /* one sound a frame, however long the frame was */
     }
-    p->playing = p->hold > 0.0 || has_more(host);
+    p->playing = p->wait > 0.0 || p->hold > 0.0 || has_more(host);
 }
 
 /* Ends the program's sounds. What it drew so far stays. */
@@ -199,14 +199,35 @@ static void stop_playback(QbHost* host) {
 /* Begins at the first step of whatever the sandbox holds now. */
 static void start_playback(QbHost* host) {
     const QbPlayback old = host->playback;
-    host->playback =
-        (QbPlayback){.delay = old.delay, .paused = old.paused, .playing = true, .all_shown = old.delay <= 0.0};
+    host->playback       = (QbPlayback){.delay      = old.delay,
+                                        .paused     = old.paused,
+                                        .step_first = old.step_first,
+                                        .playing    = true,
+                                        .all_shown  = old.delay <= 0.0};
+}
+
+/* Shows one more step and waits there. After the last one it ends the program. */
+static void next_step(QbHost* host) {
+    QbPlayback* const p = &host->playback;
+    p->paused           = true;
+    if (!p->playing)
+        return;
+    if (!has_more(host)) {
+        stop_playback(host);
+        return;
+    }
+    p->all_shown = false;
+    p->wait      = 0.0;
+    /* Speech goes on until it ends or the next utterance cuts it off. */
+    if (!p->speaking)
+        p->hold = 0.0;
+    (void)release_step(host);
 }
 
 static void set_delay(QbPlayback* p, double seconds) {
     p->delay     = fmax(seconds, 0.0);
     p->wait      = fmin(p->wait, p->delay);
-    p->all_shown = p->all_shown || (p->playing && p->delay <= 0.0);
+    p->all_shown = p->all_shown || (p->playing && !p->paused && p->delay <= 0.0);
 }
 
 NATIVE(host_sandbox_playback) {
@@ -223,11 +244,31 @@ NATIVE(host_sandbox_playback) {
         (void)km_host_list_push(&span, km_host_int(last->end_line));
         (void)km_host_list_push(&span, km_host_int(last->end_col));
     }
-    *out = km_host_list_new(5u);
+    static const char* const answers[] = {[QB_SANDBOX_ANSWER_YES] = "yes", [QB_SANDBOX_ANSWER_NO] = "no"};
+
+    KmHostValue pass = km_host_bool(false);
+    if (last && last->pass > 0u) {
+        pass = km_host_list_new(2u);
+        (void)km_host_list_push(&pass, km_host_int(last->pass));
+        (void)km_host_list_push(&pass, km_host_int(last->passes));
+    }
+    const QbTurtlePose pose   = qb_sandbox_turtle_at(host->sandbox, p->step);
+    KmHostValue        turtle = km_host_list_new(3u);
+    (void)km_host_list_push(&turtle, km_host_float(pose.x));
+    (void)km_host_list_push(&turtle, km_host_float(pose.y));
+    (void)km_host_list_push(&turtle, km_host_float(pose.heading_deg));
+
+    const bool answered = last && last->answer != QB_SANDBOX_ANSWER_NONE;
+    *out                = km_host_list_new(10u);
     put(out, "step", km_host_uint64(p->step));
     put(out, "count", km_host_uint64(count));
     put(out, "span", span);
     put(out, "playing?", km_host_bool(p->playing && !p->paused));
+    put(out, "paused?", km_host_bool(p->playing && p->paused));
+    put(out, "failed?", km_host_bool(last && p->step == count && !qb_sandbox_status(host->sandbox)->ok));
+    put(out, "pass", pass);
+    put(out, "answer", answered ? km_host_symbol_dup(answers[last->answer]) : km_host_bool(false));
+    put(out, "turtle", turtle);
     put(out, "truncated-trace?", km_host_bool(qb_sandbox_status(host->sandbox)->truncated_trace));
     return true;
 }
@@ -243,19 +284,17 @@ NATIVE(host_sandbox_playback_set) {
         p->paused = true;
     } else if (strcmp(command, "resume") == 0) {
         p->paused = false;
+        set_delay(p, p->delay);
     } else if (strcmp(command, "step") == 0) {
-        p->paused = true;
-        if (p->playing && has_more(host)) {
-            p->wait = 0.0;
-            /* Speech goes on until it ends or the next utterance cuts it off. */
-            if (!p->speaking)
-                p->hold = 0.0;
-            (void)release_step(host);
-        }
+        if (host->program_count > 0u)
+            p->step_first = true;
+        else
+            next_step(host);
     } else if (strcmp(command, "finish") == 0) {
         (void)qb_sandbox_steps(host->sandbox, &p->step);
         (void)qb_sandbox_audio_ops(host->sandbox, &p->next_sound);
         p->all_shown = true;
+        p->wait      = 0.0;
     } else if (strcmp(command, "stop") == 0) {
         stop_playback(host);
     } else {
@@ -292,6 +331,7 @@ NATIVE(host_sandbox_run) {
     if (room) {
         host->programs[host->program_count++] = source;
         host->playback.paused                 = false; /* pausing after this call pauses the new program */
+        host->playback.step_first             = false;
     } else {
         free(source);
     }
@@ -302,9 +342,10 @@ NATIVE(host_sandbox_run) {
 NATIVE(host_sandbox_reset) {
     QbHost* const host = userdata;
     drop_programs(host);
-    host->reset_pending   = true;
-    host->playback.paused = false;
-    *out                  = km_host_bool(true);
+    host->reset_pending       = true;
+    host->playback.paused     = false;
+    host->playback.step_first = false;
+    *out                      = km_host_bool(true);
     return true;
 }
 
@@ -667,6 +708,10 @@ void qb_host_drain_sandbox(QbHost* host, double dt) {
         free(source);
         host->eval_seq += 1u;
         start_playback(host);
+        if (host->playback.step_first) {
+            host->playback.step_first = false;
+            next_step(host);
+        }
         advance_playback(host, 0.0);
     } else {
         advance_playback(host, dt);

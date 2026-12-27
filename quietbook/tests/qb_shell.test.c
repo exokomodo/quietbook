@@ -243,6 +243,7 @@ static void test_no_library_draws_scheme(void) {
                                             "room_blocks",
                                             "room_scheme",
                                             "function-catalog",
+                                            "playback",
                                             "room_logic",
                                             "room_write"};
     for (size_t i = 0; i < sizeof(libraries) / sizeof(libraries[0]); ++i) {
@@ -390,11 +391,14 @@ static void test_catalog_examples_run(void) {
 #define CODE_CURSOR "(room-scheme-cursor (shell-room-state shell 'scheme))"
 #define CODE_TITLE "(room-scheme-title (shell-room-state shell 'scheme))"
 #define BLOCKS "(room-blocks-blocks (shell-room-state shell 'blocks))"
+#define BLOCKS_PLAYER "(room-blocks-player (shell-room-state shell 'blocks))"
+#define CODE_PLAYER "(room-scheme-player (shell-room-state shell 'scheme))"
 #define BLOCKS_TEXT "(room-blocks-code (shell-room-state shell 'blocks))"
 
 static void import_rooms(QbHost* host) {
     expect_ui(host,
-              "(begin (import (quietbook room-scheme) (quietbook room-blocks) (quietbook blocks-compiler)"
+              "(begin (import (quietbook room-scheme) (quietbook room-blocks) (quietbook blocks-compiler) (quietbook "
+              "playback)"
               "               (quietbook host)) #t)",
               "#t");
 }
@@ -548,6 +552,7 @@ static void test_every_code_starter_opens_in_blocks(void) {
     WITH_SHELL(host, "code", false) {
         frame(host);
         import_rooms(host);
+        expect_ui(host, "(begin (player-act! " BLOCKS_PLAYER " '(speed instant) #f) #t)", "#t");
         for (int i = 0; i < 6; ++i) {
             press(host, KM_KEY_F5);
             expect_ui(host, "(define did " WHAT_IT_DID ")", "did");
@@ -589,6 +594,7 @@ static void test_each_kid_has_a_program(void) {
         SUMMARY(host, "(starter-name . \\\"Square\\\")");
         press(host, KM_KEY_F10);
         frame(host);
+        qb_host_drain_sandbox(host, 60.0); /* long enough for every step */
         expect_ui(host, "(length (qb/sandbox-turtle-ops))", "4");
         press(host, KM_KEY_DELETE);
         press(host, 'e');
@@ -607,6 +613,7 @@ static void test_each_kid_has_a_program(void) {
         click_text(host, "Ada");
         expect_ui(host, "(equal? other (cons " BLOCKS " " CODE_TEXT "))", "#t");
         frame(host);
+        qb_host_drain_sandbox(host, 60.0); /* long enough for every step */
         expect_ui(host, "(length (qb/sandbox-turtle-ops))", "4");
     }
 }
@@ -676,6 +683,144 @@ static void test_blocks_field(void) {
         SUMMA_TEST_ASSERT(!SWITCHER(host));
         press(host, KM_KEY_ESCAPE);
         SUMMA_TEST_ASSERT(SWITCHER(host));
+    }
+}
+
+/* ── One step at a time ──────────────────────────────────────────────────── */
+
+static void open_blocks(QbHost* host, const char* code) {
+    char call[1024];
+    snprintf(call,
+             sizeof(call),
+             "(let ((text \"%s\")) (room-blocks-open! (shell-room-state shell 'blocks) \"Test\" text"
+             " (scheme-string->blocks text) 0) #t)",
+             code);
+    expect_ui(host, call, "#t");
+    frame(host); /* asks for it and runs it */
+}
+
+/* Lets the program go on for a while, and then has the room look at it. */
+static void play_on(QbHost* host, double seconds) {
+    qb_host_drain_sandbox(host, seconds);
+    SUMMA_TEST_ASSERT(
+        km_cartridge_step(host->ui_cart, 1.0f / 60.0f, false, (char[256]){}, 256u)); /* takes the program no time */
+}
+
+#define AT_STEP(host, step, highlight)                            \
+    do {                                                          \
+        expect_ui(host, "(player-step " BLOCKS_PLAYER ")", step); \
+        SUMMARY(host, "(highlight " highlight ")");               \
+    } while (0)
+
+static void test_speeds_and_buttons(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        import_rooms(host);
+        SUMMARY(host, "(speed . medium)");
+        open_blocks(host, "(dot 1) (dot 2) (dot 3)");
+        play_on(host, 0.25);
+        AT_STEP(host, "1", "0");
+        SUMMA_TEST_ASSERT(shows(host, "Stop (F5)") && shows(host, "Step 1 of 3"));
+        play_on(host, 0.05);
+        AT_STEP(host, "2", "1");
+        press(host, KM_KEY_F8); /* Instant, from here on */
+        play_on(host, 0.0);
+        AT_STEP(host, "3", ". #f");
+        SUMMA_TEST_ASSERT(shows(host, "Run (F5)") && shows(host, "Done"));
+
+        press(host, KM_KEY_F5);
+        play_on(host, 0.0);
+        AT_STEP(host, "3", ". #f");
+        press(host, KM_KEY_F8);
+        SUMMARY(host, "(speed . slow)");
+        press(host, KM_KEY_F5);
+        play_on(host, 0.7);
+        AT_STEP(host, "1", "0");
+        play_on(host, 0.1);
+        AT_STEP(host, "2", "1");
+
+        press(host, KM_KEY_F6);
+        play_on(host, 9.0);
+        AT_STEP(host, "2", "1");
+        SUMMA_TEST_ASSERT(shows(host, "Paused at step 2 of 3"));
+        click_text(host, "Go on (F6)");
+        play_on(host, 0.8);
+        AT_STEP(host, "3", "2");
+        play_on(host, 0.8);
+        AT_STEP(host, "3", ". #f");
+
+        click_text(host, "Next Step (F7)"); /* from the start */
+        play_on(host, 9.0);
+        AT_STEP(host, "1", "0");
+        expect_ui(host, "(length (qb/sandbox-turtle-ops))", "1");
+        press(host, KM_KEY_F7);
+        AT_STEP(host, "2", "1");
+        click_text(host, "Stop (F5)");
+        AT_STEP(host, "2", ". #f");
+        SUMMA_TEST_ASSERT(shows(host, "Run (F5)") && shows(host, "Stopped"));
+
+        press(host, KM_KEY_F5);
+        play_on(host, 0.0);
+        AT_STEP(host, "1", "0");
+        press(host, KM_KEY_DELETE); /* an edit */
+        SUMMARY(host, "(highlight . #f)");
+        expect_ui(host, "(cdr (assq 'playing? (qb/sandbox-playback)))", "#f");
+        SUMMA_TEST_ASSERT(shows(host, "Press R to run your blocks"));
+
+        /* Each room keeps its own speed. */
+        expect_ui(host, "(player-speed " CODE_PLAYER ")", "instant");
+        go_to(host, '5');
+        press(host, KM_KEY_F8);
+        press(host, KM_KEY_F8);
+        go_to(host, '4');
+        SUMMARY(host, "(speed . slow)");
+        expect_ui(host, "(player-speed " CODE_PLAYER ")", "medium");
+    }
+}
+
+static void test_a_failing_step_stays(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        import_rooms(host);
+        open_blocks(host, "(dot 1) (dot \\\"big\\\") (dot 3)");
+        play_on(host, 0.0);
+        AT_STEP(host, "1", "0");
+        SUMMA_TEST_ASSERT(!shows(host, "Good try! One piece needs a small"));
+        play_on(host, 9.0);
+        AT_STEP(host, "2", "1");
+        SUMMA_TEST_ASSERT(shows(host, "Good try! One piece needs a small") && shows(host, "Run (F5)"));
+    }
+}
+
+/* The block shows for as long as each of its three utterances lasts. */
+static void test_highlight_keeps_time_with_speech(void) {
+    static const char* const speeds[] = {"instant", "medium"};
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        import_rooms(host);
+        for (size_t i = 0u; i < 2u; ++i) {
+            char call[256];
+            snprintf(call, sizeof(call), "(begin (player-act! " BLOCKS_PLAYER " '(speed %s) #f) #t)", speeds[i]);
+            expect_ui(host, call, "#t");
+            open_blocks(host, "(dot 9)");
+            open_blocks(host, "(repeat 3 (lambda () (say \\\"hello\\\")))");
+            for (int pass = 1; pass <= 3; ++pass) {
+                static const char* const steps[] = {"1", "2", "3"};
+                char                     want[16];
+                snprintf(want, sizeof(want), "(%d 3)", pass);
+                play_on(host, pass == 1 ? 0.0 : 0.11);
+                AT_STEP(host, steps[pass - 1], "0 0 0");
+                expect_ui(host, "(player-pass " BLOCKS_PLAYER ")", want);
+                SUMMA_TEST_ASSERT(host->playback.next_sound == (size_t)pass);
+                play_on(host, 0.5); /* headless, "hello" takes 0.6 seconds */
+                AT_STEP(host, steps[pass - 1], "0 0 0");
+            }
+            play_on(host, 0.11);
+            AT_STEP(host, "3", ". #f");
+        }
     }
 }
 
@@ -953,6 +1098,9 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_held_keys_stay_out_of_the_new_room);
     SUMMA_TEST_RUN(test_blocks_graduate);
     SUMMA_TEST_RUN(test_blocks_reruns_after_scheme);
+    SUMMA_TEST_RUN(test_speeds_and_buttons);
+    SUMMA_TEST_RUN(test_a_failing_step_stays);
+    SUMMA_TEST_RUN(test_highlight_keeps_time_with_speech);
     SUMMA_TEST_RUN(test_catalog_has_every_native);
     SUMMA_TEST_RUN(test_catalog_examples_run);
     SUMMA_TEST_RUN(test_one_program_there_and_back);
