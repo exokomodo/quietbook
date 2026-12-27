@@ -4,7 +4,7 @@
           key-pgup key-pgdn key-f1 key-f2 key-f3 key-f4 key-f5 key-f6 key-f7 key-f8 key-f9 key-f10 key-f11 key-f12
           mod-shift mod-ctrl mod-alt mod-gui
           make-sticky-input sticky-input-update! sticky-shift-armed? sticky-shift-consume! sticky-input-apply-shift
-          switcher-key-pressed? letter-key-codes held-color-keys)
+          switcher-key-pressed? letter-key-codes held-color-keys edit-text)
   (import (scheme base) (scheme char) (quietbook komodo) (quietbook theme))
   (begin
     ;; These match komodo/km_types.h. Printable keys use their unshifted ASCII code.
@@ -86,6 +86,36 @@
         (if (and (>= code 32) (not (= code key-delete)) (sticky-shift-consume! sticky))
             (shift-char ch)
             ch)))
+
+    (define (printable? ch) (or (char<=? #\space ch #\~) (> (char->integer ch) 159)))
+
+    ;; One frame of the keyboard in a line of text. The caret is before character `at`, and `all?` is whether all of the
+    ;; text is selected. `typed` is what was typed in this frame. A change that makes the text longer has to satisfy
+    ;; `fits?`. Returns the new values of text, at, and all?.
+    (define (edit-text text at all? pressed? typed sticky fits?)
+      (define (size) (string-length text))
+      (define (move! to)
+        (set! at (max 0 (min to (size))))
+        (set! all? #f))
+      ;; Replaces the characters from `start` to `end`, or all of them if they are selected.
+      (define (replace! start end new)
+        (let* ((start (if all? 0 (max 0 start)))
+               (end (if all? (size) (min end (size))))
+               (changed (string-append (string-copy text 0 start) new (string-copy text end))))
+          (when (or (string=? new "") (fits? changed))
+            (set! text changed)
+            (move! (+ start (string-length new))))))
+      (string-for-each
+       (lambda (ch) (when (printable? ch) (replace! at at (string (sticky-input-apply-shift sticky ch)))))
+       typed)
+      (when (pressed? key-backspace) (replace! (- at 1) at ""))
+      (when (pressed? key-delete) (replace! at (+ at 1) ""))
+      ;; An arrow goes to one end of what is selected.
+      (when (pressed? key-left) (move! (if all? 0 (- at 1))))
+      (when (pressed? key-right) (move! (if all? at (+ at 1))))
+      (when (pressed? key-home) (move! 0))
+      (when (pressed? key-end) (move! (size)))
+      (values text at all?))
 
     ;; Esc, or the key left of 1 for laptops whose Esc is on a touch bar.
     (define (switcher-key-pressed?)

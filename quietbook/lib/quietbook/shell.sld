@@ -371,6 +371,8 @@
               ;; Esc closes an open slot first. A ` can be part of what is typed there.
               ((and switcher-key? (eq? (room s) 'blocks) (room-blocks-editing? (shell-room-state s 'blocks)))
                (when (km/key-pressed? key-escape) (room-blocks-close-field! (shell-room-state s 'blocks))))
+              ;; Logic closes its name field on Esc by itself. A ` can be part of a name.
+              ((and switcher-key? (eq? (room s) 'logic) (room-logic-editing? (shell-room-state s 'logic))) #t)
               (switcher-key? (open-switcher! s)))))
 
     (define (summary-text summary)
