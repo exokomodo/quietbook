@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define _DARWIN_C_SOURCE /* macOS hides mkdtemp in strict POSIX mode */
 #define SUMMA_TEST_IMPLEMENTATION
+#include <math.h>
 #include <quietbook/qb_host.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -237,6 +238,7 @@ static void test_no_library_draws_scheme(void) {
     static const char* const libraries[] = {"shell",
                                             "profiles",
                                             "theme",
+                                            "tooltip",
                                             "room_art",
                                             "room_music",
                                             "instrument-pictures",
@@ -1375,6 +1377,194 @@ static void test_menus_hide_the_art_preview(void) {
     }
 }
 
+/* ── Tips ────────────────────────────────────────────────────────────────── */
+
+static void point_at(QbHost* host, float x, float y) {
+    host->engine.input.mouse_x = x;
+    host->engine.input.mouse_y = y;
+    frame(host);
+}
+
+static void frames(QbHost* host, int n) {
+    for (int i = 0; i < n; ++i)
+        frame(host);
+}
+
+/* The rectangles of the tips for what is on screen now. */
+static size_t get_tips(QbHost* host, KmRect* tips, size_t cap) {
+    static const char* const source =
+        "(begin (import (quietbook tooltip) (scheme inexact))"
+        "  (apply string-append (map (lambda (n) (string-append (number->string (exact (round (* 100 n)))) \" \"))"
+        "                            (apply append (map tip-rect (shell-tips shell))))))";
+    char out[4096] = {};
+    char err[512]  = {};
+    SUMMA_TEST_ASSERT_MSG(km_cartridge_eval(host->ui_cart, source, out, sizeof(out), err, sizeof(err)), err);
+    const char* at = out + (out[0] == '"');
+    size_t      n  = 0u;
+    int         x, y, w, h, used;
+    while (n < cap && sscanf(at, "%d %d %d %d%n", &x, &y, &w, &h, &used) == 4) {
+        tips[n++] = (KmRect){(float)x / 100.0f, (float)y / 100.0f, (float)w / 100.0f, (float)h / 100.0f};
+        at += used;
+    }
+    return n;
+}
+
+static bool has_tip(const KmRect* tips, size_t n, float x, float y) {
+    for (size_t i = 0u; i < n; ++i) {
+        if (km_rect_contains(tips[i], x, y))
+            return true;
+    }
+    return false;
+}
+
+static void test_tips_wait_and_hide(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        frames(host, 60);
+        point_at(host, 320.0f, 780.0f);
+        frames(host, 20);
+        SUMMA_TEST_ASSERT(!shows(host, "Go back in time."));
+        frames(host, 15);
+        SUMMA_TEST_ASSERT(shows(host, "Go back in time."));
+        press(host, 'q');
+        SUMMA_TEST_ASSERT(!shows(host, "Go back in time."));
+        frames(host, 60);
+        SUMMA_TEST_ASSERT(!shows(host, "Go back in time."));
+
+        /* The switcher has its own tips, and covers those of the room. */
+        press(host, KM_KEY_ESCAPE);
+        point_at(host, 100.0f, 780.0f);
+        point_at(host, 320.0f, 780.0f);
+        frames(host, 35);
+        SUMMA_TEST_ASSERT(!shows(host, "Go back in time."));
+        const KmDrawCmd* const logic = find_text(host, "Logic");
+        SUMMA_TEST_ASSERT(logic != nullptr);
+        if (logic)
+            point_at(host, logic->as.text.x, logic->as.text.y);
+        frames(host, 35);
+        SUMMA_TEST_ASSERT(shows(host, "Join switches and lights"));
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(!shows(host, "Join switches and lights"));
+        const KmDrawCmd* const close = find_text(host, "Close Menu");
+        SUMMA_TEST_ASSERT(close != nullptr);
+        if (close)
+            point_at(host, close->as.text.x, close->as.text.y);
+        frames(host, 35);
+        SUMMA_TEST_ASSERT(shows(host, "Go back to the room."));
+    }
+}
+
+static void test_holding_f1_labels_everything(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        press(host, KM_KEY_F1); /* a short press is for the user guide */
+        SUMMA_TEST_ASSERT(!shows(host, "Forward"));
+        key_down(host, KM_KEY_F1);
+        frames(host, 20);
+        SUMMA_TEST_ASSERT(!shows(host, "Forward"));
+        frames(host, 15);
+        SUMMA_TEST_ASSERT(shows(host, "Forward") && shows(host, "Back") && shows(host, "Space"));
+        SUMMARY(host, "marks=0");
+        host->engine.input.keys_down[KM_KEY_F1] = false;
+        frame(host);
+        SUMMA_TEST_ASSERT(!shows(host, "Forward"));
+        press(host, KM_KEY_F10);
+        key_down(host, KM_KEY_F1);
+        frames(host, 35);
+        SUMMA_TEST_ASSERT(shows(host, "Quit") && shows(host, "No screen") && !shows(host, "Forward"));
+    }
+}
+
+/* A dark screen stays dark, but the menu over it still explains itself. */
+static void test_no_tips_in_no_screen_music(void) {
+    KmRect tips[32];
+    new_data_dir();
+    WITH_SHELL(host, "music", false) {
+        press(host, KM_KEY_F10);
+        click_text(host, NO_SCREEN);
+        SUMMA_TEST_ASSERT(get_tips(host, tips, 32u) > 0u);
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(get_tips(host, tips, 32u) == 0u);
+    }
+}
+
+static void test_every_room_tile_has_a_tip(void) {
+    KmRect tips[32];
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        for (int pass = 0; pass < 2; ++pass) { /* without the Write room, and with it */
+            press(host, KM_KEY_ESCAPE);
+            const size_t n = get_tips(host, tips, 32u);
+            SUMMA_TEST_ASSERT(n == 6u + (size_t)pass);
+            for (float y = 5.0f; y < 800.0f; y += 40.0f) {
+                for (float x = 5.0f; x < 1280.0f; x += 40.0f) {
+                    if (has_tip(tips, n, x, y))
+                        continue;
+                    host->engine.input.mouse_pressed[KM_MOUSE_LEFT] = true;
+                    point_at(host, x, y);
+                    SUMMA_TEST_ASSERT(SWITCHER(host));
+                }
+            }
+            press(host, KM_KEY_ESCAPE);
+            for (size_t i = 0u; i < n; ++i) {
+                press(host, KM_KEY_ESCAPE);
+                click(host, tips[i].x + tips[i].w / 2.0f, tips[i].y + tips[i].h / 2.0f);
+                SUMMA_TEST_ASSERT(!SWITCHER(host));
+            }
+            press(host, KM_KEY_F10);
+            click_text(host, "Write Room");
+            press(host, KM_KEY_F10);
+        }
+    }
+}
+
+/* The UI library knows which widget is under the pointer, if any. It ignores widgets outside of the panel, which is at
+   most 760 by 470. */
+static void expect_tips_on_every_widget(QbHost* host) {
+    KmRect       tips[32];
+    const size_t n      = get_tips(host, tips, 32u);
+    const float  width  = (float)host->engine.width;
+    const float  height = (float)host->engine.height;
+    const float  left   = fmaxf(0.0f, (width - 760.0f) / 2.0f);
+    const float  top    = fmaxf(0.0f, (height - 470.0f) / 2.0f);
+    for (float y = top + 1.0f; y < height - top; y += 16.0f) {
+        for (float x = left + 1.0f; x < width - left; x += 7.0f) { /* the scroll bar is 8 wide */
+            point_at(host, x, y);
+            if ((host->engine.ui.hot_id != 0u) != has_tip(tips, n, x, y)) {
+                fprintf(stderr, "a widget or a tip is alone at %g,%g\n", (double)x, (double)y);
+                SUMMA_TEST_ASSERT(false);
+                return;
+            }
+        }
+    }
+}
+
+static void test_every_parent_menu_control_has_a_tip(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        press(host, KM_KEY_F10);
+        expect_tips_on_every_widget(host);
+        for (char kid = 'a'; kid < 'i'; ++kid) { /* enough to scroll */
+            const char name[2] = {kid, '\0'};
+            click_left_of(host, "Add", 200.0f);
+            text(host, name);
+            frame(host);
+            press(host, KM_KEY_ENTER);
+        }
+        expect_tips_on_every_widget(host);
+        const KmDrawCmd* const first = find_text(host, "Explorer");
+        SUMMA_TEST_ASSERT(first != nullptr);
+        if (first)
+            point_at(host, first->as.text.x, first->as.text.y);
+        host->engine.input.scroll_y = -1.0f;
+        frame(host);
+        expect_tips_on_every_widget(host);
+        km_engine_resize(&host->engine, 640u, 400u); /* the end of the menu does not fit */
+        frame(host);
+        expect_tips_on_every_widget(host);
+    }
+}
+
 int main(int argc, char** argv) {
     const char* const runfiles = getenv("TEST_SRCDIR");
     snprintf(g_runfiles, sizeof(g_runfiles), "%s", runfiles ? runfiles : ".");
@@ -1418,5 +1608,10 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_quit_saves_the_story);
     SUMMA_TEST_RUN(test_menu_closes);
     SUMMA_TEST_RUN(test_menus_hide_the_art_preview);
+    SUMMA_TEST_RUN(test_tips_wait_and_hide);
+    SUMMA_TEST_RUN(test_holding_f1_labels_everything);
+    SUMMA_TEST_RUN(test_no_tips_in_no_screen_music);
+    SUMMA_TEST_RUN(test_every_room_tile_has_a_tip);
+    SUMMA_TEST_RUN(test_every_parent_menu_control_has_a_tip);
     return summa_test_end();
 }

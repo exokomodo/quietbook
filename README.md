@@ -20,6 +20,8 @@ A program that defines a function `draw` with no arguments makes a moving pictur
 
 `Esc` or `~` opens the room switcher. `F10` or `Ctrl+Shift+P` opens the Parent Menu, which has kid profiles, Littles Mode (locked to Art or Music), No-Screen Music, the Write room setting, and USB packs.
 
+Rest the pointer on a control in Art, the room switcher, or the Parent Menu for half a second, and a tip says what it does and which key does the same. A click, a key, or a drag hides it. Hold `F1` for half a second to label every control on screen with its name and key; let go to hide the labels. The other rooms have no tips yet, and No-Screen Music never shows any.
+
 In Music, letters play notes and the number keys `1` to `0` play the drums. `F2` opens the instrument picker: arrows look around, `Enter` or a click chooses an instrument and plays a sample, and `Esc` closes it. The loop keeps playing meanwhile.
 
 No-Screen Music turns the Music room dark, and the keys still play. A message says so for 4 seconds and then fades, which leaves a small, dim moon in the corner. Clicking, or pressing a key that plays nothing, shows the message again. Only the Parent Menu turns the setting on or off, and it is remembered.

@@ -9,7 +9,7 @@
 ;;; A condition slot has points at its ends and holds a question. A value slot is round and holds a number. Text and
 ;;; choice slots are round too, and no block from the palette goes in them.
 (define-library (quietbook room-blocks)
-  (export room-blocks-init room-blocks-update! room-blocks-draw room-blocks-state-summary
+  (export room-blocks-init room-blocks-update! room-blocks-draw room-blocks-state-summary room-blocks-tips
           room-blocks-take-program! room-blocks-open! room-blocks-blocks room-blocks-code room-blocks-targets
           room-blocks-history-cursor room-blocks-history-count
           room-blocks-player room-blocks-highlight room-blocks-run! room-blocks-leave!
@@ -1129,6 +1129,8 @@
         (follow-step! room)))
 
     (define (result key) (cdr (assq key (qb/sandbox-result))))
+
+    (define (room-blocks-tips room) '()) ; none yet
 
     (define (room-blocks-state-summary room)
       `((starter-name . ,(starter-name room))

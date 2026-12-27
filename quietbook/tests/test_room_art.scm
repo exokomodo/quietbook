@@ -6,6 +6,7 @@
         (quietbook host)
         (quietbook theme)
         (quietbook input)
+        (quietbook tooltip)
         (quietbook room-art))
 
 (define (check name got want)
@@ -542,8 +543,49 @@
 (room-art-update! art 0.016 sticky)
 (check "idle" (room-art-state-summary art) idle)
 
-;;; Drawing must run without errors in a real frame.
+;;; Tips
 
+;; Clicks everywhere on the bars and on some of the paper. A click that changes anything has to land on a tip.
+(define (look) (list (room-art-state-summary art) (room-art-preview art) (room-art-bar art)))
+(define (check-clicks-have-tips name)
+  (define mode (room-art-mode art))
+  (define (probe! x y)
+    (m-click! 591 780) ; halfway through Time Travel, so that both ways are open
+    (m-move! 640 400 1 1)
+    (let ((before (look)))
+      (m-click! x y)
+      (m-move! 640 400 1 1)
+      (unless (or (equal? (look) before) (tip-at (room-art-tips art) x y))
+        (error (string-append name ": no tip at " (number->string x) "," (number->string y))))
+      (unless (eq? (room-art-mode art) mode) (press! key-tab))))
+  (for-each (lambda (y) (let loop ((x 1)) (when (< x 1280) (probe! x y) (loop (+ x 7))))) '(24 766 780 795))
+  (for-each (lambda (y) (for-each (lambda (x) (probe! x y)) '(1 640 1279))) '(49 400 700 740 758)))
+(define (titles) (map tip-title (room-art-tips art)))
+(define (tip-named title)
+  (let find ((tips (room-art-tips art)))
+    (if (string=? (tip-title (car tips)) title) (car tips) (find (cdr tips)))))
+
+(reset!)
+(for-each (lambda (key) (press! key)) '(#\g #\h #\j #\k))
+(check "tips" (titles)
+       '("Paper" "Type" "Teal" "Orange" "Gold" "Green" "Blue" "Purple" "Red" "Black" "Shape" "Back" "Time" "Forward"))
+(check "go back in time" (list (tip-text (tip-named "Back")) (tip-key (tip-named "Back"))) '("Go back in time." "["))
+(for-each
+ (lambda (tip) ; the key in the tip of a color paints with that color
+   (when (and (tip-key tip) (= (string-length (tip-key tip)) 1) (string=? (string-copy (tip-text tip) 0 4) "Your"))
+     (m-click! (+ 14 (car (tip-rect tip))) 780)
+     (check (tip-title tip) (cadddr (room-art-preview art)) (qb-key->color (tip-key tip)))))
+ (room-art-tips art))
+(check-clicks-have-tips "painting")
+(press! key-tab)
+(check "the way back to painting" (list (cadr (titles)) (tip-key (tip-named "Orange"))) '("Paint" #f))
+(check-clicks-have-tips "typing")
+(press! key-tab)
+(press! key-f2)
+(check "the turtle" (tip-title (tip-at (room-art-tips art) 640 740)) "Turtle")
+(check-clicks-have-tips "turtle")
+
+;;; Drawing must run without errors in a real frame.
 (define (km-draw)
   (reset!)
   (for-each (lambda (i) (room-art-draw art) (m-right! 300 300)) '(1 2 3 4))
