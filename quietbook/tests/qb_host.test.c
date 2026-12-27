@@ -704,6 +704,62 @@ static void test_draw_step_by_step(void) {
     }
 }
 
+/* A view draws a smaller screen inside of the real one, and has the pointer to match. */
+static void test_a_view_is_a_small_screen(void) {
+    WITH_HOST(host, false) {
+        KmInputState* const in           = &host->engine.input;
+        in->mouse_x                      = 200.0f;
+        in->mouse_y                      = 150.0f;
+        in->mouse_pressed[KM_MOUSE_LEFT] = true;
+        in->keys_down['a']               = true;
+        km_draw_reset(&host->engine.draw);
+        expect(host, "(begin (km/clear 1 2 3 255) (qb/view-begin! 100 50 400 300 800 600 #t))", "#t");
+        expect(host, "(list (km/width) (km/height) (exact (km/mouse-x)) (exact (km/mouse-y)))", "(800 600 200 200)");
+        expect(host, "(list (km/mouse-pressed? 0) (km/key-down? 97))", "(#t #t)");
+        expect_error(host, "(qb/view-begin! 0 0 10 10 10 10 #t)");
+        expect(host, "(qb/storage-save! \"ada\" \"viewed.txt\" \"no\")", "#f");
+        expect(host, "(qb/print-pdf! \"ada\" \"viewed.pdf\" \"no\" \"no\" #f)", "#f");
+        expect(host,
+               "(begin (km/clear 9 9 9 255) (km/rect 10 20 40 60 5 5 5 255) (km/push-clip 0 0 80 60)"
+               "  (km/text \"hi\" 100 200 2 5 5 5 255) (km/pop-clip) (km/circle 0 0 10 5 5 5 255) (qb/view-end!))",
+               "#t");
+        expect(host, "(list (km/width) (km/height) (exact (km/mouse-x)) (exact (km/mouse-y)))", "(1280 800 200 150)");
+        expect(host, "(qb/storage-load \"ada\" \"viewed.txt\")", "#f");
+
+        const KmDrawList* const dl = &host->engine.draw;
+        SUMMA_TEST_ASSERT(dl->cmds[0].kind == KM_CMD_CLEAR && dl->clip_depth == 0u);
+        size_t clears = 0u;
+        for (size_t i = 0u; i < dl->count; ++i) {
+            const KmDrawCmd* const c = &dl->cmds[i];
+            clears += c->kind == KM_CMD_CLEAR;
+            if (c->kind == KM_CMD_RECT && c->color.r == 9)
+                SUMMA_TEST_ASSERT(c->as.rect.rect.x == 100.0f && c->as.rect.rect.w == 400.0f);
+            if (c->kind == KM_CMD_RECT && c->color.r == 5)
+                SUMMA_TEST_ASSERT(c->as.rect.rect.x == 105.0f && c->as.rect.rect.y == 60.0f &&
+                                  c->as.rect.rect.w == 20.0f && c->as.rect.rect.h == 30.0f);
+            if (c->kind == KM_CMD_TEXT)
+                SUMMA_TEST_ASSERT(c->as.text.x == 150.0f && c->as.text.y == 150.0f && c->as.text.scale == 1.0f &&
+                                  strncmp(km_draw_cmd_text_ptr(dl, c), "hi", 2u) == 0);
+            if (c->kind == KM_CMD_CIRCLE)
+                SUMMA_TEST_ASSERT(c->as.circle.cx == 100.0f && c->as.circle.radius == 5.0f);
+        }
+        SUMMA_TEST_ASSERT(clears == 1u); /* the view's own only fills the view */
+
+        /* A press outside does not count, and a view that is only a picture gets no input at all. */
+        expect(host, "(begin (qb/view-begin! 300 50 400 300 800 600 #t) (km/mouse-pressed? 0))", "#f");
+        expect(host, "(begin (qb/view-end!) (km/mouse-pressed? 0))", "#t");
+        expect(host,
+               "(begin (qb/view-begin! 100 50 400 300 800 600 #f) (list (km/mouse-pressed? 0) (km/key-down? 97)"
+               "  (< (km/mouse-x) 0)))",
+               "(#f #f #t)");
+        qb_host_drain_sandbox(host, 1.0 / 60.0); /* closes one that an error left open */
+        expect(host, "(list (km/width) (km/key-down? 97))", "(1280 #t)");
+        expect_error(host, "(qb/view-end!)");
+        expect_error(host, "(qb/view-begin! 0 0 0 10 10 10 #t)");
+        expect(host, "(qb/hush!)", "#t");
+    }
+}
+
 static void test_quit(void) {
     WITH_HOST(open, false) {
         expect(open, "(qb/request-quit!)", "#t");
@@ -728,6 +784,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_libraries_are_registered);
     SUMMA_TEST_RUN(test_natives_are_importable_from_libraries);
     SUMMA_TEST_RUN(test_config);
+    SUMMA_TEST_RUN(test_a_view_is_a_small_screen);
     SUMMA_TEST_RUN(test_bad_configs_fail);
     SUMMA_TEST_RUN(test_programs_wait_for_the_drain);
     SUMMA_TEST_RUN(test_programs_run_in_order);

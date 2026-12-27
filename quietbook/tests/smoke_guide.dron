@@ -1,0 +1,11 @@
+{:seed 1
+ :frames (
+  {:mx 640.0 :my 300.0 :mb () :keys () :text ""}
+  {:mx 640.0 :my 300.0 :mb () :keys (136) :text ""}
+  {:mx 640.0 :my 300.0 :mb () :keys (136) :text ""}
+  {:mx 640.0 :my 300.0 :mb () :keys () :text ""}
+  {:mx 640.0 :my 300.0 :mb () :keys () :text ""}
+  {:mx 640.0 :my 300.0 :mb () :keys () :text ""}
+  {:mx 640.0 :my 300.0 :mb () :keys (135) :text ""}
+  {:mx 640.0 :my 300.0 :mb () :keys () :text ""}
+ )}

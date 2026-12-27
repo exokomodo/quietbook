@@ -5,7 +5,8 @@
 ;;; on every control while F1 is held.
 (define-library (quietbook tooltip)
   (export make-tip tip-rect tip-title tip-text tip-key tip-at target-tips
-          make-tooltip tooltip-update! tooltip-shown tooltip-labels? tooltip-draw tooltip-box tooltip-label-rects)
+          make-tooltip tooltip-update! tooltip-shown tooltip-labels? tooltip-tapped? tooltip-draw
+          tooltip-draw-labels tooltip-box tooltip-label-rects)
   (import (scheme base) (quietbook komodo) (quietbook theme) (quietbook input) (only (quietbook playback) wrap))
   (begin
     (define-record-type <tip>
@@ -17,17 +18,19 @@
       (key tip-key))
 
     ;; `x` and `y` are where the pointer came to rest, or #f before the first frame. `rest` is for how long, or #f after
-    ;; a click or a key until the pointer moves. `f1` is how long F1 has been down.
+    ;; a click or a key until the pointer moves. `f1` is how long F1 has been down, and `tapped?` is whether it was just
+    ;; let go before any labels showed.
     (define-record-type <tooltip>
-      (new-tooltip tips x y rest f1)
+      (new-tooltip tips x y rest f1 tapped?)
       tooltip?
       (tips tips set-tips!)
       (x x set-x!)
       (y y set-y!)
       (rest rest set-rest!)
-      (f1 f1 set-f1!))
+      (f1 f1 set-f1!)
+      (tapped? tooltip-tapped? set-tapped!))
 
-    (define (make-tooltip) (new-tooltip '() #f #f #f 0))
+    (define (make-tooltip) (new-tooltip '() #f #f #f 0 #f))
 
     (define delay-seconds 0.5)
     (define wobble 4) ; how far a small hand may move the pointer while it rests
@@ -68,7 +71,11 @@
              (my (if test? (cadr input) (km/mouse-y)))
              (moved? (and (x tt) (or (> (abs (- mx (x tt))) wobble) (> (abs (- my (y tt))) wobble)))))
         (set-tips! tt tips)
-        (set-f1! tt (if (if test? (list-ref input 4) (km/key-down? key-f1)) (+ (f1 tt) dt) 0))
+        (let ((down? (if test? (list-ref input 4) (km/key-down? key-f1))))
+          ;; A quick tap can start and end between two frames.
+          (set-tapped! tt (and (not down?)
+                               (or (< 0 (f1 tt) delay-seconds) (and (not test?) (km/key-pressed? key-f1)))))
+          (set-f1! tt (if down? (+ (f1 tt) dt) 0)))
         (when (or moved? (not (x tt)))
           (set-x! tt mx)
           (set-y! tt my))
@@ -191,7 +198,7 @@
             (loop (cdr rows) (+ y row-height))))))
 
     ;; A line joins each label to the middle of its control, under all of the labels.
-    (define (draw-labels tips)
+    (define (tooltip-draw-labels tips)
       (let ((places (tooltip-label-rects tips)))
         (for-each (lambda (tip place)
                     (let ((rect (tip-rect tip)))
@@ -206,6 +213,6 @@
 
     (define (tooltip-draw tt)
       (if (tooltip-labels? tt)
-          (draw-labels (tips tt))
+          (tooltip-draw-labels (tips tt))
           (let ((tip (tooltip-shown tt)))
             (when tip (draw-tip tip (x tt) (y tt))))))))

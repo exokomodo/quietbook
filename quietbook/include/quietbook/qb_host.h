@@ -45,6 +45,13 @@
  *   (qb/storage-list profile)                       filenames in byte order
  *   (qb/print-pdf! profile filename title text print-after?)   #f on failure
  *   (qb/load-usb-pack)                              DRON text, or #f with no pack
+ *   (qb/hush!)                                      silences every note, drum, and voice
+ *   (qb/view-begin! x y w h width height live?)     until (qb/view-end!), the screen is width by height, and is drawn
+ *                                                   scaled to fit that rectangle of the real one. The pointer is where
+ *                                                   it is in the view; if not live?, there is no input and no sound.
+ *                                                   Nothing can be saved or printed from a view, and views do not
+ *                                                   nest.
+ *   (qb/view-end!)
  *   (qb/request-quit! [from-parent-menu?])          in kiosk mode, #f and no effect unless from-parent-menu? is true
  *
  * A program runs all at once, and then its steps play back. Its sounds take turns, in order, at every speed: a note
@@ -105,6 +112,18 @@ typedef struct {
     double    draw_wait;  /* seconds until the next call may come */
 } QbPlayback;
 
+/* What (qb/view-begin!) put aside for (qb/view-end!). */
+typedef struct {
+    bool         open;
+    bool         live;
+    KmRect       rect;
+    float        scale;
+    uint32_t     width, height; /* of the real screen, like the next two */
+    KmInputState input;
+    KmDrawList   outer;
+    KmDrawList   spare; /* the view's own list, kept from one use to the next */
+} QbView;
+
 typedef struct {
     QbHostConfig            cfg; /* with every default filled in; the host owns the strings */
     KmEngine                engine;
@@ -120,6 +139,7 @@ typedef struct {
     bool       reset_pending; /* happens before the first waiting program */
     uint64_t   eval_seq;      /* programs run so far */
     QbPlayback playback;
+    QbView     view;
 } QbHost;
 
 /* 1280x800, seed 1, everything else off or null. */

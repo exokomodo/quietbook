@@ -239,6 +239,8 @@ static void test_no_library_draws_scheme(void) {
                                             "profiles",
                                             "theme",
                                             "tooltip",
+                                            "guide",
+                                            "guide-pages",
                                             "room_art",
                                             "room_music",
                                             "instrument-pictures",
@@ -1457,8 +1459,13 @@ static void test_tips_wait_and_hide(void) {
 static void test_holding_f1_labels_everything(void) {
     new_data_dir();
     WITH_SHELL(host, "art", false) {
-        press(host, KM_KEY_F1); /* a short press is for the user guide */
+        press(host, KM_KEY_F1); /* a short press opens the guide, and another one closes it */
         SUMMA_TEST_ASSERT(!shows(host, "Forward"));
+        frame(host);
+        SUMMARY(host, ":guide \"art\"");
+        press(host, KM_KEY_F1);
+        frame(host);
+        SUMMARY(host, ":guide #f");
         key_down(host, KM_KEY_F1);
         frames(host, 20);
         SUMMA_TEST_ASSERT(!shows(host, "Forward"));
@@ -1467,7 +1474,9 @@ static void test_holding_f1_labels_everything(void) {
         SUMMARY(host, "marks=0");
         host->engine.input.keys_down[KM_KEY_F1] = false;
         frame(host);
+        frame(host);
         SUMMA_TEST_ASSERT(!shows(host, "Forward"));
+        SUMMARY(host, ":guide #f");
         press(host, KM_KEY_F10);
         key_down(host, KM_KEY_F1);
         frames(host, 35);
@@ -1514,7 +1523,7 @@ static void test_every_room_tile_has_a_tip(void) {
         for (int pass = 0; pass < 2; ++pass) { /* without the Write room, and with it */
             press(host, KM_KEY_ESCAPE);
             const size_t n = get_tips(host, tips, 32u);
-            SUMMA_TEST_ASSERT(n == 6u + (size_t)pass);
+            SUMMA_TEST_ASSERT(n == 7u + (size_t)pass); /* the last one is the guide */
             for (float y = 5.0f; y < 800.0f; y += 40.0f) {
                 for (float x = 5.0f; x < 1280.0f; x += 40.0f) {
                     if (has_tip(tips, n, x, y))
@@ -1530,6 +1539,9 @@ static void test_every_room_tile_has_a_tip(void) {
                 click(host, tips[i].x + tips[i].w / 2.0f, tips[i].y + tips[i].h / 2.0f);
                 SUMMA_TEST_ASSERT(!SWITCHER(host));
             }
+            SUMMA_TEST_ASSERT(state_has(host, ":guide \""));
+            press(host, KM_KEY_ESCAPE);
+            SUMMARY(host, ":guide #f");
             press(host, KM_KEY_F10);
             click_text(host, "Write Room");
             press(host, KM_KEY_F10);
@@ -1584,6 +1596,479 @@ static void test_every_parent_menu_control_has_a_tip(void) {
     }
 }
 
+/* ── The guide ───────────────────────────────────────────────────────────── */
+
+#define GUIDE "(shell-guide shell)"
+#define AT_PAGE(host, id) SUMMA_TEST_ASSERT(state_has(host, ":guide \"" id "\""))
+#define NO_GUIDE(host) SUMMA_TEST_ASSERT(state_has(host, ":guide #f"))
+
+static void ui(QbHost* host, const char* source, char* out, size_t cap) {
+    char err[512] = {};
+    SUMMA_TEST_ASSERT_MSG(km_cartridge_eval(host->ui_cart, source, out, cap, err, sizeof(err)), err);
+}
+
+static void import_guide(QbHost* host) {
+    expect_ui(host,
+              "(begin (import (quietbook guide) (quietbook guide-pages) (quietbook room-art) (quietbook room-music)"
+              "  (quietbook room-play) (quietbook room-blocks) (quietbook room-scheme) (quietbook room-logic)"
+              "  (quietbook room-write) (quietbook host))"
+              "  (define (kid-work) (map (lambda (name summary) (summary (shell-room-state shell name)))"
+              "    '(art music play blocks scheme logic write)"
+              "    (list room-art-state-summary room-music-state-summary room-play-state-summary"
+              "      room-blocks-state-summary room-scheme-state-summary room-logic-state-summary"
+              "      room-write-state-summary)))"
+              "  (define (kid-files) (map qb/storage-list '(\"explorer\" \"shared\")))"
+              "  (define (same-as-before?) (and (equal? work (kid-work)) (equal? files (kid-files))))"
+              "  (define work #f) (define files #f)"
+              "  (define examples (let loop ((pages guide-pages)) (cond ((null? pages) '())"
+              "    ((page-part (car pages) 'example) (cons (page-id (car pages)) (loop (cdr pages))))"
+              "    (else (loop (cdr pages)))))) #t)",
+              "#t");
+}
+
+static void remember_work(QbHost* host) {
+    expect_ui(host, "(begin (set! work (kid-work)) (set! files (kid-files)) #t)", "#t");
+}
+
+static void tap_f1(QbHost* host) {
+    press(host, KM_KEY_F1);
+    frame(host);
+}
+
+static void test_guide_from_every_room(void) {
+    static const char* const names[] = {"art", "music", "play", "blocks", "scheme", "logic", "write"};
+    for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); ++i) {
+        char want[64];
+        snprintf(want, sizeof(want), ":guide \"%s\"", names[i]);
+        new_data_dir();
+        WITH_SHELL(host, names[i], false) {
+            import_guide(host);
+            press(host, 'd'); /* some work to keep */
+            frames(host, 5);
+            NO_GUIDE(host);
+            for (int way = 0; way < 4; ++way) {
+                remember_work(host);
+                if (way % 2 == 0)
+                    tap_f1(host);
+                else
+                    click(host, 1252.0f, 24.0f); /* the "?" */
+                SUMMA_TEST_ASSERT_MSG(state_has(host, want), names[i]);
+                frames(host, 40);
+                expect_ui(host, "(same-as-before?)", "#t");
+                if (way == 0) {
+                    key_down(host, KM_KEY_ESCAPE);
+                    frame(host);
+                } else if (way == 1) {
+                    key_down(host, KM_KEY_F1);
+                    frame(host);
+                    host->engine.input.keys_down[KM_KEY_F1] = false;
+                    frame(host);
+                    frame(host);
+                } else {
+                    const KmDrawCmd* const close = find_text(host, "Close");
+                    SUMMA_TEST_ASSERT(close != nullptr);
+                    host->engine.input.mouse_x                      = close ? close->as.text.x : 0.0f;
+                    host->engine.input.mouse_y                      = close ? close->as.text.y : 0.0f;
+                    host->engine.input.mouse_pressed[KM_MOUSE_LEFT] = true;
+                    frame(host);
+                }
+                NO_GUIDE(host); /* the room has not run again yet */
+                expect_ui(host, "(same-as-before?)", "#t");
+                frame(host);
+                host->engine.input.keys_down[KM_KEY_ESCAPE] = false;
+                frame(host);
+                SUMMA_TEST_ASSERT(!SWITCHER(host)); /* the Esc was for the guide */
+            }
+        }
+    }
+}
+
+static void example_mouse(QbHost* host, float x, float y, bool down) {
+    char  out[128] = {};
+    float left = 0.0f, top = 0.0f, w = 0.0f, h = 0.0f;
+    ui(host, "(guide-example-rect " GUIDE ")", out, sizeof(out));
+    SUMMA_TEST_ASSERT_MSG(sscanf(out, "(%f %f %f %f)", &left, &top, &w, &h) == 4, out);
+    KmInputState* const in = &host->engine.input;
+    x                      = left + x * w;
+    y                      = top + y * h;
+    in->mouse_dx           = x - in->mouse_x;
+    in->mouse_dy           = y - in->mouse_y;
+    in->mouse_x            = x;
+    in->mouse_y            = y;
+    if (down && !in->mouse_down[KM_MOUSE_LEFT])
+        in->mouse_pressed[KM_MOUSE_LEFT] = true;
+    if (!down && in->mouse_down[KM_MOUSE_LEFT])
+        in->mouse_released[KM_MOUSE_LEFT] = true;
+    in->mouse_down[KM_MOUSE_LEFT] = down;
+    frame(host);
+}
+
+static void type_keys(QbHost* host, const char* keys) {
+    for (; *keys; ++keys)
+        press(host, *keys);
+}
+
+/* Does what the page asks for, as a kid would. */
+static void complete_example(QbHost* host, const char* id) {
+    if (strcmp(id, "rooms") == 0) {
+        press(host, '2');
+    } else if (strcmp(id, "tips") == 0) {
+        example_mouse(host, 0.5f, 0.5f, false);
+        example_mouse(host, 0.31f, 0.965f, false);
+        frames(host, 40);
+    } else if (strcmp(id, "art-keys") == 0) {
+        type_keys(host, "qsc");
+    } else if (strcmp(id, "art-shapes") == 0) {
+        type_keys(host, "   ");
+    } else if (strcmp(id, "art-mix") == 0) {
+        key_down(host, 'q');
+        frame(host);
+        press(host, 's');
+        host->engine.input.keys_down['q'] = false;
+        frame(host);
+    } else if (strcmp(id, "art-mouse") == 0) {
+        for (int i = 0; i < 12; ++i)
+            example_mouse(host, 0.3f + 0.02f * (float)i, 0.5f, true);
+        example_mouse(host, 0.6f, 0.5f, false);
+    } else if (strcmp(id, "art-type") == 0) {
+        press(host, KM_KEY_TAB);
+        type_keys(host, "hi");
+    } else if (strcmp(id, "art-turtle") == 0) {
+        press(host, KM_KEY_F2);
+        type_keys(host, "forward 90");
+        press(host, KM_KEY_ENTER);
+    } else if (strcmp(id, "art-time") == 0) {
+        type_keys(host, "[[[[[");
+    } else if (strcmp(id, "music-notes") == 0) {
+        type_keys(host, "p");
+    } else if (strcmp(id, "music-drums") == 0) {
+        type_keys(host, "4");
+    } else if (strcmp(id, "music-change") == 0) {
+        press(host, KM_KEY_F2);
+        click_text(host, "trumpet");
+    } else if (strcmp(id, "music-loop") == 0) {
+        type_keys(host, " asd");
+    } else if (strcmp(id, "music-speed") == 0) {
+        type_keys(host, "]]");
+    } else if (strcmp(id, "play-words") == 0) {
+        type_keys(host, "cat");
+    } else if (strcmp(id, "play-say") == 0) {
+        press(host, KM_KEY_ENTER);
+    } else if (strcmp(id, "play-sums") == 0) {
+        type_keys(host, "2+3");
+    } else if (strcmp(id, "play-patterns") == 0) {
+        type_keys(host, "2 4 6");
+    }
+}
+
+static void test_every_live_example(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        import_guide(host);
+        type_keys(host, "qwe");
+        remember_work(host);
+        char out[64] = {};
+        ui(host, "(length examples)", out, sizeof(out));
+        const size_t count = strtoul(out, nullptr, 10);
+        SUMMA_TEST_ASSERT(count >= 17u);
+        for (size_t i = 0u; i < count; ++i) {
+            char id[64]      = {};
+            char source[128] = {};
+            tap_f1(host);
+            snprintf(source, sizeof(source), "(list-ref examples %zu)", i);
+            ui(host, source, id, sizeof(id));
+            snprintf(source, sizeof(source), "(begin (guide-open! " GUIDE " '%s #f '(art music play)) #t)", id);
+            expect_ui(host, source, "#t");
+            frames(host, 3);
+            expect_ui(host, "(guide-goal-met? " GUIDE ")", "#f");
+            SUMMA_TEST_ASSERT(!shows(host, "You did it! Keep playing if you like."));
+            complete_example(host, id);
+            frame(host);
+            SUMMA_TEST_ASSERT_MSG(shows(host, "You did it! Keep playing if you like."), id);
+
+            host->engine.input.mods = KM_MOD_CTRL; /* cannot save over a kid's work */
+            press(host, 's');
+            host->engine.input.mods = 0u;
+            click_text(host, "Start over");
+            expect_ui(host, "(guide-goal-met? " GUIDE ")", "#f");
+            complete_example(host, id);
+            expect_ui(host, "(guide-goal-met? " GUIDE ")", "#t");
+            press(host, KM_KEY_F4);
+            expect_ui(host, "(guide-goal-met? " GUIDE ")", "#f");
+            press(host, KM_KEY_ESCAPE);
+            NO_GUIDE(host);
+            expect_ui(host, "(equal? (car work) (car (kid-work)))", "#t"); /* Art ran again, and is the same */
+            expect_ui(host, "(same-as-before?)", "#t");
+        }
+        press(host, 'q');
+        SUMMARY(host, "marks=4");
+    }
+}
+
+static void test_guide_pages_fit(void) {
+    static const uint32_t sizes[][2] = {{1280u, 800u}, {1024u, 768u}};
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        import_guide(host);
+        for (size_t i = 0u; i < 2u; ++i) {
+            km_engine_resize(&host->engine, sizes[i][0], sizes[i][1]);
+            expect_ui(host, "(guide-problems " GUIDE ")", "()");
+            char out[16] = {};
+            ui(host, "(length guide-pages)", out, sizeof(out));
+            const size_t count = strtoul(out, nullptr, 10);
+            tap_f1(host);
+            expect_ui(host, "(begin (guide-open! " GUIDE " 'around #f '()) #t)", "#t");
+            for (size_t page = 0u; page < count; ++page) {
+                frame(host);
+                /* Every word that a page itself says is on the screen, and so are those in its picture. */
+                const KmDrawList* const dl   = &host->engine.draw;
+                KmRect                  clip = {0.0f, 0.0f, (float)sizes[i][0], (float)sizes[i][1]};
+                bool                    in   = true;
+                for (size_t c = 0u; c < dl->count; ++c) {
+                    const KmDrawCmd* const cmd = &dl->cmds[c];
+                    if (cmd->kind == KM_CMD_CLIP)
+                        in = !cmd->as.clip.enabled;
+                    if (cmd->kind != KM_CMD_TEXT || !in)
+                        continue;
+                    const float w = 6.0f * cmd->as.text.scale * (float)cmd->as.text.len;
+                    SUMMA_TEST_ASSERT_MSG(cmd->as.text.x >= clip.x && cmd->as.text.x + w <= clip.w + 6.0f &&
+                                              cmd->as.text.y + 7.0f * cmd->as.text.scale <= clip.h,
+                                          dl->str_buf + cmd->as.text.offset);
+                }
+                SUMMA_TEST_ASSERT(shows(host, "Next") == (page + 1u < count));
+                press(host, KM_KEY_PGDN);
+            }
+            press(host, KM_KEY_PGUP);
+            AT_PAGE(host, "parents-dark");
+            press(host, KM_KEY_ESCAPE);
+        }
+    }
+}
+
+static void test_guide_search(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        import_guide(host);
+        expect_ui(host, "(map page-id (guide-find " GUIDE " \"Mix COL\"))", "(art-mix)");
+        tap_f1(host);
+        press(host, KM_KEY_F3);
+        type_keys(host, "trumpet");
+        SUMMA_TEST_ASSERT(shows(host, "Instruments") && !shows(host, "Getting around"));
+        press(host, KM_KEY_ENTER);
+        AT_PAGE(host, "music-change");
+        SUMMA_TEST_ASSERT(shows(host, "Getting around")); /* the contents are back */
+
+        click_text(host, "Find (F3)");
+        type_keys(host, "drum");
+        expect_ui(host, "(> (length (guide-find " GUIDE " \"drum\")) 1)", "#t");
+        press(host, KM_KEY_DOWN);
+        press(host, KM_KEY_ENTER);
+        expect_ui(host, "(eq? (guide-page-id " GUIDE ") (page-id (cadr (guide-find " GUIDE " \"drum\"))))", "#t");
+
+        press(host, KM_KEY_F3);
+        type_keys(host, "zebrax");
+        SUMMA_TEST_ASSERT(shows(host, "No page has that."));
+        press(host, KM_KEY_ENTER);
+        press(host, KM_KEY_BACKSPACE);
+        press(host, KM_KEY_F3); /* gives up */
+        SUMMA_TEST_ASSERT(shows(host, "Getting around"));
+        press(host, KM_KEY_F3);
+        type_keys(host, "turtle");
+        click_text(host, "The turtle");
+        AT_PAGE(host, "art-turtle");
+        SUMMARY(host, "marks=0");
+    }
+}
+
+static void test_guide_moves_around(void) {
+    new_data_dir();
+    WITH_SHELL(host, "play", false) {
+        import_guide(host);
+        tap_f1(host);
+        AT_PAGE(host, "play");
+        press(host, KM_KEY_PGDN);
+        AT_PAGE(host, "play-words");
+        press(host, KM_KEY_LEFT); /* belongs to the example */
+        AT_PAGE(host, "play-words");
+        click_text(host, "Back");
+        AT_PAGE(host, "play");
+        press(host, KM_KEY_LEFT);
+        AT_PAGE(host, "music-speed");
+        click_text(host, "For parents");
+        AT_PAGE(host, "parents");
+        click_text(host, "Family words");
+        AT_PAGE(host, "parents-words");
+        click_text(host, "Look at: Play");
+        AT_PAGE(host, "play");
+        SUMMA_TEST_ASSERT(host->engine.input.text_len == 0u);
+        press(host, KM_KEY_F5); /* reads it, which must do no harm */
+        AT_PAGE(host, "play");
+
+        click_text(host, "Logic");
+        AT_PAGE(host, "logic");
+        press(host, KM_KEY_F6);
+        NO_GUIDE(host);
+        IN_ROOM(host, "logic");
+        tap_f1(host);
+        click_text(host, "Write"); /* a room that is not turned on */
+        AT_PAGE(host, "write");
+        SUMMA_TEST_ASSERT(!shows(host, "Try it in the room"));
+        press(host, KM_KEY_F6);
+        AT_PAGE(host, "write");
+
+        /* Esc closes the instruments of the example first, as in the room. */
+        click_text(host, "Music");
+        click_text(host, "Instruments");
+        press(host, KM_KEY_F2);
+        SUMMA_TEST_ASSERT(shows(host, "steel-drum"));
+        press(host, KM_KEY_ESCAPE);
+        AT_PAGE(host, "music-change");
+        SUMMA_TEST_ASSERT(!shows(host, "steel-drum"));
+        press(host, KM_KEY_ESCAPE);
+        NO_GUIDE(host);
+    }
+}
+
+static void test_guide_in_the_menus(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        press(host, KM_KEY_ESCAPE);
+        click_text(host, "Guide");
+        AT_PAGE(host, "art");
+        press(host, KM_KEY_ESCAPE);
+        NO_GUIDE(host);
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+
+        press(host, KM_KEY_F10);
+        click_text(host, "Guide");
+        AT_PAGE(host, "parents");
+        SUMMA_TEST_ASSERT(shows(host, "For parents: the Parent Menu"));
+        click(host, 700.0f, 400.0f); /* a picture of the menu does nothing */
+        type_keys(host, "ab");
+        press(host, KM_KEY_ENTER);
+        press(host, KM_KEY_ESCAPE);
+        NO_GUIDE(host);
+        SUMMA_TEST_ASSERT(MENU(host));
+        SUMMARY(host, ":profile \"explorer\"");
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(!MENU(host));
+
+        tap_f1(host);
+        press(host, KM_KEY_F10);
+        NO_GUIDE(host);
+        SUMMA_TEST_ASSERT(MENU(host));
+        SUMMARY(host, "marks=0");
+    }
+}
+
+static void test_guide_in_littles_mode(void) {
+    static const char* const names[] = {"music", "art"};
+    new_data_dir();
+    for (size_t i = 0u; i < 2u; ++i) {
+        WITH_SHELL(host, names[i], true) {
+            import_guide(host);
+            frame(host);
+            click(host, 1252.0f, 24.0f);
+            SUMMA_TEST_ASSERT(state_has(host, i == 0u ? ":guide \"music\"" : ":guide \"art\""));
+            SUMMA_TEST_ASSERT(!shows(host, "Getting around") && !shows(host, "Blocks") && !shows(host, "For parents"));
+            press(host, KM_KEY_PGUP); /* there is nothing before it */
+            SUMMA_TEST_ASSERT(state_has(host, i == 0u ? ":guide \"music\"" : ":guide \"art\""));
+            for (int n = 0; n < 20; ++n)
+                press(host, KM_KEY_PGDN);
+            SUMMA_TEST_ASSERT(state_has(host, i == 0u ? ":guide \"music-speed\"" : ":guide \"art-time\""));
+            expect_ui(host, "(guide-find " GUIDE " \"butterfly family\")", "()");
+            press(host, KM_KEY_F6);
+            NO_GUIDE(host);
+            SUMMA_TEST_ASSERT(state_has(host, i == 0u ? ":room \"music\"" : ":room \"art\""));
+        }
+    }
+}
+
+/* A grown-up made the screen dark, so F1 does not light it up. */
+static void test_guide_and_no_screen_music(void) {
+    new_data_dir();
+    WITH_SHELL(host, "music", false) {
+        press(host, KM_KEY_F10);
+        click_text(host, NO_SCREEN);
+        press(host, KM_KEY_F10);
+        tap_f1(host);
+        NO_GUIDE(host);
+        click(host, 1252.0f, 24.0f);
+        NO_GUIDE(host);
+        SUMMA_TEST_ASSERT(MESSAGE(host));
+        press(host, KM_KEY_F10);
+        tap_f1(host);
+        AT_PAGE(host, "parents");
+    }
+}
+
+static void test_guide_pauses_everything(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frames(host, 30); /* Blocks runs its program when it opens */
+        SUMMA_TEST_ASSERT(host->playback.playing && !host->playback.paused);
+        tap_f1(host);
+        const size_t step = host->playback.step;
+        frames(host, 180);
+        SUMMA_TEST_ASSERT(host->playback.step == step && host->playback.paused);
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(!host->playback.paused);
+        frames(host, 60);
+        SUMMA_TEST_ASSERT(host->playback.step > step);
+
+        press(host, KM_KEY_F6); /* one that the kid paused stays paused */
+        SUMMA_TEST_ASSERT(host->playback.paused);
+        tap_f1(host);
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(host->playback.paused);
+    }
+    WITH_SHELL(host, "music", false) {
+        import_guide(host);
+        type_keys(host, " asd");
+        tap_f1(host);
+        remember_work(host);
+        frames(host, 180);
+        expect_ui(host, "(same-as-before?)", "#t"); /* the loop stands still */
+        press(host, KM_KEY_ESCAPE);
+        frames(host, 60);
+        expect_ui(host, "(same-as-before?)", "#f");
+    }
+}
+
+static void test_guide_keys_stay_out_of_the_room(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        import_guide(host);
+        type_keys(host, "qw");
+        remember_work(host);
+        tap_f1(host);
+        type_keys(host, "abc [ ");
+        press(host, KM_KEY_TAB);
+        press(host, KM_KEY_F2);
+        host->engine.input.mods = KM_MOD_SHIFT; /* would arm Sticky Shift */
+        frame(host);
+        host->engine.input.mods = 0u;
+        frame(host);
+        for (float x = 20.0f; x < 1280.0f; x += 180.0f)
+            click(host, x, 560.0f);
+        expect_ui(host, "(same-as-before?)", "#t");
+        if (state_has(host, ":guide \""))
+            press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(!shows(host, "SHIFT"));
+        SUMMARY(host, "marks=2");
+
+        tap_f1(host);
+        key_down(host, KM_KEY_ESCAPE);
+        frames(host, 3);
+        NO_GUIDE(host);
+        SUMMA_TEST_ASSERT(!SWITCHER(host)); /* while Esc is held */
+        host->engine.input.keys_down[KM_KEY_ESCAPE] = false;
+        frame(host);
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host));
+    }
+}
+
 int main(int argc, char** argv) {
     const char* const runfiles = getenv("TEST_SRCDIR");
     snprintf(g_runfiles, sizeof(g_runfiles), "%s", runfiles ? runfiles : ".");
@@ -1633,5 +2118,15 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_music_controls_explain_themselves);
     SUMMA_TEST_RUN(test_every_room_tile_has_a_tip);
     SUMMA_TEST_RUN(test_every_parent_menu_control_has_a_tip);
+    SUMMA_TEST_RUN(test_guide_from_every_room);
+    SUMMA_TEST_RUN(test_every_live_example);
+    SUMMA_TEST_RUN(test_guide_pages_fit);
+    SUMMA_TEST_RUN(test_guide_search);
+    SUMMA_TEST_RUN(test_guide_moves_around);
+    SUMMA_TEST_RUN(test_guide_in_the_menus);
+    SUMMA_TEST_RUN(test_guide_in_littles_mode);
+    SUMMA_TEST_RUN(test_guide_and_no_screen_music);
+    SUMMA_TEST_RUN(test_guide_pauses_everything);
+    SUMMA_TEST_RUN(test_guide_keys_stay_out_of_the_room);
     return summa_test_end();
 }

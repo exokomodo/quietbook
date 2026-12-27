@@ -94,7 +94,11 @@
 (rest-at! 120 120)
 (frame! 0.25 120 120 'key 'f1)
 (check "a short press shows no labels" (list (shown) (tooltip-labels? tt)) '(#f #f))
+(check "still down" (tooltip-tapped? tt) #f)
 (frame! 0.1 120 120)
+(check "a tap ends when F1 comes up" (tooltip-tapped? tt) #t)
+(frame! 0.1 120 120)
+(check "only once" (tooltip-tapped? tt) #f)
 (frame! 0.25 120 120 'key 'f1)
 (check "two short presses do not add up" (tooltip-labels? tt) #f)
 (frame! 0.25 120 120 'f1)
@@ -104,7 +108,7 @@
 (frame! 1 200 120 'f1)
 (check "labels replace the tip" (list (shown) (tooltip-labels? tt)) '(#f #t))
 (frame! 0.1 0 0)
-(check "released" (tooltip-labels? tt) #f)
+(check "released" (list (tooltip-labels? tt) (tooltip-tapped? tt)) '(#f #f))
 
 ;;; Staying on the screen
 

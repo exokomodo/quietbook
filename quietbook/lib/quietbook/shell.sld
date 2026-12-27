@@ -1,12 +1,13 @@
-;;; (quietbook shell) — the seven rooms, the room switcher, the Parent Menu, Littles Mode, and USB packs.
+;;; (quietbook shell) — the seven rooms, the room switcher, the Parent Menu, Littles Mode, USB packs, and the guide.
 ;;;
 ;;; Rooms read the keyboard and mouse by themselves. To keep input away from the room under a menu, the shell runs it
-;;; with the input that its update takes from tests: no keys and no clicks. So its music and auto-save go on.
+;;; with the input that its update takes from tests: no keys and no clicks. So its music and auto-save go on. The guide
+;;; stops the room instead: it does not run at all until the guide closes.
 (define-library (quietbook shell)
-  (export shell-init shell-update! shell-draw shell-room-state shell-tips shell-pack-words)
+  (export shell-init shell-update! shell-draw shell-room-state shell-tips shell-pack-words shell-guide)
   (import (scheme base) (scheme cxr) (scheme read) (scheme write)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook profiles)
-          (quietbook tooltip)
+          (quietbook tooltip) (quietbook guide)
           (quietbook room-art) (quietbook room-music) (quietbook room-play) (quietbook room-blocks)
           (quietbook room-scheme) (quietbook room-logic) (quietbook room-write))
   (begin
@@ -52,6 +53,9 @@
                   room-write-update! room-write-draw room-write-state-summary
                   room-write-tips "Write a story and keep it." no-typing)))
 
+    ;; The last tile of the switcher, which is not a room.
+    (define guide-tile (make-room 'guide "Guide" 'ink #f #f #f #f "See how everything works." #f))
+
     ;; The place of a room in `rooms`.
     (define (room-index name)
       (let loop ((rest rooms) (i 0))
@@ -63,10 +67,11 @@
     ;; kid seen since the start, because the work in those rooms belongs to one kid.
     ;; `selected` is a place in `rooms` while the switcher is open, and #f while it is closed.
     ;; `release` is a key that the room must not see until it is let go, or #f.
+    ;; `guide` covers everything else while it is open, and `paused?` is whether it paused a program.
     ;; `blocks-seq` counts the programs that had run when the kid left Blocks, or is #f after a change of kid.
     (define-record-type <shell>
       (make-shell profiles sticky states desks room selected release switcher-held? menu-held? blocks-seq
-                  new-name message scroll tooltip)
+                  new-name message scroll tooltip guide paused?)
       shell?
       (profiles profiles)
       (sticky sticky)
@@ -81,7 +86,9 @@
       (new-name new-name set-new-name!)
       (message message set-message!)
       (scroll scroll set-scroll!)
-      (tooltip tooltip))
+      (tooltip tooltip)
+      (guide shell-guide)
+      (paused? paused? set-paused!))
 
     (define (shell-room-state s name) (cdr (assq name (states s))))
     (define (set-state! s name state) (set-cdr! (assq name (states s)) state))
@@ -111,7 +118,7 @@
                                     (cons 'write (room-write-init slug)))
                               (list (cons slug desk))
                               (if (profiles-littles? p) (profiles-littles-room p) wanted)
-                              #f #f #f #f 0 "" "" 0 (make-tooltip))))
+                              #f #f #f #f 0 "" "" 0 (make-tooltip) (make-guide (scenes p)) #f)))
           (keep-music-dark! s)
           (load-pack! s)
           (when (eq? (room s) 'play) (room-play-open! (shell-room-state s 'play)))
@@ -169,14 +176,17 @@
     ;;; The room switcher
 
     (define columns 4)
-    (define (tile-count s) (if (profiles-write-enabled? (profiles s)) 7 6))
+    (define (room-count s) (if (profiles-write-enabled? (profiles s)) 7 6))
+    (define (tile-count s) (+ (room-count s) 1)) ; the last one is the guide
+    (define (tile s i) (if (< i (room-count s)) (list-ref rooms i) guide-tile))
+    (define (tile-key s i) (if (< i (room-count s)) (number->string (+ i 1)) "F1"))
 
     (define (open-switcher! s)
-      (let ((here (room-index (room s)))) (set-selected! s (if (< here (tile-count s)) here 0))))
+      (let ((here (room-index (room s)))) (set-selected! s (if (< here (room-count s)) here 0))))
 
     (define (choose! s i)
       (set-selected! s #f)
-      (enter! s (room-name (list-ref rooms i))))
+      (if (< i (room-count s)) (enter! s (room-name (tile s i))) (open-guide! s)))
 
     (define (tile-side) (min 200 (/ (- (km/width) 32) (+ columns 0.5)) (/ (- (km/height) 32) 3)))
 
@@ -197,9 +207,10 @@
 
     (define (pressed-number s)
       (let loop ((i 0))
-        (and (< i (tile-count s)) (if (km/key-pressed? (+ 49 i)) i (loop (+ i 1))))))
+        (and (< i (room-count s)) (if (km/key-pressed? (+ 49 i)) i (loop (+ i 1))))))
 
-    (define (use-switcher! s)
+    ;; Returns the tile that was chosen in this frame, or #f.
+    (define (chosen-tile! s)
       (define (move! step)
         (let ((to (+ (selected s) step)))
           (when (< -1 to (tile-count s)) (set-selected! s to))))
@@ -208,17 +219,21 @@
       (when (km/key-pressed? key-up) (move! (- columns)))
       (when (km/key-pressed? key-down) (move! columns))
       (let ((number (pressed-number s)) (tile (clicked-tile s)))
-        (cond (number (set-release! s (+ 49 number)) (choose! s number))
-              (tile (choose! s tile))
-              ((km/key-pressed? key-enter) (set-release! s key-enter) (choose! s (selected s))))))
+        (cond (number (set-release! s (+ 49 number)) number)
+              (tile tile)
+              ((km/key-pressed? key-enter) (set-release! s key-enter) (selected s))
+              (else #f))))
+
+    (define (use-switcher! s)
+      (let ((i (chosen-tile! s))) (when i (choose! s i))))
 
     (define (switcher-tips s)
       (let loop ((i 0))
         (if (= i (tile-count s))
             '()
-            (let ((r (list-ref rooms i)) (place (tile-place i)))
+            (let ((r (tile s i)) (place (tile-place i)))
               (cons (make-tip (list (car place) (cadr place) (tile-side) (tile-side))
-                              (room-title r) (room-about r) (number->string (+ i 1)))
+                              (room-title r) (room-about r) (tile-key s i))
                     (loop (+ i 1)))))))
 
     ;;; USB packs
@@ -304,7 +319,7 @@
     (define menu-spacing 10)
     (define menu-header 40)
     (define menu-rows
-      '((who 20 1) (kids 100 1) (new-kid 32 3) (littles 32 2) (no-screen 32 1) (extras 36 2) (message 24 1) (close 40 2)))
+      '((who 20 1) (kids 100 1) (new-kid 32 3) (littles 32 2) (no-screen 32 1) (extras 36 2) (message 24 1) (close 40 3)))
     (define kid-columns 3)
     (define kid-height 32)
 
@@ -388,7 +403,8 @@
                      (if (profiles-write-enabled? p) "Put away the room for stories." "Open a room for writing stories.") #f)
            (make-tip (menu-cell 'extras 1) "Words" "Get your family's words from a USB stick." #f)
            (make-tip (menu-cell 'close 0) "Close" "Go back to the room." "Esc")
-           (make-tip (menu-cell 'close 1) "Quit" "Save your work and leave QuietBook." #f)))
+           (make-tip (menu-cell 'close 1) "Guide" "See how everything works." "F1")
+           (make-tip (menu-cell 'close 2) "Quit" "Save your work and leave QuietBook." #f)))
          (+ (cadr panel) menu-header) (+ (cadr panel) (list-ref panel 3)))))
 
     ;; A checkbox that calls `set!` and saves when it changes.
@@ -453,9 +469,98 @@
         (km/ui-label (message s))
         (menu-row! 'close)
         (when (km/ui-button "close-menu" "Close Menu") (set-menu! s #f))
+        (when (km/ui-button "open-guide" "Guide") (open-guide! s))
         (when (km/ui-button "quit" "Quit QuietBook") (quit! s))
         (km/ui-end-panel)
         (km/ui-pop-theme!)))
+
+    ;;; The guide
+
+    ;; The rooms that a kid can go to now.
+    (define (open-rooms s)
+      (if (littles? s)
+          (list (room s))
+          (let loop ((i (- (room-count s) 1)) (names '()))
+            (if (< i 0) names (loop (- i 1) (cons (room-name (list-ref rooms i)) names))))))
+
+    ;; Opens at the room, or from the Parent Menu at the pages for parents. The menu is still there afterwards.
+    ;; ponytail: a story that is not saved yet stays so until the guide closes.
+    (define (open-guide! s)
+      (set-selected! s #f)
+      (let ((plays? (lambda (key alist) (cdr (assq key alist)))))
+        (when (or (plays? 'playing? (qb/sandbox-playback)) (plays? 'pending? (qb/sandbox-result)))
+          (qb/sandbox-playback-set! 'pause)
+          (set-paused! s #t)))
+      (qb/hush!)
+      (guide-open! (shell-guide s) (if (and (menu-open? s) (not (littles? s))) 'parents (room s))
+                   (and (littles? s) (list (room s))) (open-rooms s)))
+
+    (define (close-guide! s)
+      (guide-close! (shell-guide s))
+      (qb/hush!)
+      (when (paused? s)
+        (set-paused! s #f)
+        (qb/sandbox-playback-set! 'resume)))
+
+    (define (use-guide! s dt)
+      (let ((menu-key? (and (not (menu-held? s)) (menu-keys? km/key-pressed?)))
+            (action (guide-update! (shell-guide s) dt)))
+        (set-menu-held! s (or (km/key-down? key-f10) (km/key-down? 112)))
+        (set-switcher-held! s (switcher-key-down?))
+        (cond (menu-key?
+               (close-guide! s)
+               (set-release! s 112)
+               (unless (menu-open? s) (set-menu! s #t)))
+              ((eq? action 'close)
+               (close-guide! s)
+               (set-release! s key-escape))
+              (action ; (go room)
+               (close-guide! s)
+               (when (menu-open? s) (set-menu! s #f))
+               (set-release! s key-f6)
+               (enter! s (cadr action)))
+              ((tooltip-tapped? (tooltip s)) (close-guide! s)))))
+
+    (define (help-clicked?)
+      (and (km/mouse-pressed? 0) (tip-at (list (guide-help-tip)) (km/mouse-x) (km/mouse-y)) #t))
+
+    ;; The guide's pictures of the switcher and the Parent Menu, with a shell that has no rooms and nobody's settings.
+    (define (empty-shell p)
+      (make-shell p (make-sticky-input) '() '() 'art 0 #f #f #f 0 "" "" 0 (make-tooltip) #f #f))
+
+    ;; The state of the first one is (name-of-the-tile-chosen . shell).
+    (define (scenes p)
+      (list
+       (make-scene 'rooms 1024 640
+                   (lambda () (cons #f (empty-shell p)))
+                   (lambda (state dt sticky)
+                     (let ((s (cdr state)))
+                       (if (selected s)
+                           (let ((i (chosen-tile! s)))
+                             (when i
+                               (set-car! state (room-name (tile s i)))
+                               (set-room! s (tile s i))
+                               (set-selected! s #f)))
+                           (when (switcher-key-pressed?) (set-selected! s 0)))))
+                   (lambda (state)
+                     (apply km/clear (qb-palette-color 'canvas-bg))
+                     (if (selected (cdr state)) (draw-switcher (cdr state)) (draw-arrival (room (cdr state)))))
+                   (lambda (state) (switcher-tips (cdr state)))
+                   (lambda (state) #f))
+       (make-scene 'parents 1024 640
+                   (lambda ()
+                     (let ((s (empty-shell (profiles-new)))) (set-selected! s #f) s))
+                   (lambda (s dt sticky) #f)
+                   (lambda (s) (apply km/clear (qb-palette-color 'canvas-bg)) (draw-menu s))
+                   menu-tips
+                   (lambda (s) #f))))
+
+    ;; What the small switcher shows after a tile is chosen.
+    (define (draw-arrival r)
+      (let ((middle (/ (km/width) 2)))
+        (qb-draw-room-header (room-title r) "" "~: rooms")
+        (qb-draw-centered (room-title r) middle (* 0.4 (km/height)) 10 (qb-palette-color (room-color r)))
+        (qb-draw-centered (room-about r) middle (* 0.6 (km/height)) 3 (qb-palette-color 'ink))))
 
     ;;; One frame
 
@@ -506,36 +611,48 @@
         (km/set-state! "profile" (profiles-active-slug p))
         (km/set-state! "littles" (profiles-littles? p))
         (km/set-state! "write-enabled" (profiles-write-enabled? p))
+        (let ((page (guide-page-id (shell-guide s)))) (km/set-state! "guide" (and page (symbol->string page))))
         (km/set-state! "frame" (km/frame))
         (km/set-state! "room-summary" (summary-text ((room-summary r) (shell-room-state s (room s)))))))
 
     ;; The tips for what is on screen now. An open menu covers those of the room.
     (define (shell-tips s)
-      (cond ((menu-open? s) (menu-tips s))
+      (cond ((guide-open? (shell-guide s)) (guide-tips (shell-guide s)))
+            ((menu-open? s) (menu-tips s))
             ((selected s) (switcher-tips s))
             ((music-dark? s) '())
-            (else ((room-tips (list-ref rooms (room-index (room s)))) (shell-room-state s (room s))))))
+            (else (append ((room-tips (list-ref rooms (room-index (room s)))) (shell-room-state s (room s)))
+                          (list (guide-help-tip))))))
 
     (define (shell-update! s dt)
+      (if (guide-open? (shell-guide s)) (use-guide! s dt) (use-room! s dt))
+      (tooltip-update! (tooltip s) dt (shell-tips s))
+      (publish! s))
+
+    (define (use-room! s dt)
       (sticky-input-update! (sticky s))
-      (let ((covered? (or (menu-open? s) (selected s))))
-        (use-menus! s)
+      (let* ((covered? (or (menu-open? s) (selected s)))
+             ;; A dark screen stays dark, because a grown-up wants it so. The Parent Menu still opens the guide there.
+             (help? (and (or covered? (not (music-dark? s)))
+                         (or (tooltip-tapped? (tooltip s)) (and (not covered?) (help-clicked?))))))
+        (unless help? (use-menus! s))
         (when (and (release s) (not (km/key-down? (release s)))
                    (not (km/key-pressed? (release s))))
           (set-release! s #f))
-        (let* ((r (list-ref rooms (room-index (room s))))
-               (quiet? (or covered? (menu-open? s) (selected s) (release s))))
-          (apply (room-update! r) (shell-room-state s (room s)) dt (sticky s) (if quiet? (room-quiet r) '()))))
-      (carry-program! s)
-      (tooltip-update! (tooltip s) dt (shell-tips s))
-      (publish! s))
+        (if help?
+            (open-guide! s)
+            (let* ((r (list-ref rooms (room-index (room s))))
+                   (quiet? (or covered? (menu-open? s) (selected s) (release s))))
+              (unless (guide-open? (shell-guide s)) ; its tile was chosen
+                (apply (room-update! r) (shell-room-state s (room s)) dt (sticky s) (if quiet? (room-quiet r) '()))))))
+      (carry-program! s))
 
     ;;; Drawing
 
     (define (dim-room) (apply km/rect 0 0 (km/width) (km/height) '(246 241 231 215)))
 
     (define (draw-tile s i)
-      (let* ((r (list-ref rooms i))
+      (let* ((r (tile s i))
              (place (tile-place i))
              (x (car place))
              (y (cadr place))
@@ -545,7 +662,7 @@
         (apply km/rect x y side side (qb-palette-color 'panel-bg))
         (apply km/rect x y side (* 0.08 side) (qb-palette-color (room-color r)))
         (apply km/rect-lines x y side side (if chosen? 4 1) (qb-palette-color (if chosen? 'ink 'panel-border)))
-        (qb-draw-centered (number->string (+ i 1)) middle (+ y (* 0.24 side)) (/ side 22) (qb-palette-color (room-color r)))
+        (qb-draw-centered (tile-key s i) middle (+ y (* 0.24 side)) (/ side 22) (qb-palette-color (room-color r)))
         (qb-draw-centered (room-title r) middle (+ y (* 0.72 side)) (/ side 60) (qb-palette-color 'ink))))
 
     (define (draw-switcher s)
@@ -558,11 +675,14 @@
           (loop (+ i 1)))))
 
     (define (shell-draw s)
+      (if (guide-open? (shell-guide s)) (guide-draw (shell-guide s)) (draw-room s))
+      (tooltip-draw (tooltip s)))
+
+    (define (draw-room s)
       (if (eq? (room s) 'art) ; it hides the preview of the next mark under a menu
           (room-art-draw (shell-room-state s 'art) (or (menu-open? s) (selected s)))
           ((room-draw (list-ref rooms (room-index (room s)))) (shell-room-state s (room s))))
       (when (and (sticky-shift-armed? (sticky s)) (not (music-dark? s)))
         (qb-draw-pill (- (km/width) 100) 100 84 28 "SHIFT" (qb-palette-color 'accent-teal) (qb-palette-color 'canvas-bg)))
       (cond ((menu-open? s) (dim-room) (draw-menu s))
-            ((selected s) (draw-switcher s)))
-      (tooltip-draw (tooltip s)))))
+            ((selected s) (draw-switcher s))))))
