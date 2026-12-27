@@ -6,6 +6,7 @@
         (quietbook play-pictures)
         (quietbook play-words)
         (quietbook words)
+        (quietbook tooltip)
         (quietbook room-play))
 
 (define (check name got want)
@@ -416,6 +417,56 @@
 (check "only a picture can be clicked" (room-play-input play) "")
 (m-click! 356 500)
 (check "a suggestion" (list (room-play-input play) (room-play-recent play)) (list (car suggested) (list (car suggested))))
+
+;;; Tips
+
+(define (tips) (room-play-tips play))
+(define (tip-heads) (map (lambda (tip) (list (tip-title tip) (tip-key tip))) (tips)))
+(define (title-at x y) (let ((tip (tip-at (tips) x y))) (and tip (tip-title tip))))
+
+;; Clicks all over the screen. A click that changes anything has to land on the tip of what it shows.
+(define (check-clicks-have-tips name setup!)
+  (setup!)
+  (let next-row ((y 2))
+    (when (< y 800)
+      (let next ((x 2))
+        (when (< x 1280)
+          (let ((before (summary)) (title (title-at x y)))
+            (m-click! x y)
+            (unless (equal? (summary) before)
+              (unless (equal? title (room-play-input play))
+                (error (string-append name ": no tip at " (number->string x) "," (number->string y))))
+              (setup!)))
+          (next (+ x 31))))
+      (next-row (+ y 15)))))
+
+(define (start!) (set! play (room-play-init)) (room-play-open! play))
+(define (with-recent!) (start!) (run! "dino") (run! "2 + 3") (run! "cat"))
+(check-clicks-have-tips "start screen" start!)
+(check-clicks-have-tips "recent words" with-recent!)
+(check-clicks-have-tips "close words" (lambda () (with-recent!) (type! "moose")))
+(check-clicks-have-tips "an old line" (lambda () (with-recent!) (press! key-up)))
+(check-clicks-have-tips "abacus" (lambda () (with-recent!) (type! "347")))
+
+(start!)
+(check "start tips" (tip-heads) (cons '("Type here" "Enter") (map (lambda (entry) (list (car entry) #f)) (room-play-suggestions play))))
+(check "typing box" (title-at 640 118) "Type here")
+(with-recent!)
+(check "Up goes past the line that is showing" (tip-heads) '(("Type here" "Enter") ("cat" #f) ("2 + 3" "Up") ("dino" #f)))
+(type! "347")
+(check "abacus tips" (tip-heads)
+       '(("Type here" "Enter") ("Hundreds" #f) ("Tens" #f) ("Ones" #f) ("cat" "Up") ("2 + 3" #f) ("dino" #f)))
+(check "the rows, from the top" (map (lambda (y) (title-at 640 y)) '(300 440 550)) '("Hundreds" "Tens" "Ones"))
+(check "what a bead is worth" (tip-text (tip-at (tips) 640 300)) "Each red bead here counts as 100.")
+(press! key-up)
+(press! key-up)
+(check "Up and Down" (tip-heads) '(("Type here" "Enter") ("cat" "Down") ("2 + 3" #f) ("dino" "Up")))
+(start!)
+(for-each (lambda (text) (type! text) (check "no abacus" (list text (assoc "Tens" (tip-heads))) (list text #f)) (press! key-enter))
+          '("24" "1000" "10 / 4" "-30" "dog"))
+(set! play (room-play-init))
+(run! long-entry)
+(check "a long line is cut short in its tip too" (caadr (tip-heads)) "the dog and the cat an..")
 
 ;;; Every picture and layout draws
 

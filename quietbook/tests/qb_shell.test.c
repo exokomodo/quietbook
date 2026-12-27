@@ -1488,6 +1488,25 @@ static void test_no_tips_in_no_screen_music(void) {
     }
 }
 
+/* The controls say what is happening now and what a click will do. */
+static void test_music_controls_explain_themselves(void) {
+    new_data_dir();
+    WITH_SHELL(host, "music", false) {
+        frame(host);
+        SUMMA_TEST_ASSERT(shows(host, "Speed 100") && !shows(host, "100 BPM"));
+        click_text(host, "Not recording. Click to start");
+        SUMMA_TEST_ASSERT(shows(host, "Recording. Click to stop"));
+        click_text(host, "Recording. Click to stop");
+        SUMMA_TEST_ASSERT(shows(host, "Not recording. Click to start"));
+        const KmDrawCmd* const clear = find_text(host, "Clear");
+        SUMMA_TEST_ASSERT(clear != nullptr);
+        if (clear)
+            point_at(host, clear->as.text.x, clear->as.text.y);
+        frames(host, 35);
+        SUMMA_TEST_ASSERT(shows(host, "Backspace"));
+    }
+}
+
 static void test_every_room_tile_has_a_tip(void) {
     KmRect tips[32];
     new_data_dir();
@@ -1611,6 +1630,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_tips_wait_and_hide);
     SUMMA_TEST_RUN(test_holding_f1_labels_everything);
     SUMMA_TEST_RUN(test_no_tips_in_no_screen_music);
+    SUMMA_TEST_RUN(test_music_controls_explain_themselves);
     SUMMA_TEST_RUN(test_every_room_tile_has_a_tip);
     SUMMA_TEST_RUN(test_every_parent_menu_control_has_a_tip);
     return summa_test_end();

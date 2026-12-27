@@ -12,7 +12,7 @@
           play-evaluate-input play-detect-pattern play-normalize-math play-spoken-text play-caption)
   (import (scheme base) (scheme char) (scheme inexact) (summa expr)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook play-pictures)
-          (quietbook play-words) (quietbook words))
+          (quietbook play-words) (quietbook words) (quietbook tooltip))
   (begin
     (define strip-height 40)
     (define box-top 72)
@@ -497,11 +497,12 @@
           (set-recalled! play #f)
           (set-done! play #t))))
 
+    ;; Which recent line is showing, or -1. A finished line is the newest one, so the first step back goes past it.
+    (define (recall-from play) (or (recalled play) (if (done? play) 0 -1)))
+
     ;; One step back in time is 1, and one step forward is -1.
     (define (recall! play step)
-      (let* ((from (or (recalled play) -1))
-             ;; A finished line is the newest one, so the first step back goes past it.
-             (from (if (and (done? play) (= from -1)) 0 from))
+      (let* ((from (recall-from play))
              (to (max -1 (min (+ from step) (- (length (room-play-recent play)) 1)))))
         (unless (= to from)
           (when (not (recalled play)) (set-draft! play (if (done? play) "" (room-play-input play))))
@@ -512,6 +513,9 @@
     (define (typed-characters text)
       (keep (lambda (ch) (and (char<=? #\space ch #\}) (not (char=? ch #\`)))) (string->list text)))
 
+    (define (shortened text)
+      (if (> (string-length text) 24) (string-append (string-copy text 0 22) "..") text))
+
     ;; Visible recent pills in the bottom strip, as (index x y w h label text).
     (define (recent-pills play)
       (let ((top (- (km/height) strip-height))
@@ -520,7 +524,7 @@
           (if (null? lines)
               (reverse pills)
               (let* ((text (car lines))
-                     (label (if (> (string-length text) 24) (string-append (string-copy text 0 22) "..") text))
+                     (label (shortened text))
                      (width (+ 32 (* 12 (string-length label)))))
                 (if (< (+ x width) (- (km/width) 16))
                     (loop (cdr lines) (+ n 1) (+ x width 10)
@@ -551,6 +555,20 @@
     (define (result-area)
       (let* ((top (+ box-top box-height 24)) (height (- (caption-y) 36 top)))
         (list (/ (km/width) 2) (+ top (/ height 2)) (- (km/width) 80) height)))
+
+    ;; The typing box, as (x y width height).
+    (define (input-rect)
+      (let ((width (min 960 (- (km/width) 80))))
+        (list (/ (- (km/width) width) 2) box-top width box-height)))
+
+    (define (abacus? result)
+      (let ((value (field 'value result))) (and value (integer? value) (<= 25 value 999))))
+    ;; Where the wires of the abacus go, as (left top width height), without its frame.
+    (define (abacus-rect)
+      (let* ((area (result-area))
+             (width (min 760 (- (list-ref area 2) 280)))
+             (height (min 330 (- (list-ref area 3) 40))))
+        (list (- (car area) (/ width 2)) (- (cadr area) (/ height 2)) width height)))
 
     ;; The words to click, as (left top size word picture): close ones under an unknown word, or suggestions on the start
     ;; screen.
@@ -598,7 +616,27 @@
                 (show! play (list-ref (car cards) 3))
                 (enter! play)))))))
 
-    (define (room-play-tips play) '()) ; none yet
+    (define (room-play-tips play)
+      ;; One for each row of the abacus, with its name and digit at the ends.
+      (define (abacus-tips)
+        (let* ((rect (abacus-rect)) (gap (/ (list-ref rect 3) 3)))
+          (map (lambda (row title text)
+                 (make-tip (list (- (car rect) 155) (+ (cadr rect) (* row gap)) (+ (list-ref rect 2) 235) gap) title text #f))
+               '(0 1 2) '("Hundreds" "Tens" "Ones")
+               '("Each red bead here counts as 100." "Each yellow bead here counts as 10." "Each blue bead here counts as 1."))))
+      (append
+       (list (make-tip (input-rect) "Type here" "Type a word or a sum to see it. Then hear it." "Enter"))
+       (if (abacus? (room-play-result play)) (abacus-tips) '())
+       (map (lambda (card)
+              (let ((size (list-ref card 2)))
+                (make-tip (list (car card) (cadr card) size size) (shortened (list-ref card 3)) "Click to see it and hear it." #f)))
+            (word-cards play))
+       (map (lambda (pill)
+              (let ((steps (- (car pill) (recall-from play))))
+                (make-tip (list (list-ref pill 1) (list-ref pill 2) (list-ref pill 3) (list-ref pill 4)) (list-ref pill 5)
+                          "Click to see it and hear it again."
+                          (cond ((= steps 1) "Up") ((and (= steps -1) (recalled play)) "Down") (else #f)))))
+            (recent-pills play))))
 
     (define (room-play-state-summary play)
       (let* ((result (room-play-result play)) (value (field 'value result)))
@@ -621,8 +659,9 @@
         (apply km/text text (- x (* scale (/ (- (* 6 (string-length text)) 1) 2))) (- y (* 7/2 scale)) scale (color name))))
 
     (define (draw-input play)
-      (let* ((width (min 960 (- (km/width) 80)))
-             (left (/ (- (km/width) width) 2))
+      (let* ((rect (input-rect))
+             (left (car rect))
+             (width (list-ref rect 2))
              (middle (/ (km/width) 2))
              (y (+ box-top (/ box-height 2)))
              (text (room-play-input play))
@@ -651,13 +690,14 @@
             (loop (cdr icons) (+ n 1))))))
 
     ;; Three wires of ten beads for hundreds, tens, and ones. The beads that count are pushed to the left.
-    (define (draw-abacus n x y width height)
-      (let* ((width (min 760 width))
-             (height (min 330 height))
+    (define (draw-abacus n)
+      (let* ((rect (abacus-rect))
+             (left (car rect))
+             (top (cadr rect))
+             (width (list-ref rect 2))
+             (height (list-ref rect 3))
              (gap (/ height 3))
              (r (min 22 (* 0.4 gap)))
-             (left (- x (/ width 2)))
-             (top (- y (/ height 2)))
              (frame 14))
         (for-each
          (lambda (row unit name bead)
@@ -719,8 +759,8 @@
                             (cond ((field 'grid result) => cdr) (else (min 5 value)))
                             x y width height)
                (draw-caption equation caption-y))
-              ((and whole? (<= 25 value 999))
-               (draw-abacus value x y (- width 280) (- height 40))
+              ((abacus? result)
+               (draw-abacus value)
                (draw-caption equation caption-y))
               (else (draw-text equation x y 9 width 'ink)))))
 

@@ -5,6 +5,7 @@
         (quietbook host)
         (quietbook input)
         (quietbook instrument-pictures)
+        (quietbook tooltip)
         (quietbook room-music))
 
 (define (check name got want)
@@ -330,6 +331,72 @@
 (check "a loop of three instruments and a drum, heard while the picker is open" (run! band 160 dt)
        '((0 (note "marimba" 60)) (2 (note "flute" 60)) (4 (note "steel-drum" 64) (drum "cowbell"))))
 (check "still open" (get band 'picker) "steel-drum")
+
+;;; Tips
+
+(define (tip-names state) (map tip-title (room-music-tips state)))
+(define (tip-named state title)
+  (let find ((tips (room-music-tips state)))
+    (cond ((null? tips) (error "No tip" title))
+          ((string=? (tip-title (car tips)) title) (car tips))
+          (else (find (cdr tips))))))
+(define (title-at state point)
+  (let ((tip (tip-at (room-music-tips state) (car point) (cdr point)))) (and tip (tip-title tip))))
+
+;; A state with something for every control to change.
+(define (busy . keys)
+  (let ((state (room-music-init)))
+    (for-each (lambda (key) (press! state 0 key)) (append '(#\space #\z) keys))
+    state))
+
+;; Clicks all over the screen. A click that changes anything has to land on a tip.
+(define (check-clicks-have-tips name make)
+  (let next-row ((y 2) (state (make)))
+    (when (< y 800)
+      (next-row
+       (+ y 24)
+       (let next ((x 2) (state state))
+         (if (>= x 1280)
+             state
+             (let ((before (room-music-state-summary state)) (title (title-at state (cons x y))))
+               (click-at! state 0 (cons x y))
+               (cond ((equal? before (room-music-state-summary state)) (next (+ x 13) state))
+                     ((member title '(#f "Notes" "Drums" "Beats" "Dot" "Speed"))
+                      (error (string-append name ": no tip at " (number->string x) "," (number->string y))))
+                     (else (next (+ x 13) (make)))))))))))
+
+(for-each (lambda (row) (check-clicks-have-tips (car row) (cdr row)))
+          (list (cons "at first" room-music-init)
+                (cons "recording" busy)
+                (cons "not recording" (lambda () (busy #\space)))
+                (cons "slowest" (lambda () (busy #\[ #\[ #\[ #\[)))
+                (cons "fastest" (lambda () (busy #\] #\] #\] #\])))
+                (cons "picker" (lambda () (busy key-f2)))))
+
+(define t (room-music-init))
+(check "tips" (tip-names t)
+       '("Notes" "Drums" "Beats" "Dot" "Speed" "Instrument" "Record" "Slower" "Faster" "Clear"))
+(check "each control has its own"
+       (map (lambda (action) (title-at t (target-center action))) '(instrument record bpm-down bpm-up clear))
+       '("Instrument" "Record" "Slower" "Faster" "Clear"))
+(check "keys" (map tip-key (room-music-tips t)) '("A to Z" "1 to 0" #f #f #f "F2" "Space" "[" "]" "Backspace"))
+(check "the drums are above the notes" (list (title-at t '(640 . 136)) (title-at t '(640 . 290))) '("Drums" "Notes"))
+(check "the grid" (map (lambda (y) (title-at t (cons 640 y))) '(700 782)) '("Beats" "Dot"))
+(define (record-words state) (list (room-music-record-label state) (tip-text (tip-named state "Record"))))
+(check "before recording" (record-words t)
+       '("Not recording. Click to start" "Save what you play. It plays again and again."))
+(click-pill! t 'record)
+(check "while recording" (record-words t)
+       '("Recording. Click to stop" "Stop saving what you play. Your loop keeps playing."))
+(check "in the middle" (tip-text (tip-named t "Slower")) "Make your loop slower.")
+(check "at the ends" (list (tip-text (tip-named (busy #\[ #\[ #\[ #\[) "Slower"))
+                           (tip-text (tip-named (busy #\] #\] #\] #\]) "Faster")))
+       '("This is as slow as it goes." "This is as fast as it goes."))
+
+(press! t 0 key-f2)
+(check "a tip for each instrument, and the grid still shows" (tip-names t) (append '("Beats" "Dot") instruments))
+(for-each (lambda (tile) (check "on its tile" (title-at t (center tile)) (list-ref tile 4))) (room-music-picker-targets t))
+(check "Enter chooses the one with the frame" (map (lambda (name) (tip-key (tip-named t name))) '("marimba" "flute")) '("Enter" #f))
 
 ;;; Drawing must run without errors in a real frame, as must reading the real keyboard.
 
