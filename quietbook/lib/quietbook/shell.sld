@@ -114,6 +114,7 @@
                               #f #f #f #f 0 "" "" 0 (make-tooltip))))
           (keep-music-dark! s)
           (load-pack! s)
+          (when (eq? (room s) 'play) (room-play-open! (shell-room-state s 'play)))
           s)))
 
     ;;; Moving between rooms
@@ -130,6 +131,7 @@
           ((scheme) (room-scheme-leave! (shell-room-state s 'scheme)))
           ((write) (room-write-flush! (shell-room-state s 'write)))) ; if this fails, it tries again on the next visit
         (set-room! s name)
+        (when (eq? name 'play) (room-play-open! (shell-room-state s 'play)))
         (when (and (eq? name 'blocks) (not (equal? (blocks-seq s) (programs-run)))) (rerun-blocks! s))))
 
     ;; Blocks shows what the sandbox did last. If that was another program, press R to run the blocks again.

@@ -3,7 +3,9 @@
         (scheme write)
         (quietbook host)
         (quietbook input)
+        (quietbook play-pictures)
         (quietbook play-words)
+        (quietbook words)
         (quietbook room-play))
 
 (define (check name got want)
@@ -30,7 +32,7 @@
           '("dino" "dino" "rocket" "sun" "flower" "dog" "cat" "stars" "fishes" "house" "music" "yellow" "purple" "flower"))
 ;; Real words that are one letter from a picture are not typos.
 (for-each (lambda (typed) (check typed (kind typed) 'sentence))
-          '("car" "hat" "bed" "horse" "mouse" "goat" "sink" "pocket" "no" "zzzz" "-" "?!x" "a.b"))
+          '("card" "side" "wing" "brook" "sink" "pocket" "no" "zzzz" "-" "?!x" "a.b"))
 (check "color" (fields '(kind word picture) "blu") '(color "blue" blue))
 (check "nothing" (list (kind "") (kind "   ") (kind "?")) '(empty empty empty))
 (check "sentence" (fields '(kind pictures) "the dog and a caat") '(sentence (dog cat)))
@@ -68,42 +70,76 @@
    (pink "hot pink" "light pink" "dark pink" "magenta" "fuchsia")))
 (check "baby words" (map (lambda (typed) (field 'kind (look typed))) '("kitty" "dark red")) '(word color))
 (check "slips in everyday words" (map word '("kittty" "pupy" "kity cat" "sailbaot")) '("kitty" "puppy" "kitty cat" "sailboat"))
+(check "two words that are not a slip in a name" (map (lambda (text) (fields '(kind pictures) text)) '("the hat" "the cat"))
+       '((sentence (hat)) (sentence (cat))))
 (check "spoken as typed" (map spoken '("kitty" "Kitties" "t rex")) '("kitty" "kitties" "t rex"))
 (check "names of two words in a line"
        (map (lambda (text) (field 'pictures (look text)))
-            '("my kitty cat sat" "the t rex ate a hot dog" "hot dog" "Hot Dogs!" "hot dgo" "a hot dog" "a hot dog and a dog"))
-       '((cat) (dino) () () () () (dog)))
+            '("my kitty cat sat" "the t rex ate a hot dog" "my hot dog and a dog" "the dog food" "my prairie dog" "the priarie dog"))
+       '((cat) (dino hot-dog) (hot-dog dog) () () ()))
+(check "a hot dog" (map (lambda (text) (field 'picture (look text))) '("hot dog" "Hot Dogs!" "hot dgo")) '(hot-dog hot-dog hot-dog))
 (check "counted kitties" (map (lambda (text) (fields '(value icon noun) text))
-                              '("3 kitties" "kitty cat x 2" "2 t rex" "3 hot dogs" "2 mice" "1 mouse" "a little puppy"))
-       '((3 cat "kitties") (2 cat "kitty cats") (2 dino "t rexes") (3 #f "hot dogs") (2 #f "mice") (1 #f "mouse")
+                              '("3 kitties" "kitty cat x 2" "2 t rex" "3 hot dogs" "2 mice" "1 mouse" "3 geese" "a little puppy"))
+       '((3 cat "kitties") (2 cat "kitty cats") (2 dino "t rexes") (3 hot-dog "hot dogs") (2 mouse "mice") (1 mouse "mouse") (3 #f "geese")
          (1 dog "little puppy")))
 
+;; The pictures.
+(define things (let loop ((names play-pictures)) ; without the paint splashes
+                 (cond ((null? names) '())
+                       ((memq (car names) play-color-names) (loop (cdr names)))
+                       (else (cons (car names) (loop (cdr names)))))))
+(check "at least 120 pictures, and colors do not count" (>= (length things) 120) #t)
+(define (corners shape) ; the numbers that must be from -50 to 50
+  (let* ((n (lambda (i) (list-ref shape i))) (near (lambda (x r) (list (- x r) (+ x r)))))
+    (case (car shape)
+      ((circle) (append (near (n 1) (n 3)) (near (n 2) (n 3))))
+      ((rect) (list (n 1) (n 2) (+ (n 1) (n 3)) (+ (n 2) (n 4))))
+      ((line) (append (near (n 1) (/ (n 5) 2)) (near (n 2) (/ (n 5) 2)) (near (n 3) (/ (n 5) 2)) (near (n 4) (/ (n 5) 2))))
+      ((triangle) (list (n 1) (n 2) (n 3) (n 4) (n 5) (n 6)))
+      (else (error "no such shape" shape)))))
+(for-each
+ (lambda (picture)
+   (check "one picture for each name" (list picture (memq picture (cdr (memq picture play-pictures)))) (list picture #f))
+   (check "it has shapes" (list picture (pair? (play-picture-shapes picture))) (list picture #t))
+   (for-each
+    (lambda (shape)
+      (check "the color exists" (list picture shape (and (assq (list-ref shape (- (length shape) 1)) play-picture-colors) #t))
+             (list picture shape #t))
+      (check "it is inside the square"
+             (list picture shape (and (<= -50.001 (apply min (corners shape))) (<= (apply max (corners shape)) 50.001)))
+             (list picture shape #t)))
+    (play-picture-shapes picture)))
+ play-pictures)
+
 ;; The lists themselves.
+(check "at least 600 words have a picture"
+       (>= (apply + (map (lambda (group) (length (cdr group))) play-picture-words)) 600) #t)
+(for-each (lambda (group) (check "at least 3 words" (list (car group) (>= (length (cdr group)) 3)) (list (car group) #t)))
+          play-picture-words)
 (for-each (lambda (group) (check "the picture exists" (list (car group) (and (memq (car group) play-pictures) #t))
                                  (list (car group) #t)))
           play-picture-words)
 (check "every picture has words" (map (lambda (picture) (and (assq picture play-picture-words) #t)) play-pictures)
        (map (lambda (picture) #t) play-pictures))
-(let loop ((entries play-vocabulary))
-  (when (pair? entries)
-    (check "no word twice" (cons (caar entries) (assoc (caar entries) (cdr entries))) (cons (caar entries) #f))
-    (loop (cdr entries))))
+(for-each (lambda (entry) (check "no word twice" (length (near-words (car entry) play-vocabulary 0)) 1)) play-vocabulary)
+(check "near words" (near-words "dgo" '(("god" . 1) ("dog" . 2) ("cat" . 3) 4 ("do" . 5) ("dgo")) 1)
+       '((0 "dgo") (1 "dog" . 2) (1 "do" . 5)))
 (for-each (lambda (typed) (check "not corrected" (list typed (fields '(kind pictures) typed)) (list typed '(sentence ()))))
           play-other-words)
 
 ;;; Unknown words
 
 (define (close text) (field 'close (look text)))
-(check "mouse" (list (fields '(kind text word pictures) "Mouse") (spoken "Mouse") (car (close "Mouse")))
-       '((sentence "Mouse" #f ()) "Mouse" ("house" . house)))
+(check "moose" (list (fields '(kind text word pictures) "Moose") (spoken "Moose") (car (close "Moose")))
+       '((sentence "Moose" #f ()) "Moose" ("mouse" . mouse)))
 (for-each (lambda (typed)
             (let ((pictures (map cdr (close typed))))
               (check typed (and (<= (length pictures) 3) (not (memq #f pictures))
                                 (or (< (length pictures) 2) (not (memq (car pictures) (cdr pictures)))))
                      #t)))
-          '("mouse" "boot" "hat" "car" "bat" "zzzz" "c" "hot dog"))
-(check "a hot dog does not offer a dog" (memq 'dog (map cdr (close "hot dog"))) #f)
-(check "nothing is close" (list (close "zzzz") (spoken "zzzz")) '(() "zzzz"))
+          '("moose" "side" "card" "wing" "zzzz" "c" "prairie dog"))
+(check "a prairie dog does not offer a dog" (memq 'dog (map cdr (close "prairie dog"))) #f)
+(check "nothing is close" (list (close "qqqq") (spoken "qqqq")) '(() "qqqq"))
 (check "a line with pictures offers none" (close "the dog") '())
 
 (check "vocabulary has 18 words and 8 colors"
@@ -125,7 +161,7 @@
 (check "stars" (fields '(kind value icon grid) "2 x 3 stars") '(math 6 star (2 . 3)))
 (check "typo in the noun" (fields '(value icon) "3 strs") '(3 star))
 (check "last noun wins" (fields '(value icon) "3 red fish") '(3 fish))
-(check "unknown noun" (fields '(value icon) "2 + 2 ducks") '(4 #f))
+(check "unknown noun" (fields '(value icon) "2 + 2 geese") '(4 #f))
 (check "mixed nouns" (fields '(value icon) "2 cats + 3 dogs") '(5 #f))
 (check "same nouns" (fields '(value icon) "2 cats + 3 cats") '(5 cat))
 (check "no grid for a sum" (field 'grid (look "2 + 3")) #f)
@@ -156,6 +192,7 @@
 (check-counted "one dog" 'dog 1 "1 dog")
 (check-counted "an apple" 'apple 1 "1 apple")
 (check-counted "a big dog" 'dog 1 "1 big dog")
+(check-counted "a red fish" 'fish 1 "1 red fish")
 (check-counted "2 fish" 'fish 2 "2 fish")
 (check-counted "fishes x 2" 'fish 2 "2 fish")
 (check-counted "3 stars" 'star 3 "3 stars")
@@ -180,7 +217,7 @@
        '((2 . 3) (2 . 3) (2 . 3) #f))
 (check "still sentences"
        (map (lambda (text) (fields '(kind pictures) text)) '("dog x cat" "dog - cat" "dog / 2" "a cat in the hat" "x" "3 x zzzz"))
-       '((sentence (dog cat)) (sentence (dog cat)) (sentence (dog)) (sentence (cat)) (sentence ()) (sentence ())))
+       '((sentence (dog cat)) (sentence (dog cat)) (sentence (dog)) (sentence (cat hat)) (sentence ()) (sentence ())))
 (check "number words"
        (map value '("zero" "one" "two" "three" "four" "five" "six" "seven" "eight" "nine" "ten" "eleven" "twelve" "thirteen"
                     "fourteen" "fifteen" "sixteen" "seventeen" "eighteen" "nineteen" "twenty" "two plus three"))
@@ -259,10 +296,10 @@
 ;;; Family words
 
 (set! play (room-play-init))
-(type! "gradma")
+(type! "zleda")
 (check "not known yet" (field 'kind (room-play-result play)) 'sentence)
-(room-play-merge-custom-words! play '(("Grandma" . "flower") ("rex" . dino) (biscuit . "no such picture") ("Aunt Sue" . sun)))
-(check "known at once" (summary) "input=\"gradma\" kind=word word=grandma value=- custom=4 recent=0")
+(room-play-merge-custom-words! play '(("Zelda" . "flower") ("rex" . dino) (biscuit . "no such picture") ("Aunt Sue" . sun)))
+(check "known at once" (summary) "input=\"zleda\" kind=word word=zelda value=- custom=4 recent=0")
 (check "its picture" (field 'picture (room-play-result play)) 'flower)
 (press! key-enter)
 (define (family text) (run! text) (map (lambda (name) (field name (room-play-result play))) '(word picture)))
@@ -287,7 +324,7 @@
 (room-play-merge-custom-words! play 'junk)
 
 (set! play (room-play-init))
-(room-play-merge-custom-words! play '(("Kitty" . "dog") ("mouse" . "kitten") ("hot dog" . "dog") ("Kitte" . "sun") ("Momo" . "mouse")))
+(room-play-merge-custom-words! play '(("Kitty" . "dog") ("mouse" . "kitten") ("hot dog" . "dog") ("Kitte" . "sun") ("Momo" . "moose")))
 (check "a pack wins over our words" (map family '("kitty" "kitties" "mouse" "mice" "hot dog" "kitte" "kitten" "momo"))
        '(("kitty" dog) ("kitties" dog) ("mouse" cat) ("mice" cat) ("hot dog" dog) ("kitte" sun) ("kitten" cat) ("momo" heart)))
 (check "in a line too" (begin (run! "the kitty and the mouse") (field 'pictures (room-play-result play))) '(dog cat))
@@ -342,27 +379,48 @@
 
 ;; The close words of an unknown one can be clicked.
 (set! play (room-play-init))
-(type! "boot")
-(check "unknown" (summary) "input=\"boot\" kind=sentence word=- value=- custom=0 recent=0")
+(type! "moose")
+(check "unknown" (summary) "input=\"moose\" kind=sentence word=- value=- custom=0 recent=0")
 (room-play-draw play)
 (define before (room-play-result play))
 (frame! '() 0 "")
 (check "a frame with nothing typed does not match again" (eq? before (room-play-result play)) #t)
 (m-click! 640 230) ; the big word
-(check "clicking the word does nothing" (room-play-input play) "boot")
+(check "clicking the word does nothing" (room-play-input play) "moose")
 (define offered (map car (field 'close (room-play-result play))))
-(check "offered" (list (car offered) (length offered)) '("boat" 3))
+(check "offered" (list (car offered) (length offered)) '("mouse" 3))
 (m-click! 356 500) ; the first of three cards, each 260 wide with 24 between them
 (check "clicking a close word shows it" (list (summary) (room-play-recent play))
-       '("input=\"boat\" kind=word word=boat value=- custom=0 recent=1" ("boat")))
-(type! "boot")
+       '("input=\"mouse\" kind=word word=mouse value=- custom=0 recent=1" ("mouse")))
+(type! "moose")
 (m-click! 924 500)
 (check "the third" (room-play-input play) (list-ref offered 2))
+
+;; The start screen suggests three other words each time the room opens. They can be clicked too.
+(set! play (room-play-init))
+(room-play-merge-custom-words! play '(("sun" . "dog")))
+(let loop ((n 0) (last '()))
+  (when (< n 60)
+    (room-play-open! play)
+    (let ((new (room-play-suggestions play)))
+      (check "three suggestions" (length new) 3)
+      (for-each (lambda (entry)
+                  (check "a new word" (list entry (assoc (car entry) last)) (list entry #f))
+                  (check "with its picture" (fields '(kind picture) (car entry))
+                         (list 'word (if (equal? entry '("sun" . dog)) 'sun (cdr entry)))))
+                new)
+      (loop (+ n 1) new))))
+(room-play-draw play)
+(define suggested (map car (room-play-suggestions play)))
+(m-click! 640 230) ; the text above them
+(check "only a picture can be clicked" (room-play-input play) "")
+(m-click! 356 500)
+(check "a suggestion" (list (room-play-input play) (room-play-recent play)) (list (car suggested) (list (car suggested))))
 
 ;;; Every picture and layout draws
 
 (for-each (lambda (text) (run! text) (room-play-draw play))
-          (append (map car play-vocabulary)
+          (append (map cadr play-picture-words)
                   '("0" "1" "24" "24 cats" "1 x 24" "24 x 1 stars" "25" "347" "999" "1000" "10 / 4" "10 / 3" "-7" "2 4 6 8" "10 8 6"
                     "1 2 3 4 5 6 7 8 9 10 11 12 13" "100000000000 200000000000 300000000000"
                     "999999999999999 * 999999999999999" "the cat and the dog" "hello there" "10 / 0"
