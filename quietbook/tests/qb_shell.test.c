@@ -55,7 +55,7 @@ static void new_data_dir(void) {
 static void frame(QbHost* host) {
     char err[512] = {};
     SUMMA_TEST_ASSERT_MSG(km_cartridge_step(host->ui_cart, 1.0f / 60.0f, false, err, sizeof(err)), err);
-    qb_host_drain_sandbox(host);
+    qb_host_drain_sandbox(host, 1.0 / 60.0);
 }
 
 static void key_down(QbHost* host, int key) {

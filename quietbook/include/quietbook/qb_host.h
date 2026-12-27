@@ -17,8 +17,18 @@
  *   (qb/sandbox-result)                             alist about the last program: seq ok? pending? result stdout
  *                                                   stderr error truncated-draw? truncated-audio? turtle-x turtle-y
  *                                                   turtle-heading pen-down?
- *   (qb/sandbox-turtle-ops)                         list of (kind x0 y0 x1 y1 radius thickness r g b a),
- *                                                   where kind is line, dot, or circle
+ *   (qb/sandbox-playback)                           alist about showing the last program: step (how many have been
+ *                                                   released), count, span (of the last one released: start line,
+ *                                                   start column, end line, end column, all from 1 with the end
+ *                                                   column just past the form; or #f), playing? truncated-trace?
+ *   (qb/sandbox-playback-set! command [value])      delay seconds: between steps, for this and later programs; 0, the
+ *                                                   default, shows the whole drawing at once
+ *                                                   pause, resume
+ *                                                   step: releases the next step now and pauses
+ *                                                   finish: releases every step and drops the sounds still waiting
+ *                                                   stop: releases nothing more and silences the program
+ *   (qb/sandbox-turtle-ops)                         the drawing so far: list of (kind x0 y0 x1 y1 radius thickness
+ *                                                   r g b a), where kind is line, dot, or circle
  *   (qb/sandbox-logic-state)                        list of (id kind x y value)
  *   (qb/storage-save! profile filename content)     #f on failure
  *   (qb/storage-load profile filename)              #f if missing or not allowed
@@ -26,6 +36,9 @@
  *   (qb/print-pdf! profile filename title text print-after?)   #f on failure
  *   (qb/load-usb-pack)                              DRON text, or #f with no pack
  *   (qb/request-quit! [from-parent-menu?])          in kiosk mode, #f and no effect unless from-parent-menu? is true
+ *
+ * A program runs all at once, and then its steps play back. Its sounds take turns, in order, at every speed: a note
+ * holds the next step for its length, a drum for a quarter of a second, and speech until it ends or 15 seconds pass.
  *
  * Wrong argument types raise an error. Everything else that goes wrong returns #f, so it cannot stop the UI.
  */
@@ -56,6 +69,20 @@ typedef struct {
     const char* usb_pack_dir; /* null means $QUIETBOOK_USB_PACK_DIR, then /run/quietbook-usb */
 } QbHostConfig;
 
+/* Where the last program's playback is. */
+typedef struct {
+    double    delay; /* seconds per step; outlives the program */
+    bool      paused;
+    bool      playing;    /* paused or not */
+    bool      all_shown;  /* the whole drawing, wherever `step` is */
+    bool      speaking;   /* one of its utterances */
+    size_t    step;       /* steps released */
+    size_t    next_sound; /* index into the sandbox's audio ops */
+    double    wait;       /* seconds left of the delay */
+    double    hold;       /* seconds left of the last sound */
+    KmVoiceId voice;      /* the last note or drum */
+} QbPlayback;
+
 typedef struct {
     QbHostConfig            cfg; /* with every default filled in; the host owns the strings */
     KmEngine                engine;
@@ -66,11 +93,11 @@ typedef struct {
     QbTts*                  tts;
     QbStorage*              storage;
 
-    char*    programs[QB_HOST_MAX_PROGRAMS]; /* waiting, oldest first */
-    size_t   program_count;
-    bool     reset_pending;   /* happens before the first waiting program */
-    uint64_t eval_seq;        /* programs run so far */
-    bool     truncated_audio; /* the last program made more sounds than fit */
+    char*      programs[QB_HOST_MAX_PROGRAMS]; /* waiting, oldest first */
+    size_t     program_count;
+    bool       reset_pending; /* happens before the first waiting program */
+    uint64_t   eval_seq;      /* programs run so far */
+    QbPlayback playback;
 } QbHost;
 
 /* 1280x800, seed 1, everything else off or null. */
@@ -81,10 +108,10 @@ QbHostConfig qb_host_config_default(void);
 bool qb_host_create(QbHost** out, const QbHostConfig* cfg, char* err, size_t err_cap);
 void qb_host_destroy(QbHost* host);
 
-/* Runs a queued reset and at most one queued program, plays its sounds, and collects finished speech. Call once
- * per frame, only after km_cartridge_step has returned. */
-void qb_host_drain_sandbox(QbHost* host);
+/* Runs a queued reset and at most one queued program, moves playback on by `dt` seconds, and collects finished
+ * speech. Call once per frame, only after km_cartridge_step has returned. */
+void qb_host_drain_sandbox(QbHost* host, double dt);
 /* The same thing, named for tests. */
-void qb_host_drain_now_for_test(QbHost* host);
+void qb_host_drain_now_for_test(QbHost* host, double dt);
 
 #endif /* QUIETBOOK_QB_HOST_H */
