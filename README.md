@@ -9,7 +9,7 @@ QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github
 1. **Art** — Key-color painting with perceptual OKLab chord mixing (`summa/color`), canvas typing with Sticky Shift, simple turtle commands, step-by-step Time Travel rewind, and printable PDF export.
 2. **Music** — Harmonious pentatonic/major keyboard, procedural instruments and drums (`summa/sfx`), 4-bar DJ looper, and screen-dark No-Screen Music mode.
 3. **Play** — Forgiving word/picture explorer (`summa/fuzzy` + procedural vector illustrations + offline TTS) and forgiving visual math/patterns (`summa/expr` + countable dots/abacus).
-4. **Blocks** — Color-coded visual block programming language that compiles cleanly to readable code with live output canvas, live code view, and one-key graduation into the Code room.
+4. **Blocks** — Color-coded visual block programming language that compiles cleanly to readable code with live output canvas, live code view, and one-key graduation into the Code room. Underneath, blocks and code are two views of one program: any program that can be read turns into blocks and back without losing its data or its comments.
 5. **Code** — Calm coding studio that uses R7RS Scheme (`summa/scheme`) with multi-line editor, live REPL, curated starter scripts, and sandboxed turtle/music/logic output canvas.
 6. **Logic** — Interactive digital logic gate simulator powered directly by `summa`'s `simplogic` kernel, presets (Light Switch, Half Adder, SR Latch, Oscillator, MUX 4:1, Decoder 2:4, 16-Bit Computer), keyboard switch control, and live waveform traces.
 7. **Write** *(optional, toggled in Parent Menu)* — Distraction-free plain-text notebook for stories and school writing with auto-save and PDF export.
