@@ -1,6 +1,6 @@
 ;;; (quietbook room-write) — a quiet page for stories. It saves itself, and Time Travel goes back through the drafts.
 (define-library (quietbook room-write)
-  (export room-write-init room-write-update! room-write-draw room-write-state-summary room-write-set-profile!
+  (export room-write-init room-write-update! room-write-draw room-write-state-summary room-write-tips room-write-set-profile!
           room-write-save! room-write-flush! room-write-text room-write-cursor room-write-status room-write-view
           write-wrap-text write-count-words)
   (import (scheme base) (scheme char) (scheme inexact)
@@ -463,6 +463,8 @@
           (when (pressed? 112) (print! st))) ; p
         (set-shortcut! st (or (down? 115) (down? 112)))
         (unless (scrolled? st) (keep-caret-visible! st))))
+
+    (define (room-write-tips st) '()) ; none yet
 
     (define (room-write-state-summary st)
       (let ((d (draft st)) (number number->string))

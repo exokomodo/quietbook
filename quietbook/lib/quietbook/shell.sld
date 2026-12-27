@@ -3,16 +3,17 @@
 ;;; Rooms read the keyboard and mouse by themselves. To keep input away from the room under a menu, the shell runs it
 ;;; with the input that its update takes from tests: no keys and no clicks. So its music and auto-save go on.
 (define-library (quietbook shell)
-  (export shell-init shell-update! shell-draw shell-room-state shell-pack-words)
+  (export shell-init shell-update! shell-draw shell-room-state shell-tips shell-pack-words)
   (import (scheme base) (scheme cxr) (scheme read) (scheme write)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook profiles)
+          (quietbook tooltip)
           (quietbook room-art) (quietbook room-music) (quietbook room-play) (quietbook room-blocks)
           (quietbook room-scheme) (quietbook room-logic) (quietbook room-write))
   (begin
     ;;; Rooms
 
     (define-record-type <room>
-      (make-room name title color update! draw summary quiet)
+      (make-room name title color update! draw summary tips about quiet)
       room?
       (name room-name)
       (title room-title)
@@ -20,6 +21,8 @@
       (update! room-update!)
       (draw room-draw)
       (summary room-summary)
+      (tips room-tips)
+      (about room-about) ; what a kid can do there
       (quiet room-quiet)) ; the input arguments of `update!` when nothing is pressed
 
     (define no-typing '(() () 0 ""))
@@ -28,19 +31,26 @@
     (define rooms
       (list
        (make-room 'art "Art" 'accent-terracotta
-                  room-art-update! room-art-draw room-art-state-summary no-typing)
+                  room-art-update! room-art-draw room-art-state-summary
+                  room-art-tips "Paint a picture." no-typing)
        (make-room 'music "Music" 'accent-ochre
-                  room-music-update! room-music-draw room-music-state-summary '(()))
+                  room-music-update! room-music-draw room-music-state-summary
+                  room-music-tips "Play notes and drums." '(()))
        (make-room 'play "Play" 'accent-sage
-                  room-play-update! room-play-draw room-play-state-summary no-typing)
+                  room-play-update! room-play-draw room-play-state-summary
+                  room-play-tips "Type a word to see its picture." no-typing)
        (make-room 'blocks "Blocks" 'accent-sky
-                  room-blocks-update! room-blocks-draw room-blocks-state-summary '(() 0 #f))
+                  room-blocks-update! room-blocks-draw room-blocks-state-summary
+                  room-blocks-tips "Snap blocks together to draw and play music." '(() 0 #f))
        (make-room 'scheme "Code" 'accent-plum
-                  room-scheme-update! room-scheme-draw room-scheme-state-summary no-typing)
+                  room-scheme-update! room-scheme-draw room-scheme-state-summary
+                  room-scheme-tips "Write your own programs." no-typing)
        (make-room 'logic "Logic" 'accent-teal
-                  room-logic-update! room-logic-draw room-logic-state-summary '(() 0 (0 0 0 0 #f #f 0)))
+                  room-logic-update! room-logic-draw room-logic-state-summary
+                  room-logic-tips "Join switches and lights with wires." '(() 0 (0 0 0 0 #f #f 0)))
        (make-room 'write "Write" 'muted-ink
-                  room-write-update! room-write-draw room-write-state-summary no-typing)))
+                  room-write-update! room-write-draw room-write-state-summary
+                  room-write-tips "Write a story and keep it." no-typing)))
 
     ;; The place of a room in `rooms`.
     (define (room-index name)
@@ -56,7 +66,7 @@
     ;; `blocks-seq` counts the programs that had run when the kid left Blocks, or is #f after a change of kid.
     (define-record-type <shell>
       (make-shell profiles sticky states desks room selected release switcher-held? menu-held? blocks-seq
-                  new-name message scroll)
+                  new-name message scroll tooltip)
       shell?
       (profiles profiles)
       (sticky sticky)
@@ -70,7 +80,8 @@
       (blocks-seq blocks-seq set-blocks-seq!)
       (new-name new-name set-new-name!)
       (message message set-message!)
-      (scroll scroll set-scroll!))
+      (scroll scroll set-scroll!)
+      (tooltip tooltip))
 
     (define (shell-room-state s name) (cdr (assq name (states s))))
     (define (set-state! s name state) (set-cdr! (assq name (states s)) state))
@@ -100,7 +111,7 @@
                                     (cons 'write (room-write-init slug)))
                               (list (cons slug desk))
                               (if (profiles-littles? p) (profiles-littles-room p) wanted)
-                              #f #f #f #f 0 "" "" 0)))
+                              #f #f #f #f 0 "" "" 0 (make-tooltip))))
           (keep-music-dark! s)
           (load-pack! s)
           s)))
@@ -199,6 +210,15 @@
               (tile (choose! s tile))
               ((km/key-pressed? key-enter) (set-release! s key-enter) (choose! s (selected s))))))
 
+    (define (switcher-tips s)
+      (let loop ((i 0))
+        (if (= i (tile-count s))
+            '()
+            (let ((r (list-ref rooms i)) (place (tile-place i)))
+              (cons (make-tip (list (car place) (cadr place) (tile-side) (tile-side))
+                              (room-title r) (room-about r) (number->string (+ i 1)))
+                    (loop (+ i 1)))))))
+
     ;;; USB packs
 
     (define (word? value) (or (symbol? value) (and (string? value) (not (string=? value "")))))
@@ -276,6 +296,98 @@
           (qb/request-quit! #t)
           (set-message! s unsaved-story)))
 
+    ;; The layout, which the tips share. Each row has a height and a number of columns.
+    (define menu-padding 20)
+    (define menu-spacing 10)
+    (define menu-header 40)
+    (define menu-rows
+      '((who 20 1) (kids 100 1) (new-kid 32 3) (littles 32 2) (no-screen 32 1) (extras 36 2) (message 24 1) (close 40 2)))
+    (define kid-columns 3)
+    (define kid-height 32)
+
+    ;; Returns (x y w h).
+    (define (menu-panel)
+      (let ((w (min 760 (- (km/width) 16)))
+            (h (min 470 (- (km/height) 16))))
+        (list (/ (- (km/width) w) 2) (/ (- (km/height) h) 2) w h)))
+
+    (define (menu-row! name) (apply km/ui-row (cdr (assq name menu-rows))))
+
+    ;; A place in a row of `columns` that starts at x and is w wide.
+    (define (cell x y w h columns i)
+      (let ((cell-w (/ (- w (* menu-spacing (- columns 1))) columns)))
+        (list (+ x (* i (+ cell-w menu-spacing))) y cell-w h)))
+
+    (define (menu-cell name i)
+      (let ((panel (menu-panel)))
+        (let loop ((rows menu-rows) (y (+ (cadr panel) menu-header menu-padding)))
+          (let ((h (cadar rows)))
+            (if (eq? (caar rows) name)
+                (cell (+ (car panel) menu-padding) y (- (list-ref panel 2) (* 2 menu-padding)) h (list-ref (car rows) 2) i)
+                (loop (cdr rows) (+ y h menu-spacing)))))))
+
+    ;; The part of a tip that is between `top` and `bottom`, in a list, or an empty list.
+    (define (clip-tip tip top bottom)
+      (let* ((rect (tip-rect tip))
+             (from (max top (cadr rect)))
+             (to (min bottom (+ (cadr rect) (list-ref rect 3)))))
+        (if (< from to)
+            (list (make-tip (list (car rect) from (list-ref rect 2) (- to from))
+                            (tip-title tip) (tip-text tip) (tip-key tip)))
+            '())))
+
+    (define (clip-tips tips top bottom) (apply append (map (lambda (tip) (clip-tip tip top bottom)) tips)))
+
+    ;; The list of kids scrolls. Komodo keeps 4 pixels around what is in it, and 8 on the right for the scroll bar.
+    (define (kid-tips s)
+      (let* ((box (menu-cell 'kids 0))
+             (x (car box)) (y (cadr box)) (w (list-ref box 2)) (h (list-ref box 3))
+             (kids (profiles-list (profiles s)))
+             (step (+ kid-height menu-spacing))
+             (rows (quotient (+ (length kids) kid-columns -1) kid-columns)))
+        (append
+         (clip-tips
+          (let loop ((kids kids) (i 0))
+            (if (null? kids)
+                '()
+                (cons (make-tip (cell (+ x 4) (+ y 4 (- (scroll s)) (* step (quotient i kid-columns))) (- w 16)
+                                      kid-height kid-columns (modulo i kid-columns))
+                                (cdar kids)
+                                (if (string=? (caar kids) (profiles-active-slug (profiles s)))
+                                    "This kid is playing now."
+                                    "Let this kid play.")
+                                #f)
+                      (loop (cdr kids) (+ i 1)))))
+          y (+ y h))
+         (if (> (- (* rows step) menu-spacing) (- h 8))
+             (list (make-tip (list (+ x w -9) (+ y 2) 8 (- h 4)) "More" "Slide to see more kids." #f))
+             '()))))
+
+    (define (menu-tips s)
+      (let* ((p (profiles s)) (panel (menu-panel)) (tabs (menu-cell 'littles 1)) (tab-w (/ (- (list-ref tabs 2) 2) 2)))
+        (clip-tips
+         (append
+          (kid-tips s)
+          (list
+           (make-tip (menu-cell 'new-kid 1) "Name" "Type the name of a new kid." #f)
+           (make-tip (menu-cell 'new-kid 2) "Add" "Make a place for the new kid." (and (not (string=? (new-name s) "")) "Enter"))
+           (make-tip (menu-cell 'littles 0) "Littles"
+                     (if (profiles-littles? p) "Open all the rooms again." "Keep little kids in one room.") #f)
+           (make-tip (list (car tabs) (cadr tabs) tab-w (list-ref tabs 3)) "Art" "Little kids stay in Art." #f)
+           (make-tip (list (+ (car tabs) tab-w 2) (cadr tabs) tab-w (list-ref tabs 3)) "Music"
+                     "Little kids stay in Music." #f)
+           (make-tip (menu-cell 'no-screen 0) "No screen"
+                     (if (profiles-no-screen? p)
+                         "Light up the screen in Music again."
+                         "Music makes the screen dark, and the keys still play.")
+                     #f)
+           (make-tip (menu-cell 'extras 0) "Write"
+                     (if (profiles-write-enabled? p) "Put away the room for stories." "Open a room for writing stories.") #f)
+           (make-tip (menu-cell 'extras 1) "Words" "Get your family's words from a USB stick." #f)
+           (make-tip (menu-cell 'close 0) "Close" "Go back to the room." "Esc")
+           (make-tip (menu-cell 'close 1) "Quit" "Save your work and leave QuietBook." #f)))
+         (+ (cadr panel) menu-header) (+ (cadr panel) (list-ref panel 3)))))
+
     ;; A checkbox that calls `set!` and saves when it changes.
     (define (setting s id label value set!)
       (let ((now (km/ui-checkbox id label value)))
@@ -284,9 +396,9 @@
           (save-settings! s))))
 
     (define (draw-kids s)
-      (km/ui-row 100 1)
-      (km/ui-begin-scroll "kids" 100 (scroll s))
-      (km/ui-row 32 3)
+      (menu-row! 'kids)
+      (km/ui-begin-scroll "kids" (cadr (assq 'kids menu-rows)) (scroll s))
+      (km/ui-row kid-height kid-columns)
       (for-each
        (lambda (kid)
          (if (string=? (car kid) (profiles-active-slug (profiles s)))
@@ -297,22 +409,21 @@
       (set-scroll! s (km/ui-end-scroll)))
 
     (define (draw-menu s)
-      (let* ((p (profiles s))
-             (w (min 760 (- (km/width) 16)))
-             (h (min 470 (- (km/height) 16))))
-        (km/ui-push-theme! '((font-scale . 2) (padding . 20) (spacing . 10) (header-height . 40)))
-        (km/ui-begin-panel "Parent Menu" (/ (- (km/width) w) 2) (/ (- (km/height) h) 2) w h)
-        (km/ui-row 20 1)
+      (let ((p (profiles s)))
+        (km/ui-push-theme! `((font-scale . 2) (padding . ,menu-padding) (spacing . ,menu-spacing)
+                             (header-height . ,menu-header)))
+        (apply km/ui-begin-panel "Parent Menu" (menu-panel))
+        (menu-row! 'who)
         (km/ui-label "Who is using QuietBook?")
         (draw-kids s)
-        (km/ui-row 32 3)
+        (menu-row! 'new-kid)
         (km/ui-label "New name:")
         (let ((typed (km/ui-text-input "new-name" (new-name s))))
           (set-new-name! s (string-copy typed 0 (min max-name (string-length typed)))))
         (when (or (km/ui-button "add-kid" "Add")
                   (and (km/key-pressed? key-enter) (not (string=? (new-name s) ""))))
           (add-kid! s))
-        (km/ui-row 32 2)
+        (menu-row! 'littles)
         (setting s "littles" "Littles Mode, locked to" (profiles-littles? p)
                  (lambda (on?)
                    (profiles-set-littles! p on?)
@@ -324,20 +435,20 @@
             (profiles-set-littles-room! p (list-ref names now))
             (when (littles? s) (enter! s (list-ref names now)))
             (save-settings! s)))
-        (km/ui-row 32 1)
+        (menu-row! 'no-screen)
         (setting s "no-screen" "No-Screen Music (screen goes dark, keys still play)" (profiles-no-screen? p)
                  (lambda (on?)
                    (profiles-set-no-screen! p on?)
                    (room-music-set-no-screen! (shell-room-state s 'music) on?)))
-        (km/ui-row 36 2)
+        (menu-row! 'extras)
         (setting s "write-room" "Write Room" (profiles-write-enabled? p)
                  (lambda (on?)
                    (profiles-set-write-enabled! p on?)
                    (when (and (not on?) (eq? (room s) 'write)) (enter! s 'art))))
         (when (km/ui-button "reload-pack" "Reload USB Pack") (set-message! s (load-pack! s)))
-        (km/ui-row 24 1)
+        (menu-row! 'message)
         (km/ui-label (message s))
-        (km/ui-row 40 2)
+        (menu-row! 'close)
         (when (km/ui-button "close-menu" "Close Menu") (set-menu! s #f))
         (when (km/ui-button "quit" "Quit QuietBook") (quit! s))
         (km/ui-end-panel)
@@ -395,6 +506,13 @@
         (km/set-state! "frame" (km/frame))
         (km/set-state! "room-summary" (summary-text ((room-summary r) (shell-room-state s (room s)))))))
 
+    ;; The tips for what is on screen now. An open menu covers those of the room.
+    (define (shell-tips s)
+      (cond ((menu-open? s) (menu-tips s))
+            ((selected s) (switcher-tips s))
+            ((music-dark? s) '())
+            (else ((room-tips (list-ref rooms (room-index (room s)))) (shell-room-state s (room s))))))
+
     (define (shell-update! s dt)
       (sticky-input-update! (sticky s))
       (let ((covered? (or (menu-open? s) (selected s))))
@@ -406,6 +524,7 @@
                (quiet? (or covered? (menu-open? s) (selected s) (release s))))
           (apply (room-update! r) (shell-room-state s (room s)) dt (sticky s) (if quiet? (room-quiet r) '()))))
       (carry-program! s)
+      (tooltip-update! (tooltip s) dt (shell-tips s))
       (publish! s))
 
     ;;; Drawing
@@ -442,4 +561,5 @@
       (when (and (sticky-shift-armed? (sticky s)) (not (music-dark? s)))
         (qb-draw-pill (- (km/width) 100) 100 84 28 "SHIFT" (qb-palette-color 'accent-teal) (qb-palette-color 'canvas-bg)))
       (cond ((menu-open? s) (dim-room) (draw-menu s))
-            ((selected s) (draw-switcher s))))))
+            ((selected s) (draw-switcher s)))
+      (tooltip-draw (tooltip s)))))

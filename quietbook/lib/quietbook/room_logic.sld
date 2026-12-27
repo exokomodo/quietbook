@@ -1,7 +1,7 @@
 ;;; (quietbook room-logic) — a gate lab on summa's Simplogic: seven circuits, switches to flip, palette editing, and a live waveform.
 ;;; Simplogic simulates, routes, and draws. This room handles circuits, interactive editing, palette placement, and the camera.
 (define-library (quietbook room-logic)
-  (export room-logic-init room-logic-update! room-logic-draw room-logic-state-summary room-logic-circuit
+  (export room-logic-init room-logic-update! room-logic-draw room-logic-state-summary room-logic-tips room-logic-circuit
           room-logic-world->screen room-logic-targets room-logic-tool room-logic-selected-node
           room-logic-selected-wire room-logic-hover-pin room-logic-hover-wire room-logic-hover-handle
           room-logic-editing?)
@@ -289,6 +289,8 @@
 
     (define (switch-label state) (and (focus state) (circuit-node-label (room-logic-circuit state) (focus state))))
     (define (switch-on? state) (and (focus state) (circuit-node-state (room-logic-circuit state) (focus state))))
+
+    (define (room-logic-tips state) '()) ; none yet
 
     (define (room-logic-state-summary state)
       (let ((c (room-logic-circuit state)))

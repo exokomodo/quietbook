@@ -4,7 +4,7 @@
           key-pgup key-pgdn key-f1 key-f2 key-f3 key-f4 key-f5 key-f6 key-f7 key-f8 key-f9 key-f10 key-f11 key-f12
           mod-shift mod-ctrl mod-alt mod-gui
           make-sticky-input sticky-input-update! sticky-shift-armed? sticky-shift-consume! sticky-input-apply-shift
-          switcher-key-pressed? letter-key-codes held-color-keys edit-text)
+          switcher-key-pressed? any-key-pressed? letter-key-codes held-color-keys edit-text)
   (import (scheme base) (scheme char) (quietbook komodo) (quietbook theme))
   (begin
     ;; These match komodo/km_types.h. Printable keys use their unshifted ASCII code.

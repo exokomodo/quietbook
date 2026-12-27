@@ -7,7 +7,7 @@
 ;;;   ((kind . pattern) (numbers 2 4 6 8) (step . 2) (next 10 12 14))
 ;;;   ((kind . sentence) (text . "the dog") (pictures dog) (close)), or with no pictures, up to three (word . picture) in `close`
 (define-library (quietbook room-play)
-  (export room-play-init room-play-update! room-play-draw room-play-state-summary room-play-merge-custom-words!
+  (export room-play-init room-play-update! room-play-draw room-play-state-summary room-play-tips room-play-merge-custom-words!
           room-play-input room-play-result room-play-recent
           play-pictures play-evaluate-input play-detect-pattern play-normalize-math play-spoken-text play-caption)
   (import (scheme base) (scheme char) (scheme inexact) (summa color) (summa expr) (summa fuzzy)
@@ -673,6 +673,8 @@
               (when (pair? cards)
                 (show! play (list-ref (car cards) 3))
                 (enter! play)))))))
+
+    (define (room-play-tips play) '()) ; none yet
 
     (define (room-play-state-summary play)
       (let* ((result (room-play-result play)) (value (field 'value result)))
