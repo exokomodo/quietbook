@@ -10,7 +10,7 @@
           player-own? player-active? player-paused? player-failed? player-stopped?
           player-draws player-step player-count player-span player-pass player-answer player-turtle player-status
           player-new-step? player-note-scroll! player-take-follow!
-          player-targets player-draw-target player-color
+          player-targets player-draw-target player-about player-color
           span-on-line turtle-marker draw-tag draw-bubble wrap friendly-error error-details)
   (import (scheme base) (scheme inexact)
           (quietbook host) (quietbook komodo) (quietbook theme))
@@ -102,6 +102,9 @@
     (define (player-leave! p)
       (when (and (player-active? p) (player-draws p)) (command! p 'stop)))
 
+    ;; The one that (speed) picks.
+    (define (next-speed p) (cadr (memq (player-speed p) '(slow medium instant slow))))
+
     ;; Does what one of the buttons is for: (run), (pause), (next), or (speed name). (speed) picks the next one.
     ;; Calls (run! paused?) when the room should run its program.
     (define (player-act! p action run!)
@@ -110,7 +113,7 @@
         ((pause) (when (player-active? p) (command! p (if (player-paused? p) 'resume 'pause))))
         ((next) (if (player-active? p) (command! p 'step) (run! #t)))
         ((speed)
-         (set-speed! p (if (pair? (cdr action)) (cadr action) (cadr (memq (player-speed p) '(slow medium instant slow)))))
+         (set-speed! p (if (pair? (cdr action)) (cadr action) (next-speed p)))
          (when (player-active? p) (command! p 'delay (cdr (assq (player-speed p) speeds)))))))
 
     ;; Whether the step has only just come. A flash then tells two steps at the same place apart.
@@ -169,6 +172,22 @@
                 (color (qb-palette-color (if chosen? 'canvas-bg 'muted-ink))))
            (qb-draw-pill x y w h "" back color)
            (draw-speed (car args) (+ x (/ w 2)) (+ y (/ h 2)) (/ h 28) color back)))))
+
+    ;; What the tip for a button says, as (title text key).
+    (define (player-about p action . args)
+      (case action
+        ((run) (if (player-active? p) (list "Stop" "Stop your program." "F5") (list "Run" "Start your program." "F5")))
+        ((pause)
+         (cond ((player-paused? p) (list "Go on" "Keep going from here." "F6"))
+               ((player-active? p) (list "Pause" "Wait at this step." "F6"))
+               (else (list "Pause" "Make your program wait while it runs." "F6"))))
+        ((next) (list "Next step" "Do one step, and then wait." "F7"))
+        (else
+         (append (case (car args)
+                   ((slow) (list "Slow" "Show the steps at turtle speed."))
+                   ((medium) (list "Quick" "Show the steps at rabbit speed."))
+                   (else (list "Instant" "Do all the steps right away.")))
+                 (list (and (eq? (car args) (next-speed p)) "F8"))))))
 
     ;; A turtle, a rabbit, or a bolt of lightning, around a point.
     (define (draw-speed speed cx cy unit color back)

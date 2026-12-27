@@ -71,6 +71,8 @@
 (check "call with nothing in it" (function-call (find "pen-up")) "(pen-up)")
 (check "call with a shape" (function-call (find "let")) "(let ((name value)) steps)")
 
+(check "find" (map (lambda (name) (let ((e (function-find name))) (and e (function-name e)))) '("fd" "forward" "forw"))
+       '("forward" "forward" #f))
 (check "an alias" (names (function-search function-catalog "fd")) '("forward"))
 (check "capitals" (names (function-search function-catalog "FD")) '("forward"))
 (check "names that start with it come first" (names (function-search function-catalog "gate-c")) '("gate-count"))

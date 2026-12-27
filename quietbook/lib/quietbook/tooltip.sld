@@ -1,10 +1,10 @@
 ;;; (quietbook tooltip) — says what a control does before it is pressed.
 ;;;
-;;; A tip is a rectangle, a short title, one plain sentence, and the key that does the same, or #f. A room lists the
-;;; tips for what is on screen now, from bottom to top, and the shell shows them: one when the pointer rests, or a label
+;;; A tip is a rectangle, a short title, one plain sentence, and the key that does the same, or #f. Lines after the
+;;; sentence, such as the rows of a table, stay as they are. A room lists the tips for what is on screen now, from bottom to top, and the shell shows them: one when the pointer rests, or a label
 ;;; on every control while F1 is held.
 (define-library (quietbook tooltip)
-  (export make-tip tip-rect tip-title tip-text tip-key tip-at
+  (export make-tip tip-rect tip-title tip-text tip-key tip-at target-tips
           make-tooltip tooltip-update! tooltip-shown tooltip-labels? tooltip-draw tooltip-box tooltip-label-rects)
   (import (scheme base) (quietbook komodo) (quietbook theme) (quietbook input) (only (quietbook playback) wrap))
   (begin
@@ -43,6 +43,18 @@
               ((inside? (tip-rect (car tips)) x y) (loop (cdr tips) (car tips)))
               (else (loop (cdr tips) found)))))
 
+    ;; The tips for a room's targets, which are (x y w h action argument ...), with the topmost one first. `about` takes an
+    ;; action and its arguments, and returns (title text key), or #f for no tip.
+    (define (target-tips targets about)
+      (let loop ((targets targets) (tips '()))
+        (if (null? targets)
+            tips
+            (let* ((t (car targets)) (words (apply about (list-tail t 4))))
+              (loop (cdr targets)
+                    (if words
+                        (cons (apply make-tip (list (car t) (cadr t) (list-ref t 2) (list-ref t 3)) words) tips)
+                        tips))))))
+
     (define (any-button?)
       (let loop ((button 0))
         (and (< button 3)
@@ -79,6 +91,7 @@
     (define char-width 12) ; at scale 2
     (define row-height 20)
     (define label-height 24)
+    (define low-label-height 18) ; for a control that is less high, so that rows of them keep their labels inside
     (define max-columns 28)
 
     (define (clamp n low high) (max low (min high n)))
@@ -91,7 +104,14 @@
          (if (tip-key tip) (+ 14 (* char-width (string-length (tip-key tip)))) 0)))
 
     (define (tip-rows tip)
-      (wrap (tip-text tip) (clamp (exact (floor (/ (- (km/width) (* 2 (+ edge pad))) char-width))) 1 max-columns)))
+      (let ((columns (clamp (exact (floor (/ (- (km/width) (* 2 (+ edge pad))) char-width))) 1 max-columns)))
+        (apply append (map (lambda (line) (wrap line columns)) (split-lines (tip-text tip))))))
+
+    (define (split-lines text)
+      (let loop ((chars (reverse (string->list text))) (line '()) (lines '()))
+        (cond ((null? chars) (cons (list->string line) lines))
+              ((char=? (car chars) #\newline) (loop (cdr chars) '() (cons (list->string line) lines)))
+              (else (loop (cdr chars) (cons (car chars) line) lines)))))
 
     ;; The (x y w h) of a tip for a pointer at mx and my: below it and to the right, or else on the side with room.
     (define (tooltip-box tip mx my)
@@ -119,7 +139,7 @@
              (rw (list-ref rect 2))
              (rh (list-ref rect 3))
              (w (+ 12 (heading-width tip)))
-             (h label-height)
+             (h (if (>= rw w) (clamp rh low-label-height label-height) label-height))
              (x (fit-x (+ (car rect)
                           (if (and (>= rw w) (<= h rh (* 3 h)))
                               (- rw w 4) ; at the right end, clear of most of what the control says
@@ -158,7 +178,7 @@
       (let ((key (tip-key tip)) (key-x (+ x (* char-width (string-length (tip-title tip))) 12)))
         (apply km/text (tip-title tip) x y 2 ink)
         (when key
-          (apply km/rect (- key-x 4) (- y 3) (+ 6 (* char-width (string-length key))) 20 ink)
+          (apply km/rect (- key-x 4) (- y 2) (+ 6 (* char-width (string-length key))) 18 ink)
           (apply km/text key key-x y 2 paper))))
 
     (define (draw-tip tip mx my)
@@ -176,12 +196,12 @@
         (for-each (lambda (tip place)
                     (let ((rect (tip-rect tip)))
                       (unless (overlap? rect place)
-                        (apply km/line (+ (car place) (/ (list-ref place 2) 2)) (+ (cadr place) (/ label-height 2))
+                        (apply km/line (+ (car place) (/ (list-ref place 2) 2)) (+ (cadr place) (/ (list-ref place 3) 2))
                                (+ (car rect) (/ (list-ref rect 2) 2)) (+ (cadr rect) (/ (list-ref rect 3) 2)) 2 ink))))
                   tips places)
         (for-each (lambda (tip place)
                     (draw-paper place)
-                    (draw-heading tip (+ (car place) 6) (+ (cadr place) 5)))
+                    (draw-heading tip (+ (car place) 6) (+ (cadr place) (/ (- (list-ref place 3) 14) 2))))
                   tips places)))
 
     (define (tooltip-draw tt)

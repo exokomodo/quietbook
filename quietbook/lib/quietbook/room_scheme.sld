@@ -14,7 +14,7 @@
           scheme-starters scheme-template scheme-find-matching-paren (rename friendly-error scheme-friendly-error))
   (import (scheme base) (scheme read)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input)
-          (quietbook scheme-syntax) (quietbook function-catalog) (quietbook playback)
+          (quietbook scheme-syntax) (quietbook function-catalog) (quietbook playback) (quietbook tooltip)
           (only (quietbook blocks-compiler)
                 scheme-string->blocks blocks-error? blocks-error-line blocks-error-column blocks-error-message))
   (begin
@@ -369,7 +369,7 @@
                    shortcut? message message-time
                    cached-lines editor-tokens undef-spans cached-repl-lines repl-tokens
                    sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel menu shared handoff
-                   player ran-lines parts)
+                   player ran-lines parts pointer-x pointer-y)
       studio?
       (profile profile)
       (title room-scheme-title set-title!)
@@ -404,7 +404,9 @@
       (handoff handoff set-handoff!)
       (player room-scheme-player)
       (ran-lines ran-lines set-ran-lines!)
-      (parts room-scheme-parts set-parts!))
+      (parts room-scheme-parts set-parts!)
+      (pointer-x pointer-x set-pointer-x!)
+      (pointer-y pointer-y set-pointer-y!))
 
     (define (sync-editor-cache! st)
       (let ((cur (lines (editor st))))
@@ -428,7 +430,7 @@
                               (car first) (text->buffer (cdr first)) (cdr scheme-starters) #f 'editor (text->buffer "")
                               '() 0 #f 0 #f '() '() #f #f 0
                               #f '() '() #f '() #f #f 0 #f 0 #f #f #f #f
-                              (make-player 'instant) #f '())))
+                              (make-player 'instant) #f '() 0 0)))
         (sync-editor-cache! st)
         (sync-repl-cache! st)
         st))
@@ -954,6 +956,8 @@
             (left-down? (list-ref mouse 3))
             (left-released? (list-ref mouse 4))
             (scroll-y (list-ref mouse 5)))
+        (set-pointer-x! st mx)
+        (set-pointer-y! st my)
         (cond
          (left-pressed?
           (let ((target (target-at (append (room-scheme-suggestion-targets st) (room-scheme-targets)
@@ -1104,7 +1108,78 @@
                                       0 (max 0 (- (vector-length (lines b)) (editor-rows)))))
                 (set-editor-scrolled?! st #t)))))))
 
-    (define (room-scheme-tips st) '()) ; none yet
+    ;; The tip for the word of the program under the pointer, in a list, or an empty list.
+    ;; ponytail: a kid's own function with the name of one in the catalog gets the catalog's tip; look at
+    ;; scheme-defined-functions if kids do that.
+    (define (word-tips st)
+      (let* ((b (editor st))
+             (cols (editor-cols))
+             (skip (skip-for b cols))
+             (line-no (exact (floor (/ (- (pointer-y st) header-height pad) line-height))))
+             (across (exact (floor (/ (- (pointer-x st) gutter-width) char-width))))
+             (row (+ (scroll b) line-no))
+             (col (+ skip across)))
+        (define (here? start len) (and (<= start col) (< col (+ start len))))
+        (define (tip start len title text)
+          (let ((from (max start skip)) (to (min (+ start len) (+ skip cols))))
+            (list (make-tip (list (+ gutter-width (* char-width (- from skip))) (+ header-height pad (* line-height line-no))
+                                  (* char-width (- to from)) line-height)
+                            (fit-text title 300) text #f))))
+        (define (known-word)
+          (let loop ((tokens (list-ref (room-scheme-tokens st) row)))
+            (cond ((null? tokens) '())
+                  ((not (here? (car (car tokens)) (cadr (car tokens)))) (loop (cdr tokens)))
+                  ((memq (list-ref (car tokens) 2) '(string comment char)) '())
+                  (else
+                   (let* ((start (car (car tokens)))
+                          (len (cadr (car tokens)))
+                          (entry (function-find (string-copy (line-at b row) start (+ start len)))))
+                     (if entry (tip start len (function-name entry) (function-about entry)) '()))))))
+        (if (not (and (< -1 line-no (editor-rows)) (< -1 across cols) (<= row (last-row b))))
+            '()
+            (let loop ((spans (room-scheme-undefined-spans st)))
+              (cond ((null? spans) (known-word))
+                    ((and (= row (car (car spans))) (here? (cadr (car spans)) (list-ref (car spans) 2)))
+                     (let ((name (list-ref (car spans) 3)) (suggestion (list-ref (car spans) 4)))
+                       (tip (cadr (car spans)) (list-ref (car spans) 2) name
+                            (if suggestion
+                                (string-append "Did you mean " suggestion "?")
+                                "Nothing has this name yet. Check the spelling, or use define to make it."))))
+                    (else (loop (cdr spans))))))))
+
+    (define (room-scheme-tips st)
+      (define (switch-key place) (and (not (menu st)) (not (eq? place (room-scheme-focus st))) "Tab"))
+      (define (about action . args)
+        (case action
+          ((suggestion)
+           (let* ((name (suggestion-name (list-ref (menu-items (menu st)) (car args)))) (entry (function-find name)))
+             (list (fit-text name 300) (if entry (function-about entry) "Put this in your code.")
+                   (and (= (car args) (menu-chosen (menu st))) "Tab"))))
+          ((run pause next speed) (apply player-about (room-scheme-player st) action args))
+          ((blocks) (list "Open in Blocks" "See this program as blocks." "F4"))
+          ((new) (list "New" "Start a new program. This one is kept." "F9"))
+          ((program) (list "Next" "Go to the next program. This one is kept." "F2"))
+          ((save) (list "Save" "Keep this program." "Ctrl+S"))
+          ((functions)
+           (if (panel st)
+               (list "Close" "Go back to your program." "F3")
+               (list "Functions" "See all the words you can use in code." "F3")))
+          ((category) (list (car args) "Show the functions in this group." #f))
+          ((entry)
+           (let ((entry (list-ref (panel-shown (panel st)) (car args))))
+             (list (fit-text (function-name entry) 300) (function-about entry) #f)))
+          ((insert) (list "Insert" "Put this function in your program." "Enter"))
+          (else (list "Try it" "Run the example and see what it does." "Tab"))))
+      (append
+       (if (panel st)
+           '()
+           (append (list (make-tip (list 0 header-height (left-width) (- (prompt-top) header-height))
+                                   "Program" "Click where you want to type." (switch-key 'editor))
+                         (make-tip (list 0 (prompt-top) (left-width) (prompt-height))
+                                   "Try a line" "Type one line here, and Enter runs it." (switch-key 'repl)))
+                   (word-tips st)))
+       (target-tips (append (room-scheme-suggestion-targets st) (room-scheme-targets) (room-scheme-functions-targets st))
+                    about)))
 
     (define (room-scheme-state-summary st)
       (string-append "starter=" (room-scheme-title st)
