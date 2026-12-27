@@ -114,7 +114,9 @@
         (case (room s)
           ((blocks)
            (room-blocks-close-field! (shell-room-state s 'blocks))
+           (room-blocks-leave! (shell-room-state s 'blocks))
            (set-blocks-seq! s (programs-run)))
+          ((scheme) (room-scheme-leave! (shell-room-state s 'scheme)))
           ((write) (room-write-flush! (shell-room-state s 'write)))) ; if this fails, it tries again on the next visit
         (set-room! s name)
         (when (and (eq? name 'blocks) (not (equal? (blocks-seq s) (programs-run)))) (rerun-blocks! s))))
@@ -249,6 +251,8 @@
           (let ((desk (or (assoc slug (desks s))
                           (cons slug (new-desk slug)))))
             (unless (memq desk (desks s)) (set-desks! s (cons desk (desks s))))
+            (room-blocks-leave! (shell-room-state s 'blocks))
+            (room-scheme-leave! (shell-room-state s 'scheme))
             (set-state! s 'art (cadr desk))
             (set-state! s 'scheme (list-ref desk 2))
             (set-state! s 'blocks (list-ref desk 3))

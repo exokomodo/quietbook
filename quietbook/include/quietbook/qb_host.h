@@ -22,7 +22,8 @@
  *   (qb/sandbox-reset!)                             queues a reset and drops waiting programs
  *   (qb/sandbox-result)                             alist about the last program: seq ok? pending? result stdout
  *                                                   stderr error truncated-draw? truncated-audio? turtle-x turtle-y
- *                                                   turtle-heading pen-down?
+ *                                                   turtle-heading pen-down? draws (how many times its function
+ *                                                   `draw` was called, or #f for a program that does not animate)
  *   (qb/sandbox-playback)                           alist about showing the last program: step (how many have been
  *                                                   released), count, span (of the last one released: start line,
  *                                                   start column, end line, end column, all from 1 with the end
@@ -48,6 +49,13 @@
  *
  * A program runs all at once, and then its steps play back. Its sounds take turns, in order, at every speed: a note
  * holds the next step for its length, a drum for a quarter of a second, and speech until it ends or 15 seconds pass.
+ *
+ * If a program leaves a function `draw` with no arguments, the program is setup, and the host then calls (draw) until
+ * an error, (exit), a stop, a reset, or a program that replaces it. Each call starts with an empty page and the turtle
+ * back at the start, and playback then shows that call; between calls the program still counts as playing. With a
+ * delay the steps of one call play before the next call. Without one there are 30 calls a second, each shown at once
+ * with no span, pass, or answer, and a call's sounds are dropped while an earlier sound is still playing or waiting.
+ * More programs can run in between; only one that defines `draw` starts calls that had stopped.
  *
  * Wrong argument types raise an error. Everything else that goes wrong returns #f, so it cannot stop the UI.
  */
@@ -91,6 +99,10 @@ typedef struct {
     double    wait;       /* seconds left of the delay */
     double    hold;       /* seconds left of the last sound */
     KmVoiceId voice;      /* the last note or drum */
+    bool      animating;  /* more calls to draw will come */
+    bool      animated;   /* the program had a draw to call */
+    uint64_t  draws;      /* calls so far */
+    double    draw_wait;  /* seconds until the next call may come */
 } QbPlayback;
 
 typedef struct {
@@ -118,8 +130,8 @@ QbHostConfig qb_host_config_default(void);
 bool qb_host_create(QbHost** out, const QbHostConfig* cfg, char* err, size_t err_cap);
 void qb_host_destroy(QbHost* host);
 
-/* Runs a queued reset and at most one queued program, moves playback on by `dt` seconds, and collects finished
- * speech. Call once per frame, only after km_cartridge_step has returned. */
+/* Runs a queued reset and at most one queued program or call to its `draw`, moves playback on by `dt` seconds, and
+ * collects finished speech. Call once per frame, only after km_cartridge_step has returned. */
 void qb_host_drain_sandbox(QbHost* host, double dt);
 /* The same thing, named for tests. */
 void qb_host_drain_now_for_test(QbHost* host, double dt);

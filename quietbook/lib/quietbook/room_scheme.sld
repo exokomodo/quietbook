@@ -2,7 +2,7 @@
 ;;; build. Programs never run here: they are queued with qb/sandbox-run!, and the host runs them between frames.
 (define-library (quietbook room-scheme)
   (export room-scheme-init room-scheme-update! room-scheme-draw room-scheme-state-summary room-scheme-load-code!
-          room-scheme-take-program!
+          room-scheme-take-program! room-scheme-leave! room-scheme-parts
           room-scheme-title room-scheme-focus room-scheme-lines room-scheme-code room-scheme-cursor
           room-scheme-repl-line room-scheme-repl-history room-scheme-running? room-scheme-message room-scheme-console
           room-scheme-tokens room-scheme-undefined-spans room-scheme-undef-hint room-scheme-repl-tokens
@@ -11,8 +11,8 @@
           room-scheme-close-functions! room-scheme-functions room-scheme-function room-scheme-functions-targets
           room-scheme-suggestions room-scheme-suggestion room-scheme-suggestion-targets room-scheme-close-suggestions!
           room-scheme-player room-scheme-highlight
-          scheme-starters scheme-find-matching-paren (rename friendly-error scheme-friendly-error))
-  (import (scheme base)
+          scheme-starters scheme-template scheme-find-matching-paren (rename friendly-error scheme-friendly-error))
+  (import (scheme base) (scheme read)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input)
           (quietbook scheme-syntax) (quietbook function-catalog) (quietbook playback)
           (only (quietbook blocks-compiler)
@@ -135,7 +135,37 @@
                    "(for-each display"
                    "  (list (bit a) \" + \" (bit b)"
                    "        \"\\nSum: \" (bit sum-led)"
-                   "        \"\\nCarry: \" (bit carry-led)))"))))
+                   "        \"\\nCarry: \" (bit carry-led)))"))
+       (cons "Bouncing Ball"
+             (code "; Each time, the ball moves a little."
+                   "(define y 0)"
+                   "(define speed 0)"
+                   ""
+                   "(define (draw)"
+                   "  (set! speed (+ speed 1))"
+                   "  (set! y (+ y speed))"
+                   "  (when (>= y 105)"
+                   "    (set! speed -15))"
+                   "  (pen-up)"
+                   "  (goto -90 136)"
+                   "  (pen-down)"
+                   "  (goto 90 136)"
+                   "  (pen-up)"
+                   "  (goto 0 y)"
+                   "  (color \"coral\")"
+                   "  (dot 30))"))))
+
+    ;; What a new program is, and where its cursor starts: in `draw`, after its last step.
+    (define scheme-template
+      (code "; This part runs once, at the start."
+            "(define size 0)"
+            ""
+            "; This part runs again and again."
+            "(define (draw)"
+            "  (set! size (modulo (+ size 1) 100))"
+            "  (circle size))"))
+    (define template-row 6)
+    (define template-col 15)
 
     ;;; Parentheses
 
@@ -170,6 +200,40 @@
                        ((at? (+ i 1) #\|) (loop (skip-block (+ i 2) 1) open))
                        (else (loop (+ i 1) open))))
                 (else (loop (+ i 1) open)))))))
+
+    ;; Whether a form's text makes a function `draw` with no arguments.
+    (define (makes-draw? text)
+      (let ((form (guard (e (#t #f)) (read (open-input-string text)))))
+        (and (list? form) (>= (length form) 3) (eq? 'define (car form))
+             (or (equal? '(draw) (cadr form))
+                 (and (eq? 'draw (cadr form)) (list? (list-ref form 2)) (>= (length (list-ref form 2)) 3)
+                      (equal? '(lambda ()) (take (list-ref form 2) 2)))))))
+
+    ;; When each part of a program that has a `draw` runs, as (once? first-row last-row) down the page. Empty lines at
+    ;; the ends of a part, and all of a program without `draw`, are in none. The comment just above `draw` belongs to it.
+    (define (program-parts lines)
+      (define top '()) ; (open . close) of each outermost form, last one first
+      (define text (join-lines lines))
+      (define (starts? row ch)
+        (let ((line (trim-left (list-ref lines row)))) (and (> (string-length line) 0) (char=? ch (string-ref line 0)))))
+      (define (empty? row) (string=? "" (trim-left (list-ref lines row))))
+      (define (part once? from to)
+        (cond ((> from to) '())
+              ((empty? from) (part once? (+ from 1) to))
+              ((empty? to) (part once? from (- to 1)))
+              (else (list (list once? from to)))))
+      (scan-parens text (lambda (open close)
+                          (let loop () (when (and (pair? top) (> (car (car top)) open)) (set! top (cdr top)) (loop)))
+                          (set! top (cons (cons open close) top))))
+      ;; The last `draw` is the one that counts.
+      (let loop ((forms top))
+        (cond ((null? forms) '())
+              ((makes-draw? (string-copy text (car (car forms)) (+ (cdr (car forms)) 1)))
+               (let ((from (let up ((row (car (index->place lines (car (car forms))))))
+                             (if (and (> row 0) (starts? (- row 1) #\;)) (up (- row 1)) row)))
+                     (to (car (index->place lines (cdr (car forms))))))
+                 (append (part #t 0 (- from 1)) (part #f from to) (part #t (+ to 1) (- (length lines) 1)))))
+              (else (loop (cdr forms))))))
 
     (define (place->index lines row col)
       (if (= row 0) col (+ 1 (string-length (car lines)) (place->index (cdr lines) (- row 1) col))))
@@ -297,6 +361,7 @@
     ;; `outcome` is the last (qb/sandbox-result), or #f, and `ops` and `gates` are what it left behind.
     ;; `seen` is the number of the last program that finished, while `running?` is waiting for a later one.
     ;; Syntax tokens and undefined-symbol spans are cached against the buffer line vectors via `eq?`.
+    ;; `parts` is when each part of the editor's text runs; see program-parts.
     ;; `ran-lines` is what the editor held when its program ran, or #f after an edit or for a program from elsewhere.
     ;; `panel` is the open Functions panel, or #f, and `menu` is the open list of suggestions, or #f.
     (define-record-type <studio>
@@ -304,7 +369,7 @@
                    shortcut? message message-time
                    cached-lines editor-tokens undef-spans cached-repl-lines repl-tokens
                    sel-anchor dragging? drag-skip editor-scrolled? console-scroll panel menu shared handoff
-                   player ran-lines)
+                   player ran-lines parts)
       studio?
       (profile profile)
       (title room-scheme-title set-title!)
@@ -338,7 +403,8 @@
       (shared shared set-shared!) ; the last text that went to or came from the Blocks room, or #f
       (handoff handoff set-handoff!)
       (player room-scheme-player)
-      (ran-lines ran-lines set-ran-lines!))
+      (ran-lines ran-lines set-ran-lines!)
+      (parts room-scheme-parts set-parts!))
 
     (define (sync-editor-cache! st)
       (let ((cur (lines (editor st))))
@@ -346,7 +412,8 @@
           (let ((ls (vector->list cur)))
             (set-cached-lines! st cur)
             (set-editor-tokens! st (scheme-tokenize-lines ls))
-            (set-undef-spans! st (scheme-undefined-spans ls))))))
+            (set-undef-spans! st (scheme-undefined-spans ls))
+            (set-parts! st (program-parts ls))))))
 
     (define (sync-repl-cache! st)
       (let ((cur (lines (prompt st))))
@@ -361,7 +428,7 @@
                               (car first) (text->buffer (cdr first)) (cdr scheme-starters) #f 'editor (text->buffer "")
                               '() 0 #f 0 #f '() '() #f #f 0
                               #f '() '() #f '() #f #f 0 #f 0 #f #f #f #f
-                              (make-player 'instant) #f)))
+                              (make-player 'instant) #f '())))
         (sync-editor-cache! st)
         (sync-repl-cache! st)
         st))
@@ -453,13 +520,19 @@
           (unless (= (get result 'seq) (seen st))
             (set-seen! st (get result 'seq))
             (set-running! st (get result 'pending?))
-            (set-outcome! st result)
-            (set-ops! st (qb/sandbox-turtle-ops))
-            (set-gates! st (qb/sandbox-logic-state))
+            (show-outcome! st)
             (set-console-scroll! st 0)))))
+
+    (define (show-outcome! st)
+      (set-outcome! st (qb/sandbox-result))
+      (set-ops! st (qb/sandbox-turtle-ops))
+      (set-gates! st (qb/sandbox-logic-state)))
 
     (define (run-editor! st paused?)
       (when (run! st (room-scheme-code st) #t paused?) (set-ran-lines! st (lines (editor st)))))
+
+    ;; Call when the kid leaves the room.
+    (define (room-scheme-leave! st) (player-leave! (room-scheme-player st)))
 
     ;; Does what a button for playback is for.
     (define (play! st . action)
@@ -506,12 +579,12 @@
 
     ;; Whether a kid made this program and has it nowhere else.
     (define (work? st program)
-      (not (or (blank? (cdr program)) (equal? (cdr program) (shared st)) (member program scheme-starters))))
+      (not (or (blank? (cdr program)) (string=? (cdr program) scheme-template) (equal? (cdr program) (shared st)) (member program scheme-starters))))
 
-    ;; The first of "Before Blocks", "Before Blocks 2", and so on that no program has.
-    (define (free-title programs)
+    ;; The first of "Before Blocks", "Before Blocks 2", and so on, for a name like "Before Blocks", that no program has.
+    (define (free-title name programs)
       (let loop ((n 1))
-        (let ((title (if (= n 1) "Before Blocks" (string-append "Before Blocks " (number->string n)))))
+        (let ((title (if (= n 1) name (string-append name " " (number->string n)))))
           (if (assoc title programs) (loop (+ n 1)) title))))
 
     ;; Opens a program from the Blocks room with the cursor at character `index`, and runs it unless it is what is here
@@ -534,7 +607,7 @@
                                     (else others)))
                       (keep (lambda (program others)
                               (if (and program (work? st program))
-                                  (let ((name (free-title others)))
+                                  (let ((name (free-title "Before Blocks" others)))
                                     (say! st (string-append "Your other code is in \"" name "\" (F2)") 8)
                                     (cons (cons name (cdr program)) others))
                                   others))))
@@ -581,6 +654,21 @@
     (define (next-program! st)
       (let ((next (car (others st))))
         (switch! st (car next) (cdr next) (append (cdr (others st)) (list (current-program st))))))
+
+    ;; Starts a program from the template. F2 goes on to the one that was here. Asking again before changing anything
+    ;; does not make another.
+    (define (new-program! st)
+      (unless (string=? (room-scheme-code st) scheme-template)
+        (let* ((current (current-program st))
+               (programs (cons current (others st)))
+               (unused (let loop ((rest programs))
+                         (cond ((null? rest) #f) ((string=? scheme-template (cdr (car rest))) (car (car rest)))
+                               (else (loop (cdr rest)))))))
+          (switch! st (or unused (free-title "My Program" programs)) scheme-template
+                   (if unused (without unused programs) programs))))
+      (set-focus! st 'editor)
+      (clear-selection! st)
+      (move-to! st template-row template-col))
 
     ;;; The prompt
 
@@ -881,6 +969,7 @@
                  (accept-suggestion! st))
                 ((run pause next speed) (apply play! st (list-tail target 4)))
                 ((program) (next-program! st))
+                ((new) (new-program! st))
                 ((save) (save! st))
                 ((blocks) (open-in-blocks! st))
                 ((functions) (toggle-panel! st))
@@ -943,6 +1032,7 @@
              (old-scroll (scroll (editor st)))
              (suggest? #f)) ; asked for with Ctrl+Space
         (define was-active? #f)
+        (define old-draws (player-draws player))
         (player-update! player dt)
         (set! was-active? (player-active? player))
         (collect! st)
@@ -962,6 +1052,7 @@
                 ((pressed? key-f7) (play! st 'next))
                 ((pressed? key-f8) (play! st 'speed))
                 ((pressed? key-f2) (next-program! st))
+                ((pressed? key-f9) (new-program! st))
                 ((pressed? key-f3) (set-menu! st #f) (toggle-panel! st))
                 ((pressed? key-f4) (open-in-blocks! st))
                 ((panel st) (update-panel! st sticky pressed? text))
@@ -994,10 +1085,14 @@
         (let ((b (editor st)))
           (unless (and (eq? old-lines (lines b)) (= old-row (row b)) (= old-col (col b)))
             (set-match! st (find-match st))))
-        (when (and (ran-lines st) (not (editor-runs? st))) ; the kid edited the program
+        ;; The kid edited the program. After a line at the prompt its steps are not marked, but it may still go on.
+        (when (if (ran-lines st)
+                  (not (editor-runs? st))
+                  (and (player-draws player) (not (eq? old-lines (lines (editor st))))))
           (player-halt! player)
           (set-ran-lines! st #f))
-        (when (or was-active? (player-active? player)) (set-ops! st (qb/sandbox-turtle-ops)))
+        (cond ((not (eqv? old-draws (player-draws player))) (when (player-draws player) (show-outcome! st)))
+              ((or was-active? (player-active? player)) (set-ops! st (qb/sandbox-turtle-ops))))
         (unless (editor-scrolled? st)
           (keep-cursor-visible! (editor st)))
         (let ((b (editor st)) (span (room-scheme-highlight st)))
@@ -1091,6 +1186,7 @@
     (define pill-h 28)
     (define pill-gap 8)
     (define next-pill-w 120)
+    (define new-pill-w 108)
     (define save-pill-w 168)
     (define blocks-pill-w 188)
     (define functions-pill-w 188)
@@ -1101,9 +1197,11 @@
     (define (room-scheme-targets)
       (let* ((right (- (km/width) 16 (text-width header-hint 2) 14))
              (save-x (- right save-pill-w))
-             (next-x (- save-x pill-gap next-pill-w)))
+             (next-x (- save-x pill-gap next-pill-w))
+             (new-x (- next-x pill-gap new-pill-w)))
         (append
-         (list (list (- next-x pill-gap blocks-pill-w) pill-y blocks-pill-w pill-h 'blocks)
+         (list (list (- new-x pill-gap blocks-pill-w) pill-y blocks-pill-w pill-h 'blocks)
+               (list new-x pill-y new-pill-w pill-h 'new)
                (list next-x pill-y next-pill-w pill-h 'program)
                (list save-x pill-y save-pill-w pill-h 'save)
                (list (- (km/width) pad functions-pill-w) (+ (cheat-top) (/ (- cheat-height pill-h) 2))
@@ -1244,6 +1342,25 @@
             (draw-bubble (friendly-error (get (outcome st) 'error)) gutter-width (y row) (y (+ end 1))
                          (- (left-width) gutter-width pad) (prompt-top))))))
 
+    ;; Marks when each part of the program runs: a bar at the left edge, and a small label on its first row with room.
+    (define (draw-parts st cols skip start-row end-row row-y)
+      (for-each
+       (lambda (part)
+         (let* ((once? (car part))
+                (text (if once? "runs once" "again and again"))
+                (color (qb-palette-color (if once? 'accent-ochre 'accent-teal)))
+                (from (max start-row (cadr part)))
+                (to (min end-row (list-ref part 2)))
+                (free (- cols (quotient (string-length text) 2) 2))) ; its letters are half as wide as the code's
+           (when (<= from to)
+             (apply km/rect 3 (- (row-y from) 4) 4 (* line-height (+ 1 (- to from))) color)
+             (let loop ((row from))
+               (cond ((> row to) #f)
+                     ((< (- (string-length (line-at (editor st) row)) skip) free)
+                      (apply km/text text (- (left-width) pad (* 6 (string-length text))) (+ (row-y row) 4) 1 color))
+                     (else (loop (+ row 1))))))))
+       (room-scheme-parts st)))
+
     (define (draw-editor st)
       (let* ((b (editor st))
              (x gutter-width)
@@ -1284,6 +1401,7 @@
                (apply km/rect (+ x (* char-width (- pc skip)) -1) (- (row-y pr) 3) char-width (+ char-height 6)
                       (qb-palette-color 'accent-ochre)))))
          (or (match st) '()))
+        (draw-parts st cols skip start-row end-row row-y)
         ;; Line numbers and syntax-highlighted code.
         (let loop ((row start-row)
                    (toks (if (< start-row (length all-toks)) (list-tail all-toks start-row) '())))
@@ -1497,6 +1615,7 @@
                ((blocks)
                 (qb-draw-pill tx ty tw th "Open in Blocks (F4)" (qb-palette-color 'accent-sky) paper))
                ((program) (qb-draw-pill tx ty tw th "Next (F2)" (qb-palette-color 'muted-ink) paper))
+               ((new) (qb-draw-pill tx ty tw th "New (F9)" (qb-palette-color 'accent-teal) paper))
                ((save) (qb-draw-pill tx ty tw th "Save (Ctrl+S)" (qb-palette-color 'accent-sage) paper))
                ((functions) (qb-draw-pill tx ty tw th "Functions (F3)" (qb-palette-color 'accent-plum) paper))
                (else (apply player-draw-target (room-scheme-player st) t)))))

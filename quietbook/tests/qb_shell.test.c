@@ -574,6 +574,8 @@ static void test_every_code_starter_opens_in_blocks(void) {
             expect_ui(host, "(equal? " CODE_TEXT " exact)", "#t");
             press(host, KM_KEY_F2);
         }
+        SUMMARY(host, "starter=Bouncing Ball"); /* never the same twice; see test_draw_there_and_back */
+        press(host, KM_KEY_F2);
         SUMMARY(host, "starter=Spiral"); /* all the way around, with nothing added */
     }
 }
@@ -777,6 +779,167 @@ static void test_speeds_and_buttons(void) {
         go_to(host, '4');
         SUMMARY(host, "(speed . slow)");
         expect_ui(host, "(player-speed " CODE_PLAYER ")", "medium");
+    }
+}
+
+#define DRAWS "(cdr (assq 'draws (qb/sandbox-result)))"
+#define PLAYING "(cdr (assq 'playing? (qb/sandbox-playback)))"
+
+/* Lets a number of frames go by, and checks whether the program went on drawing. */
+static void expect_drawing(QbHost* host, bool drawing) {
+    expect_ui(host, PLAYING, drawing ? "#t" : "#f");
+    expect_ui(host, "(define before " DRAWS ")", "before");
+    for (int i = 0; i < 10; ++i)
+        frame(host);
+    expect_ui(host, "(equal? before " DRAWS ")", drawing ? "#f" : "#t");
+}
+
+static void test_draw_in_code(void) {
+    new_data_dir();
+    WITH_SHELL(host, "code", false) {
+        frame(host);
+        import_rooms(host);
+        press(host, KM_KEY_F9);
+        SUMMARY(host, "starter=My Program");
+        expect_ui(host, CODE_CURSOR, "(6 . 15)");
+        frame(host);
+        frame(host);
+        expect_drawing(host, true);
+        SUMMA_TEST_ASSERT(shows(host, "Drawing again and again"));
+        SUMMA_TEST_ASSERT(shows(host, "runs once") && shows(host, "again and again"));
+        expect_ui(host, "(length (qb/sandbox-turtle-ops))", "1");
+        press(host, KM_KEY_RIGHT); /* only looking around */
+        expect_drawing(host, true);
+
+        press(host, KM_KEY_F5);
+        expect_drawing(host, false);
+        SUMMA_TEST_ASSERT(shows(host, "Stopped.") && shows(host, "Run (F5)"));
+
+        press(host, KM_KEY_F5);
+        expect_drawing(host, true);
+        press(host, ' '); /* an edit */
+        expect_drawing(host, false);
+
+        press(host, KM_KEY_F5);
+        expect_drawing(host, true);
+        press(host, KM_KEY_ESCAPE); /* the switcher is not another room yet */
+        expect_drawing(host, true);
+        press(host, '1');
+        IN_ROOM(host, "art");
+        expect_drawing(host, false);
+        go_to(host, '5');
+        expect_drawing(host, false);
+
+        /* A line at the prompt changes the program while it goes on. */
+        press(host, KM_KEY_F5);
+        press(host, KM_KEY_TAB);
+        text(host, "(set! size 0) (define (circle size) (dot 77))");
+        frame(host);
+        press(host, KM_KEY_ENTER);
+        expect_drawing(host, true);
+        expect_ui(host, "(list-ref (car (qb/sandbox-turtle-ops)) 5)", "77.0");
+        press(host, KM_KEY_TAB);
+        press(host, ' ');
+        expect_drawing(host, false);
+
+        /* The other kid does not see it go on. */
+        press(host, KM_KEY_F5);
+        press(host, KM_KEY_F10);
+        click_left_of(host, "Add", 200.0f);
+        text(host, "Ada");
+        frame(host);
+        press(host, KM_KEY_ENTER);
+        SUMMARY(host, ":profile \"ada\"");
+        expect_drawing(host, false);
+    }
+}
+
+static void test_a_failing_draw_says_so_once(void) {
+    new_data_dir();
+    WITH_SHELL(host, "code", false) {
+        frame(host);
+        import_rooms(host);
+        type_code(host, "(define n 0)\\n(define (draw)\\n  (set! n (+ n 1))\\n  (display n)\\n  (if (= n 3) (oops)))");
+        for (int i = 0; i < 12; ++i)
+            frame(host);
+        expect_ui(host, "(list " DRAWS " " PLAYING ")", "(3 #f)");
+        SUMMARY(host, "last-ok=#f");
+        SUMMA_TEST_ASSERT(shows(host, "3") && shows(host, "Unbound variable: oops"));
+        expect_ui(host, "(room-scheme-highlight (shell-room-state shell 'scheme))", "(5 15 5 21)");
+        expect_drawing(host, false);
+    }
+}
+
+static void test_draw_there_and_back(void) {
+    new_data_dir();
+    WITH_SHELL(host, "code", false) {
+        frame(host);
+        import_rooms(host);
+        press(host, KM_KEY_F9);
+        expect_ui(host, "(define exact " CODE_TEXT ")", "exact");
+        press(host, KM_KEY_F4);
+        IN_ROOM(host, "blocks");
+        expect_ui(
+            host, "(cdr (list-ref " BLOCKS " 3))", "(((set! size (form modulo (form + size 1) 100)) (circle size)))");
+        SUMMA_TEST_ASSERT(shows(host, "again and again"));
+        /* Blocks starts at Medium speed, so each call plays step by step, and the setup before them. */
+        play_on(host, 0.3);
+        AT_STEP(host, "2", "3");
+        play_on(host, 0.3);
+        AT_STEP(host, "1", "3 0 0");
+        play_on(host, 0.3);
+        AT_STEP(host, "2", "3 0 1");
+        expect_ui(host, DRAWS, "1");
+        play_on(host, 0.3);
+        AT_STEP(host, "1", "3 0 0");
+        expect_ui(host, DRAWS, "2");
+        press(host, KM_KEY_F8);
+        expect_drawing(host, true);
+        SUMMARY(host, "(highlight . #f)");
+        SUMMA_TEST_ASSERT(shows(host, "Drawing again and again"));
+
+        press(host, 'e');
+        IN_ROOM(host, "scheme");
+        expect_ui(host, "(equal? " CODE_TEXT " exact)", "#t");
+        expect_drawing(host, false);
+        /* The same once the blocks are written out as new text. */
+        expect_ui(host, "(equal? " BLOCKS " (scheme-string->blocks (blocks->scheme-string " BLOCKS ")))", "#t");
+
+        go_to(host, '4');
+        expect_drawing(host, false);
+        press(host, 'r');
+        expect_drawing(host, true);
+        press(host, KM_KEY_DOWN);
+        press(host, KM_KEY_DELETE);
+        expect_drawing(host, false);
+        press(host, 'r');
+        expect_drawing(host, true);
+        press(host, KM_KEY_F5);
+        expect_drawing(host, false);
+        SUMMA_TEST_ASSERT(shows(host, "Stopped"));
+    }
+}
+
+static void test_animated_starters(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        import_rooms(host);
+        press(host, KM_KEY_F8); /* Instant */
+        for (int i = 0; i < 5; ++i)
+            press(host, KM_KEY_F2);
+        SUMMARY(host, "Merry-Go-Round");
+        expect_drawing(host, true);
+        expect_ui(host, "(length (qb/sandbox-turtle-ops))", "6");
+        go_to(host, '5');
+        for (int i = 0; i < 6; ++i)
+            press(host, KM_KEY_F2);
+        SUMMARY(host, "starter=Bouncing Ball");
+        for (int i = 0; i < 200; ++i)
+            frame(host);
+        expect_drawing(host, true);
+        SUMMARY(host, "last-ok=#t");
+        expect_ui(host, "(<= 0 (list-ref (list-ref (reverse (qb/sandbox-turtle-ops)) 0) 2) 105)", "#t");
     }
 }
 
@@ -1127,6 +1290,10 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_blocks_graduate);
     SUMMA_TEST_RUN(test_blocks_reruns_after_scheme);
     SUMMA_TEST_RUN(test_speeds_and_buttons);
+    SUMMA_TEST_RUN(test_draw_in_code);
+    SUMMA_TEST_RUN(test_a_failing_draw_says_so_once);
+    SUMMA_TEST_RUN(test_draw_there_and_back);
+    SUMMA_TEST_RUN(test_animated_starters);
     SUMMA_TEST_RUN(test_a_failing_step_stays);
     SUMMA_TEST_RUN(test_highlight_keeps_time_with_speech);
     SUMMA_TEST_RUN(test_catalog_has_every_native);

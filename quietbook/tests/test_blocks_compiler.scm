@@ -53,6 +53,9 @@
                       "      #f))\n"
                       "  (clear)))\n")
        (blocks->scheme-string '((repeat 2 ((if-gate 1 ((repeat 3 ((dot 4)))) ()) (clear))))))
+(check "draw" "(define step 0)\n(define (draw)\n  (set! step (+ step 1))\n  (circle step))\n"
+       (blocks->scheme-string '((draw ((change-by step 1) (circle step))))))
+(check "empty draw" "(define (draw)\n  #f)\n" (blocks->scheme-string '((draw ()))))
 (check "empty repeat" "(repeat 4 (lambda ()\n  #f))\n" (blocks->scheme-string '((repeat 4 ()))))
 
 (define tricky "say \"hi\" \\ (car '())\n; done")
@@ -88,7 +91,7 @@
 (check "block types"
        '((forward backward turn-right turn-left color pen-down pen-up dot circle clear)
          (note drum say)
-         (repeat if if-else unless set-var change-by)
+         (repeat if if-else unless set-var change-by draw)
          (= < > and or not true false)
          (+ - * / random))
        (map (lambda (c) (list-ref c 3)) categories))
@@ -118,9 +121,9 @@
             '(forward turn-left color dot circle note drum say repeat if-gate set-var gate-tick
               if if-else unless change-by > and not true false * random (variable step))))
 (check "palette labels"
-       '("forward 60" "repeat" "if" "if / else" "unless" "set" "change by" "=" "and" "true" "x" "/" "random" "step")
+       '("again and again" "forward 60" "repeat" "if" "if / else" "unless" "set" "change by" "=" "and" "true" "x" "/" "random" "step")
        (map block-palette-label
-            '(forward repeat if if-else unless set-var change-by = and true * / random (variable step))))
+            '(draw forward repeat if if-else unless set-var change-by = and true * / random (variable step))))
 (check "a variable is a value" '(value numbers)
        (list (block-slot-kind '(variable step)) (block-category '(variable step))))
 (check "labels"
@@ -425,7 +428,7 @@
 ;;; ── Starters ───────────────────────────────────────────────────────────────
 
 (define starters (block-starters))
-(check "starter names" '("Square" "Rainbow Star" "Drum & Melody" "Two Colors" "Spiral") (map car starters))
+(check "starter names" '("Square" "Rainbow Star" "Drum & Melody" "Two Colors" "Spiral" "Merry-Go-Round") (map car starters))
 (check "square" "(clear)\n(color \"teal\")\n(repeat 4 (lambda ()\n  (forward 80)\n  (turn-right 90)))\n"
        (blocks->scheme-string (list-ref (car starters) 2)))
 (check "two colors"
@@ -471,6 +474,11 @@
    ;; Control.
    ("(repeat n (lambda () (fd 1) (rt 2)))" ((repeat n ((forward 1) (turn-right 2)))))
    ("(repeat 4 (lambda () #f))" ((repeat 4 ())))
+   ("(define (draw) (fd 1) (rt 2))" ((draw ((forward 1) (turn-right 2)))))
+   ("(define (draw) #f)" ((draw ())))
+   ("(define n 0) (define (draw) (set! n (+ n 1)))" ((set-var n 0) (draw ((change-by n 1)))))
+   ("(define (draw size) (circle size))" ((define-function (form draw size) ((circle size)))))
+   ("(define (draw . sizes) 1)" ((define-function (dotted draw sizes) ((value 1)))))
    ("(repeat 4 (lambda ()))" ((form repeat 4 (form lambda (form)))))
    ("(repeat 4 (lambda (x) (fd x)))" ((form repeat 4 (form lambda (form x) (forward x)))))
    ("(repeat 4 petal)" ((form repeat 4 petal)))

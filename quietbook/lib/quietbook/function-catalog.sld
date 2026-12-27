@@ -71,6 +71,8 @@
 
        (choose "repeat" '() '("times" "(lambda () steps)") "Does the same steps again and again."
                "(repeat 4" "  (lambda ()" "    (forward 50)" "    (turn-right 90)))")
+       (choose "draw" '() '() "Runs again and again to make a moving picture, once you define it."
+               "(define size 0)" "(define (draw)" "  (set! size (modulo (+ size 1) 100))" "  (circle size))")
        (choose "lambda" '() '("(name)" "steps") "Wraps up some steps, so that they can be used later."
                "(for-each" "  (lambda (size) (circle size))" "  (list 10 20 30))")
        (choose "if" '() '("question" "yes" "no") "Does one thing when the answer is yes, and another when it is no."

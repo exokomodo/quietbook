@@ -72,9 +72,9 @@ typedef struct {
     double heading_deg;
 } QbTurtlePose;
 
-/* One thing the last program did: a call to one of the natives below, a define, a set!, or an if, cond,
- * case, when, or unless. A form that runs many times makes a step each time. If the program failed, the last step is
- * the form that failed.
+/* One thing the last program, or the last call to its `draw`, did: a call to one of the natives below, a define, a
+ * set!, or an if, cond, case, when, or unless. A form that runs many times makes a step each time. If the program
+ * failed, the last step is the form that failed.
  *
  * The ranges count what the program has made so far, from start up to but not including end. They are empty for a
  * step that made nothing. */
@@ -120,6 +120,15 @@ bool qb_sandbox_reset(QbSandbox* sb);
 /* Runs every form in `source` and returns status->ok. Definitions, the drawing, and gates stay for the next
  * call, so programs can grow line by line; call qb_sandbox_reset first for a fresh run. */
 bool qb_sandbox_eval(QbSandbox* sb, const char* source, bool clear_audio_first);
+
+/* Whether there is a function `draw` with no arguments to call. (exit) takes that chance away until the next eval. */
+bool qb_sandbox_has_draw(const QbSandbox* sb);
+/* Whether the last program defined `draw`, rather than one before it. */
+bool qb_sandbox_defined_draw(const QbSandbox* sb);
+/* Calls (draw) with an empty page and the turtle back at the start, and returns status->ok. The steps, drawing,
+ * sounds, and errors are then those of this call, and stdout_text is what the last program printed and then what the
+ * call did. With `mute`, the call's sounds are dropped and the ones from before stay. */
+bool qb_sandbox_call_draw(QbSandbox* sb, bool mute);
 
 /* Eval, reset, and clear change what these return, so ask again after each. */
 const QbSandboxStatus* qb_sandbox_status(const QbSandbox* sb);

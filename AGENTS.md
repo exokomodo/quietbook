@@ -40,6 +40,7 @@ Never define an `*_IMPLEMENTATION` macro that `@summa` already compiles:
 ### 5. CRITICAL: Zero Scheme VM Re-Entrancy
 - The UI cartridge (`ui_cart`) must **never** synchronously call `summa_scheme_eval_cstr` or evaluate kid Scheme code during `km_cartridge_step`.
 - Kid Scheme code (from Blocks or Scheme Studio) is queued by `(quietbook host)` and executed strictly between frames on the main loop via `qb_host_drain_sandbox(host)` against an isolated `KmCartridge*` inside `qb_sandbox`.
+- The same holds for the calls to a kid's `draw` function: `qb_host_drain_sandbox` makes at most one per frame.
 
 ### 6. Security & Offline Invariants
 - **Never** call `system()` or `popen()`. Use `fork()` + `execvp()` with sanitized arguments for offline TTS (`piper` / `espeak-ng` / `say`) and optional local-only CUPS `lp`.
