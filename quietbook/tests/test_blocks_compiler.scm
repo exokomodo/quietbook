@@ -142,10 +142,15 @@
 (check "parts of a block"
        '(("if" (1 condition) "then") ("unless" (1 condition)) ("repeat" (1 value) "times")
          ("set" "step" "to" (2 value)) ("change" "step" "by" (2 value)) ("forward" (1 value)) ("pen-up")
-         ("goto" (1 value) (2 value)) ("color teal"))
+         ("goto" (1 value) (2 value)) ("color" (1 choice)) ("note" (1 choice) (2 value)) ("drum" (1 choice))
+         ("say" (1 text)) ("color" "255" "136" "0"))
        (map block-parts
             '((if #t () ()) (unless #t ()) (repeat 4 ()) (set-var step 20) (change-by step 5) (forward 1) (pen-up)
-              (goto 1 2) (color "teal"))))
+              (goto 1 2) (color "teal") (note "c4" 2) (drum "kick") (say "hi") (color 255 136 0))))
+(check "what a slot takes"
+       '((range 10 10 300) (choices "kick" "snare" "hihat" "bongo" "woodblock" "chime") #f #f #f)
+       (list (block-slot-spec '(forward 60) '(1)) (block-slot-spec '(drum "kick") '(1)) (block-slot-spec '(goto 1 2) '(1))
+             (block-slot-spec '(forward (form + 1 1)) '(1 2)) (block-slot-spec '(note "c4" 2) '(2))))
 (check "parts of a slot"
        '(((2 value) ">" (3 value)) ((2 condition) "and" (3 condition) "and" (4 condition)) ("not" (2 condition))
          ((2 value) "x" (3 value)) ("random" (2 value) "to" (3 value)) ("-" (2 value))
@@ -187,7 +192,10 @@
    ((if (form > step 0) ()) (1) 1 (if (form > step 0) ()))
    ((if (form and #t #f) ()) (1 3) 1 (if (form and #t #t) ()))
    ((goto 1 2) (2) 1 (goto 1 3))
-   ((change-by step 5) (2) -1 (change-by step 0))))
+   ((change-by step 5) (2) -1 (change-by step 0))
+   ((color "teal") (1) 1 (color "terracotta"))
+   ((say "my own words") (1) 1 (say "hello"))
+   ((set-var pet "cat") (2) 1 (set-var pet "cat"))))
 (check "slot edits change nothing in place" '((clear) (repeat 4 ((if (form > step 10) ((home)) ())))) asking)
 
 ;;; ── Editing ────────────────────────────────────────────────────────────────
