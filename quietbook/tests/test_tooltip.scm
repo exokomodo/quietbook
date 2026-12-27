@@ -77,6 +77,17 @@
 (frame! 5 160 120)
 (check "hidden after a drag" (shown) #f)
 
+;;; Tables
+
+(check "lines after the sentence stay as they are"
+       (- (list-ref (tooltip-box (make-tip '(0 0 9 9) "Gate" "On.\nA   B   out\noff off off" #f) 0 0) 3)
+          (list-ref (tooltip-box (make-tip '(0 0 9 9) "Gate" "On." #f) 0 0) 3))
+       40)
+(check "tips for targets" (map tip-title (target-tips '((0 0 9 9 top) (0 0 20 20 none) (0 0 20 20 low 1))
+                                                      (lambda (action . args)
+                                                        (and (not (eq? action 'none)) (list (symbol->string action) "Words." #f)))))
+       '("low" "top"))
+
 ;;; Holding F1
 
 (reset!)
@@ -124,6 +135,10 @@
           (loop (cdr rects) (+ n 1)))
         (check (string-append name ": one label each") n (length tips)))))
 (check-labels "Art" (room-art-tips (room-art-init)))
+(define low-rows (map (lambda (n) (make-tip (list 20 (+ 100 (* 22 n)) 200 19) "Low" "Words." "A")) '(0 1 2 3 4 5 6 7)))
+(check-labels "low rows" low-rows)
+(check "each low row has its label inside" (map cadr (tooltip-label-rects low-rows))
+       (map (lambda (tip) (cadr (tip-rect tip))) low-rows))
 (check-labels "corners"
               (map (lambda (x y) (make-tip (list x y 10 10) "A long title" "Words." "Tab"))
                    (list 0 0 right right 0 right) (list 0 0 0 0 bottom bottom)))

@@ -16,7 +16,8 @@
           room-blocks-dragging? room-blocks-drop-target room-blocks-editing? room-blocks-close-field!)
   (import (scheme base)
           (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history)
-          (quietbook blocks-compiler) (quietbook scheme-syntax) (quietbook playback))
+          (quietbook blocks-compiler) (quietbook scheme-syntax) (quietbook function-catalog) (quietbook playback)
+          (quietbook tooltip))
   (begin
     (define max-steps 200)
     ;; The compiler, the evaluator, and the drawing all recurse, so a kid leaning on Enter must not nest without end.
@@ -1130,7 +1131,101 @@
 
     (define (result key) (cdr (assq key (qb/sandbox-result))))
 
-    (define (room-blocks-tips room) '()) ; none yet
+    ;; What a block does, from the catalog, or `other` if it has no function there.
+    (define (about-function name other)
+      (let ((entry (and name (function-find name)))) (if entry (function-about entry) other)))
+
+    ;; The name of each palette type and what it does, so that no frame has to look them all up.
+    (define palette-abouts
+      (map (lambda (type)
+             (list type
+                   (block-palette-label type)
+                   (case type
+                     ((true) "Always says yes.")
+                     ((false) "Always says no.")
+                     (else (about-function (block-function type) "Add this block.")))))
+           (apply append (map (lambda (category) (list-ref category 3)) (block-palette-categories)))))
+
+    (define (room-blocks-tips room)
+      (define editing? (room-blocks-editing? room))
+      (define in-palette? (eq? (focus room) 'palette))
+      (define slots (stack-slots room))
+      (define next-type (let ((types (palette-types room))) (if in-palette? (list-ref types (palette room)) (car types))))
+      (define (key name) (and (not editing?) name)) ; while a slot is open, the keys type in it
+      (define (node row) (list-ref (list-ref (rows room) row) 2))
+      (define (palette-tip type)
+        (append (if (pair? type)
+                    (list (block-palette-label type) "Use the number that has this name.")
+                    (cdr (assq type palette-abouts)))
+                (list (and (equal? type next-type) (key (if in-palette? "Enter" "A"))))))
+      (define (block-tip node)
+        (let ((name (car (block-parts node))))
+          (list (cut-text name (* 6 24) 1)
+                (string-append (case (car node)
+                                 ((begin) "Does these steps in order.")
+                                 ((comment) "A note for people to read.")
+                                 (else (about-function (block-function (car node) node) "A piece of code.")))
+                               " Drag to move it.")
+                #f)))
+      (define (else-tip node body)
+        (if (and (eq? (car node) 'cond) (not (eq? 'else (list-ref node (+ 1 (* 2 body))))))
+            (list "or" "Asks this when the answers above are no." #f)
+            (list "else" "Does these steps when the answer is no." #f)))
+      (define (slot-tip action)
+        (let* ((entry (let loop ((slots slots))
+                        (if (equal? (list-tail (car (car slots)) 4) action) (car slots) (loop (cdr slots)))))
+               (kind (cadr entry))
+               (contents (list-ref entry 2)))
+          (define (opens title text)
+            (list title
+                  (string-append text
+                                 (case kind
+                                   ((condition) ", or drop a question here.")
+                                   ((value) ", or drop a number here.")
+                                   (else ".")))
+                  (and (= (cadr action) (selected room)) (equal? (list-ref action 2) (slot room)) (not in-palette?)
+                       (key "Enter"))))
+          (cond ((pair? contents) (list "Block" "Drag it out, or drop another one here." #f))
+                ((symbol? contents) (list "Name" "It stands for something. Drag it out, or drop a block here." #f))
+                ((boolean? contents) (opens "Yes or no" "Click to pick true or false"))
+                ((eq? kind 'choice) (opens "Choice" "Click to pick another one"))
+                ((number? contents) (opens "Number" "Click to type a number"))
+                ((string? contents) (opens "Words" "Click to type new words"))
+                (else (list "Value" "Drop a block here to change it." #f)))))
+      (define (about action . args)
+        (case action
+          ((palette) (palette-tip (car args)))
+          ((block) (block-tip (node (car args))))
+          ((else) (else-tip (node (car args)) (cadr args)))
+          ((slot) (slot-tip (cons action args)))
+          ((nudge)
+           (if (= (car args) 1)
+               (list "More" "Make it bigger, or pick the next one." (key "Right"))
+               (list "Less" "Make it smaller, or pick the one before." (key "Left"))))
+          ((run pause next speed)
+           (let ((words (apply player-about (room-blocks-player room) action args)))
+             (list (car words) (cadr words) (key (list-ref words 2)))))
+          ((starter) (list "Starter" "Bring new blocks to play with." (key "F2")))
+          ((view)
+           (if (eq? (view room) 'split)
+               (list "Hide code" "Make the picture bigger." (key "Tab"))
+               (list "Show code" "See the code that your blocks make." (key "Tab"))))
+          ((graduate) (list "Open in Code" "Go on with this program in the Code room." (key "E")))
+          ((field)
+           (if (null? (field-choices editing?))
+               (list "Typing" "Type here. Enter keeps it, and Esc does not." "Enter")
+               (list "Choice" "Keep the one you picked." "Enter")))
+          ((choose)
+           (list (choice-label (list-ref (field-choices editing?) (car args))) "Pick this one."
+                 (and (= (car args) (field-at editing?)) "Enter")))
+          (else #f))) ; the lines of code share a tip
+      (let ((code (code-targets room)))
+        (append (if (null? code)
+                    '()
+                    (list (make-tip (list (right-left) (cadr (car code)) (right-width)
+                                          (* (length code) (list-ref (car code) 3)))
+                                    "Code" "Click a line to change it in the Code room." #f)))
+                (target-tips (room-blocks-targets room) about))))
 
     (define (room-blocks-state-summary room)
       `((starter-name . ,(starter-name room))

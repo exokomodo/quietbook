@@ -4,7 +4,7 @@
 (define-library (quietbook function-catalog)
   (export function-categories function-catalog make-function-entry
           function-name function-aliases function-category function-args function-about function-example
-          function-call function-search function-values instrument-values)
+          function-call function-find function-search function-values instrument-values)
   (import (scheme base) (scheme char) (quietbook host))
   (begin
     ;; `args` are the names of the arguments, as strings that go into a call as they are. `about` is one sentence that a
@@ -171,6 +171,13 @@
       (string-append "(" (function-name entry)
                      (apply string-append (map (lambda (arg) (string-append " " arg)) (function-args entry)))
                      ")"))
+
+    ;; The entry in the catalog with this name or alias, or #f.
+    (define (function-find name)
+      (let loop ((entries function-catalog))
+        (cond ((null? entries) #f)
+              ((or (string=? name (function-name (car entries))) (member name (function-aliases (car entries)))) (car entries))
+              (else (loop (cdr entries))))))
 
     ;; Where `part` starts in `text`, or #f.
     (define (index-of text part)

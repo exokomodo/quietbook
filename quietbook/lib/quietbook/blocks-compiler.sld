@@ -47,6 +47,7 @@
     block-category
     block-category-colors
     block-palette-label
+    block-function
     block-slot-kind
     block-slot-spec
     block-parts
@@ -303,6 +304,14 @@
                     ((set-var) "set")
                     ((change-by) "change by")
                     (else (block-label (block-default-node type)))))))
+
+    ;; The name in (quietbook function-catalog) of what a block or palette type does, or #f. `node` is only for a block.
+    (define (block-function type . node)
+      (cond ((variable? type) #f)
+            ((eq? type 'draw) "draw")
+            ((and (eq? type 'form) (pair? node) (pair? (cdr (car node))) (symbol? (cadr (car node))))
+             (symbol->string (cadr (car node))))
+            (else (let ((name (sandbox-name type))) (and name (symbol->string name))))))
 
     ;; ── Gate table & display labels ──────────────────────────────────────────
 

@@ -4,7 +4,8 @@
           room-write-save! room-write-flush! room-write-text room-write-cursor room-write-status room-write-view
           write-wrap-text write-count-words)
   (import (scheme base) (scheme char) (scheme inexact)
-          (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history))
+          (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook history)
+          (quietbook tooltip))
   (begin
     (define filename "write-notebook.txt")
     (define max-bytes 65536)
@@ -464,7 +465,37 @@
         (set-shortcut! st (or (down? 115) (down? 112)))
         (unless (scrolled? st) (keep-caret-visible! st))))
 
-    (define (room-write-tips st) '()) ; none yet
+    ;; The keys in the status bar, as (key word title text).
+    (define hints
+      '(("Ctrl+S" "save" "Save" "Keep your story now.")
+        ("Ctrl+P" "PDF" "PDF" "Make your story into pages to print.")
+        ("Ctrl+[ ]" "time" "Time" "Go back to how your story was, or forward again.")
+        ("Esc" "rooms" "Rooms" "Go to another room.")))
+    (define (hint-label hint) (string-append (car hint) ": " (cadr hint)))
+    (define (label-width text) (* char-width (string-length text)))
+    (define hint-gap (* 2 char-width))
+
+    ;; Calls (visit hint x width) for each hint that shows, and returns the list of results.
+    (define (map-hints visit)
+      (let ((widths (map (lambda (hint) (label-width (hint-label hint))) hints)))
+        (if (< (km/width) 1200) ; they would run into the other two
+            '()
+            (let loop ((rest hints) (widths widths)
+                       (x (/ (- (km/width) (apply + (* hint-gap (- (length hints) 1)) widths)) 2)))
+              (if (null? rest)
+                  '()
+                  (cons (visit (car rest) x (car widths))
+                        (loop (cdr rest) (cdr widths) (+ x (car widths) hint-gap))))))))
+
+    (define (count-label st)
+      (let ((n (words (draft st)))) (string-append (number->string n) (if (= n 1) " word" " words"))))
+
+    (define (room-write-tips st)
+      (define (bar-rect x w) (list x (- (km/height) status-height) w status-height))
+      (append (list (make-tip (list (paper-left) paper-top (paper-width) (paper-height)) "Paper"
+                              "Click where you want to write." #f)
+                    (make-tip (bar-rect 24 (label-width (count-label st))) "Words" "This is how many words you wrote." #f))
+              (map-hints (lambda (hint x w) (make-tip (bar-rect x w) (list-ref hint 2) (list-ref hint 3) (car hint))))))
 
     (define (room-write-state-summary st)
       (let ((d (draft st)) (number number->string))
@@ -499,13 +530,10 @@
     (define (draw-status st)
       (let* ((y (- (km/height) 29))
              (muted (qb-palette-color 'muted-ink))
-             (width (lambda (text) (* char-width (string-length text))))
-             (n (words (draft st)))
-             (hint "Ctrl+S: save  Ctrl+P: PDF  Ctrl+[ ]: time  Esc: rooms"))
-        (draw-label (string-append (number->string n) (if (= n 1) " word" " words")) 24 y muted)
-        (when (>= (km/width) 1200) ; else it would run into the other two
-          (draw-label hint (/ (- (km/width) (width hint)) 2) y muted))
-        (draw-label (room-write-status st) (- (km/width) 24 (width (room-write-status st))) y muted)))
+             (status (room-write-status st)))
+        (draw-label (count-label st) 24 y muted)
+        (map-hints (lambda (hint x w) (draw-label (hint-label hint) x y muted)))
+        (draw-label status (- (km/width) 24 (label-width status)) y muted)))
 
     (define (room-write-draw st)
       (let* ((x (text-left))
