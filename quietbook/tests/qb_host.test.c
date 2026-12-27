@@ -432,17 +432,15 @@ static HostPtr speaking_host_make(const char* script) {
     unlink(path);
     setenv("QB_TEST_OUT", path, 1);
 
-    QbHostConfig cfg    = qb_host_config_default();
-    cfg.data_dir        = g_root;
-    char       err[256] = {};
-    QbHost*    host     = nullptr;
-    const bool ok       = qb_host_create(&host, &cfg, err, sizeof(err)) &&
-                          km_cartridge_load_cstr(host->ui_cart,
-                                                 "(import (scheme base) (quietbook host))"
-                                                 "(define (playback key) (cdr (assq key (qb/sandbox-playback))))",
-                                                 err,
-                                                 sizeof(err));
-    SUMMA_TEST_ASSERT_MSG(ok, err);
+    QbHostConfig cfg = qb_host_config_default();
+    cfg.data_dir     = g_root;
+    char    err[256] = {};
+    QbHost* host     = nullptr;
+    SUMMA_TEST_ASSERT_MSG(qb_host_create(&host, &cfg, err, sizeof(err)), err);
+
+    static const char setup[] = "(import (scheme base) (quietbook host))"
+                                "(define (playback key) (cdr (assq key (qb/sandbox-playback))))";
+    SUMMA_TEST_ASSERT_MSG(km_cartridge_load_cstr(host->ui_cart, setup, err, sizeof(err)), err);
     unsetenv("QUIETBOOK_TTS_CMD");
     return host;
 }

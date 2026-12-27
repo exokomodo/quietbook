@@ -430,18 +430,12 @@ static void expect_spans(QbSandbox* sb, const char* source, const char* want) {
     char                       got[512] = {};
     size_t                     len      = 0u;
     for (size_t i = 0u; i < n && len < sizeof(got); ++i) {
-        const QbSandboxStep* const s   = &steps[i];
-        const char* const          gap = i > 0u ? " " : "";
-        const int                  w   = s->has_span ? snprintf(got + len,
-                                                                sizeof(got) - len,
-                                                                "%s%u:%u-%u:%u",
-                                                                gap,
-                                                                s->start_line,
-                                                                s->start_col,
-                                                                s->end_line,
-                                                                s->end_col)
-                                                     : snprintf(got + len, sizeof(got) - len, "%snone", gap);
-        len += (size_t)w;
+        const QbSandboxStep* const s = &steps[i];
+
+        char span[64] = "none";
+        if (s->has_span)
+            snprintf(span, sizeof(span), "%u:%u-%u:%u", s->start_line, s->start_col, s->end_line, s->end_col);
+        len += (size_t)snprintf(got + len, sizeof(got) - len, "%s%s", i > 0u ? " " : "", span);
     }
     if (strcmp(want, got) != 0)
         fprintf(stderr, "%s\n  -> %s\n", source, got);

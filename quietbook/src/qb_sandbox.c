@@ -583,20 +583,17 @@ static QbSandboxStep* add_step(QbSandbox* sb, const SummaSchemeSourceSpan* span)
         return nullptr;
     }
     sb->trace_draw_first[sb->step_count] = sb->draw_first;
-    QbSandboxStep* const step            = &sb->trace[sb->step_count++];
-    *step                                = (QbSandboxStep){
-        .has_span    = span->start_line > 0u,
-        .start_line  = span->start_line,
-        .start_col   = span->start_col,
-        .end_line    = span->end_line,
-        .end_col     = span->end_col,
-        .draw_start  = sb->draw_count,
-        .draw_end    = sb->draw_count,
-        .audio_start = sb->audio_count,
-        .audio_end   = sb->audio_count,
-        .logic_start = sb->logic_ops,
-        .logic_end   = sb->logic_ops,
-    };
+
+    QbSandboxStep* const step = &sb->trace[sb->step_count++];
+
+    step->has_span   = span->start_line > 0u;
+    step->start_line = span->start_line;
+    step->start_col  = span->start_col;
+    step->end_line   = span->end_line;
+    step->end_col    = span->end_col;
+    step->draw_start = step->draw_end = sb->draw_count;
+    step->audio_start = step->audio_end = sb->audio_count;
+    step->logic_start = step->logic_end = sb->logic_ops;
     return step;
 }
 
