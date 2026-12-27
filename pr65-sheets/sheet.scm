@@ -1,0 +1,13 @@
+;; Draws every picture of (quietbook play-pictures), or a page of them, for `--headless --capture`.
+(import (scheme base) (scheme write) (quietbook play-pictures))
+(define size SIZE) (define columns COLUMNS) (define start START) (define count COUNT)
+(define (skip l n) (if (or (= n 0) (null? l)) l (skip (cdr l) (- n 1))))
+(define (km-update dt) #f)
+(define (km-draw)
+  (km/clear 246 241 231)
+  (let loop ((names (skip play-pictures start)) (n 0))
+    (when (and (pair? names) (< n count))
+      (let ((x (* (+ size 10) (remainder n columns))) (y (* (+ size 24) (quotient n columns))))
+        (draw-play-picture (car names) (+ x 5 (/ size 2)) (+ y 5 (/ size 2)) size)
+        (km/text (symbol->string (car names)) (+ x 5) (+ y size 8) (if (< size 100) 1 2) 43 39 35))
+      (loop (cdr names) (+ n 1)))))
