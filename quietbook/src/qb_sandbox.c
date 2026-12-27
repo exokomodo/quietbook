@@ -635,6 +635,10 @@ static bool reset_cart(QbSandbox* sb) {
 
 /* ── Public API ──────────────────────────────────────────────────────────── */
 
+const char* qb_sandbox_native_name(size_t index) {
+    return index < NATIVE_COUNT ? NATIVES[index].name : nullptr;
+}
+
 bool qb_sandbox_create(QbSandbox** out) {
     if (!out)
         return false;

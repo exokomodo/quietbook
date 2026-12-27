@@ -3,12 +3,14 @@
 (define-library (quietbook scheme-syntax)
   (export scheme-tokenize-lines
           scheme-undefined-spans
+          scheme-defined-functions
           scheme-syntax-color
           scheme-draw-highlighted-line
           scheme-draw-squiggly)
   (import (scheme base)
           (scheme char)
           (summa fuzzy)
+          (quietbook function-catalog)
           (quietbook komodo)
           (quietbook theme))
   (begin
@@ -19,20 +21,6 @@
         "letrec" "letrec*" "if" "cond" "else" "case" "when" "unless" "begin"
         "do" "set!" "and" "or" "quote" "quasiquote" "unquote"
         "unquote-splicing" "syntax-rules" "import" "guard" "=>"))
-
-    ;; The canonical names of the QuietBook sandbox natives from quietbook/src/qb_sandbox.c plus repeat.
-    (define builtin-names
-      '("forward" "backward" "turn-right" "turn-left" "color" "pen-up"
-        "pen-down" "home" "goto" "dot" "circle" "clear"
-        "note" "drum" "say" "gate-reset!" "gate-add" "gate-wire" "gate-set"
-        "gate-tick" "gate-out" "gate-count" "repeat"))
-
-    ;; Its other natives, as (alias . canonical name).
-    (define builtin-aliases
-      '(("fd" . "forward") ("bk" . "backward") ("rt" . "turn-right") ("right" . "turn-right")
-        ("lt" . "turn-left") ("left" . "turn-left") ("pu" . "pen-up") ("pd" . "pen-down")))
-
-    (define (builtin? name) (or (member name builtin-names) (assoc name builtin-aliases)))
 
     (define standard-names
       '("+" "-" "*" "/" "=" "<" ">" "<=" ">=" "abs" "modulo" "remainder"
@@ -63,6 +51,24 @@
         "truncate-remainder" "call/cc" "call-with-current-continuation"
         "dynamic-wind" "raise" "error-object?" "error-object-message"
         "read-char" "peek-char" "read-line" "eof-object"))
+
+    ;; QuietBook's own functions: everything in the catalog that is not plain Scheme.
+    (define builtin-entries
+      (let loop ((entries function-catalog))
+        (cond ((null? entries) '())
+              ((let ((name (function-name (car entries)))) (or (member name keyword-names) (member name standard-names)))
+               (loop (cdr entries)))
+              (else (cons (car entries) (loop (cdr entries)))))))
+
+    (define builtin-names (map function-name builtin-entries))
+
+    ;; Their other names, as (alias . name).
+    (define builtin-aliases
+      (apply append
+             (map (lambda (entry) (map (lambda (alias) (cons alias (function-name entry))) (function-aliases entry)))
+                  builtin-entries)))
+
+    (define (builtin? name) (or (member name builtin-names) (assoc name builtin-aliases)))
 
     ;; ── Tokenizer ────────────────────────────────────────────────────────────
 
@@ -419,6 +425,31 @@
                      (else
                       (loop (cdr fs) acc))))
                   (loop (cdr fs) acc))))))
+
+    ;; The functions that the program in `lines` makes at its top level, as (name argument-name ...).
+    (define (scheme-defined-functions lines)
+      (define (names node)
+        (cond ((name-atom? node) (list (atom-text node)))
+              ((list-node? node) (apply append (map (lambda (n) (if (name-atom? n) (names n) '())) (list-elems node))))
+              (else '())))
+      (define (head-is? node name)
+        (and (list-node? node) (pair? (list-elems node))
+             (name-atom? (car (list-elems node))) (string=? name (atom-text (car (list-elems node))))))
+      (define (made form)
+        (let ((elems (if (head-is? form "define") (list-elems form) '())))
+          (cond ((< (length elems) 3) #f)
+                ((and (list-node? (cadr elems)) (pair? (list-elems (cadr elems))) (name-atom? (car (list-elems (cadr elems)))))
+                 (names (cadr elems)))
+                ((and (name-atom? (cadr elems)) (head-is? (list-ref elems 2) "lambda")
+                      (pair? (cdr (list-elems (list-ref elems 2)))))
+                 (cons (atom-text (cadr elems)) (names (cadr (list-elems (list-ref elems 2))))))
+                (else #f))))
+      ;; From the end, because the last definition of a name is the one that counts.
+      (let loop ((forms (reverse (parse-all (build-token-stream lines (scheme-tokenize-lines lines))))) (found '()))
+        (if (null? forms)
+            found
+            (let ((function (made (car forms))))
+              (loop (cdr forms) (if (and function (not (assoc (car function) found))) (cons function found) found))))))
 
     (define (scheme-undefined-spans lines)
       (let* ((tokenized (scheme-tokenize-lines lines))

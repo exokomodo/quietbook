@@ -133,6 +133,21 @@
           (list (list (list 0 (string-length bi) 'builtin)))))
  all-builtins)
 
+;;; The functions a program makes
+
+(check "defined functions, in order, with their arguments"
+       (scheme-defined-functions
+        '("(define size 4)" "(define (petal) (forward size))" "(define (box w . rest)" "  (define (inner) 1) (inner))"
+          "(define hop (lambda (n) (forward n)))" "; (define (not-this) 1)" "'(define (nor-this) 1)"))
+       '(("petal") ("box" "w" "rest") ("hop" "n")))
+(check "the last definition counts"
+       (scheme-defined-functions '("(define (f a) a) (define (g) 1) (define (f b c) b)"))
+       '(("g") ("f" "b" "c")))
+(check "unfinished programs"
+       (map (lambda (line) (scheme-defined-functions (list line)))
+            '("" "(define" "(define (" "(define ()" "(define (f" "(define f (lambda" "(define (f a) a"))
+       '(() () () () () () (("f" "a"))))
+
 ;;; Undefined spans: detection and fuzzy suggestions
 
 (check "typo foward -> forward"

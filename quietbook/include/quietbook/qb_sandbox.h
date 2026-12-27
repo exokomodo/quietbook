@@ -92,4 +92,8 @@ const QbSandboxAudioOp*      qb_sandbox_audio_ops(const QbSandbox* sb, size_t* o
 void                         qb_sandbox_clear_audio_ops(QbSandbox* sb);
 const QbSandboxGateSnapshot* qb_sandbox_logic_gates(const QbSandbox* sb, size_t* out_count);
 
+/* The names that kid programs can call besides standard Scheme, counted from 0; null after the last one.
+ * Each needs an entry in (quietbook function-catalog). */
+const char* qb_sandbox_native_name(size_t index);
+
 #endif /* QUIETBOOK_QB_SANDBOX_H */
