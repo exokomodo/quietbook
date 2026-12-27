@@ -452,6 +452,82 @@
        (room-art-state-summary art)
        "mode=paint shape=tile marks=2 cursor=450,694 history=2/3 bar=open")
 
+;;; The preview of the next mark
+
+(define teal (qb-palette-color 'accent-teal))
+(define (hover! x y) (m-move! x y 1 1))
+(define (canvas-state) (list (steps) (marks)))
+
+(reset!)
+(check "preview starts at the brush" (room-art-preview art) (list 'tile 640 404 teal))
+(hover! 300 250)
+(check "preview follows the pointer" (room-art-preview art) (list 'tile 300 250 teal))
+(hover! 2 50)
+(check "preview is where the mark will land"
+       (let ((shown (room-art-preview art))) (m-click! 2 50) (equal? shown (newest))) #t)
+
+;; Each way to change the shape goes through all four.
+(define (preview-shapes change!)
+  (reset!)
+  (map (lambda (i) (change!) (car (room-art-preview art))) '(1 2 3 4)))
+(define all-shapes '(circle diamond star tile))
+(check "Space changes the preview" (preview-shapes (lambda () (press! #\space))) all-shapes)
+(check "right-click changes the preview" (preview-shapes (lambda () (m-right! 300 300))) all-shapes)
+(check "the shape button changes the preview" (preview-shapes (lambda () (hover! 277 780) (m-click! 277 780)))
+       all-shapes)
+
+(define (preview-color) (cadddr (room-art-preview art)))
+(reset!)
+(hover! 300 250)
+(m-click! 54 780)
+(check "a swatch changes the preview, which stays on the canvas" (room-art-preview art)
+       (list 'tile 300 250 (qb-palette-color 'accent-terracotta)))
+(frame! 0.016 '(103) '(103) 0 "g")
+(check "a held key colors the preview" (preview-color) g)
+(frame! 0.016 '(98) '(98 103) 0 "b")
+(check "held keys blend in the preview" (preview-color) blend)
+(frame! 0.016 '() '(98) 0 "")
+(check "letting go of one changes the preview" (preview-color) b)
+(m-click! 24 780)
+(check "back to teal" (preview-color) teal)
+
+;; Where it is hidden.
+(define (hidden? name) (check name (room-art-preview art) #f))
+(reset!)
+(hover! 300 250)
+(hover! 300 20)
+(hidden? "hidden over the top bar")
+(hover! 300 250)
+(check "back over the canvas" (and (room-art-preview art) #t) #t)
+(for-each (lambda (x) (hover! x 780) (hidden? "hidden over Time Travel")) '(306 320 500 862 1200))
+(frame! 0.1 '() (list key-right) 0 "")
+(check "gliding shows it at the brush" (room-art-preview art) (list 'tile 332 250 teal))
+(hover! 500 780)
+(press! #\g)
+(check "painting with a key shows it at the brush" (room-art-preview art) (list 'tile 332 250 g))
+(check "hidden under a menu" (room-art-preview art #t) #f)
+(press! key-tab)
+(hidden? "hidden while typing")
+(press! key-tab)
+(press! key-f2)
+(hidden? "hidden with the turtle")
+(press! key-f2)
+(check "back in Paint mode" (and (room-art-preview art) #t) #t)
+(m-press! 300 300)
+(hidden? "hidden while the button is down, because the mark itself shows")
+(m-release! 300 300)
+(check "back after the click" (room-art-preview art) (list 'tile 300 300 g))
+
+;; It is not part of the picture.
+(define before (canvas-state))
+(ctrl! #\s)
+(define saved-before (qb/storage-load "explorer" "art-latest.dron"))
+(for-each (lambda (x) (hover! x 400)) '(100 200 300 400))
+(check "moving the pointer leaves the picture and history alone" (canvas-state) before)
+(frame! 0.016 '() '() 0 "")
+(ctrl! #\s)
+(check "moving the pointer leaves the saved picture alone" (qb/storage-load "explorer" "art-latest.dron") saved-before)
+
 ;;; Summary
 
 (define (story)
@@ -470,7 +546,8 @@
 
 (define (km-draw)
   (reset!)
-  (room-art-draw art)
+  (for-each (lambda (i) (room-art-draw art) (m-right! 300 300)) '(1 2 3 4))
+  (room-art-draw art #t)
   (for-each (lambda (n) (press! #\g) (press! #\space)) '(1 2 3 4))
   (m-press! 120 220)
   (m-drag! 180 240 60 20)

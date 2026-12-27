@@ -127,6 +127,18 @@ static void click_text(QbHost* host, const char* label) {
     click_left_of(host, label, 0.0f);
 }
 
+/* Art's see-through tile at the brush. */
+static bool shows_art_preview(const QbHost* host) {
+    const KmDrawList* const dl = &host->engine.draw;
+    for (size_t i = 0u; i < dl->count; ++i) {
+        const KmDrawCmd* const cmd = &dl->cmds[i];
+        if (cmd->kind == KM_CMD_RECT && cmd->color.a < 255 && cmd->as.rect.rect.w == 40.0f &&
+            cmd->as.rect.rect.h == 40.0f)
+            return true;
+    }
+    return false;
+}
+
 /* ── What the shell reports ──────────────────────────────────────────────── */
 
 static bool state_has(const QbHost* host, const char* want) {
@@ -415,6 +427,31 @@ static void test_suggestions(void) {
     }
 }
 
+static void test_blocks_field(void) {
+    new_data_dir();
+    WITH_SHELL(host, "blocks", false) {
+        frame(host);
+        press(host, KM_KEY_DOWN);
+        press(host, KM_KEY_DOWN);
+        press(host, KM_KEY_ENTER);
+        SUMMARY(host, "(editing . \\\"4\\\")");
+        press(host, '7');
+        press(host, 'r');
+        press(host, 'e');
+        press(host, 'p');
+        press(host, '`'); /* no room switcher while typing */
+        IN_ROOM(host, "blocks");
+        SUMMARY(host, "(editing . \\\"7\\\")");
+        SUMMARY(host, "(focus-pane . stack)");
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+        press(host, KM_KEY_ESCAPE); /* closes the field, and only then opens the switcher */
+        SUMMARY(host, "(editing . #f)");
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host));
+    }
+}
+
 /* The two rooms share one sandbox, so Blocks runs again if Scheme used it. */
 static void test_blocks_reruns_after_scheme(void) {
     new_data_dir();
@@ -663,6 +700,22 @@ static void test_menu_closes(void) {
     }
 }
 
+static void test_menus_hide_the_art_preview(void) {
+    new_data_dir();
+    WITH_SHELL(host, "art", false) {
+        frame(host);
+        SUMMA_TEST_ASSERT(shows_art_preview(host));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host) && !shows_art_preview(host));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(shows_art_preview(host));
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(MENU(host) && !shows_art_preview(host));
+        press(host, KM_KEY_F10);
+        SUMMA_TEST_ASSERT(shows_art_preview(host));
+    }
+}
+
 int main(int argc, char** argv) {
     const char* const runfiles = getenv("TEST_SRCDIR");
     snprintf(g_runfiles, sizeof(g_runfiles), "%s", runfiles ? runfiles : ".");
@@ -677,6 +730,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_catalog_examples_run);
     SUMMA_TEST_RUN(test_functions_panel);
     SUMMA_TEST_RUN(test_suggestions);
+    SUMMA_TEST_RUN(test_blocks_field);
     SUMMA_TEST_RUN(test_littles);
     SUMMA_TEST_RUN(test_littles_is_remembered);
     SUMMA_TEST_RUN(test_no_screen_music);
@@ -686,5 +740,6 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_sticky_shift_badge);
     SUMMA_TEST_RUN(test_quit_saves_the_story);
     SUMMA_TEST_RUN(test_menu_closes);
+    SUMMA_TEST_RUN(test_menus_hide_the_art_preview);
     return summa_test_end();
 }
