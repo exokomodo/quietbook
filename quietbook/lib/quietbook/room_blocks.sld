@@ -471,18 +471,6 @@
                     (selected room)
                     (slot room))))
 
-    ;; Replaces the characters from `start` to `end`, or all of them if they are selected, when the result can be typed.
-    (define (replace-text! room start end new)
-      (let* ((field (room-blocks-editing? room)) (old (field-text field)) (all? (field-all? field))
-             (start (if all? 0 (max 0 start)))
-             (end (if all? (string-length old) (min end (string-length old))))
-             (text (string-append (string-copy old 0 start) new (string-copy old end))))
-        (when (or (string=? new "")
-                  (if (eq? (field-kind field) 'number)
-                      (and (<= (string-length text) max-digits) (number-so-far? text))
-                      (<= (string-length text) max-text)))
-          (set-field! room (make-field (field-kind field) text (+ start (string-length new)) #f '())))))
-
     ;; Moves the caret or the highlighted choice.
     (define (move-in-field! room at)
       (let* ((field (room-blocks-editing? room)) (choices (field-choices field)))
@@ -491,29 +479,23 @@
                                 (clamp at 0 (if (null? choices) (string-length (field-text field)) (- (length choices) 1)))
                                 #f choices))))
 
-    (define (printable? ch) (or (char<=? #\space ch #\~) (> (char->integer ch) 159)))
-
     ;; One frame of the keyboard while a slot is open. Nothing else in the room gets these keys.
     (define (use-field! room pressed? text sticky)
       (define choice? (eq? (field-kind (room-blocks-editing? room)) 'choice))
       (define (at) (field-at (room-blocks-editing? room)))
-      (define (all?) (field-all? (room-blocks-editing? room)))
+      (define (fits? text)
+        (if (eq? (field-kind (room-blocks-editing? room)) 'number)
+            (and (<= (string-length text) max-digits) (number-so-far? text))
+            (<= (string-length text) max-text)))
       (cond (choice?
              (when (or (pressed? key-up) (pressed? key-left)) (move-in-field! room (- (at) 1)))
              (when (or (pressed? key-down) (pressed? key-right)) (move-in-field! room (+ (at) 1))))
             (else
-             (string-for-each
-              (lambda (ch)
-                (when (printable? ch)
-                  (replace-text! room (at) (at) (string (sticky-input-apply-shift sticky ch)))))
-              text)
-             (when (pressed? key-backspace) (replace-text! room (- (at) 1) (at) ""))
-             (when (pressed? key-delete) (replace-text! room (at) (+ (at) 1) ""))
-             ;; An arrow goes to one end of what is selected.
-             (when (pressed? key-left) (move-in-field! room (if (all?) 0 (- (at) 1))))
-             (when (pressed? key-right) (move-in-field! room (if (all?) (at) (+ (at) 1))))
-             (when (pressed? key-home) (move-in-field! room 0))
-             (when (pressed? key-end) (move-in-field! room (string-length (field-text (room-blocks-editing? room)))))))
+             (let ((field (room-blocks-editing? room)))
+               (call-with-values
+                (lambda ()
+                  (edit-text (field-text field) (field-at field) (field-all? field) pressed? text sticky fits?))
+                (lambda (text at all?) (set-field! room (make-field (field-kind field) text at all? '())))))))
       (cond ((pressed? key-escape) (room-blocks-close-field! room))
             ((pressed? key-enter) (save-field! room))
             ((pressed? key-tab) (save-field! room) (open-field! room #t))))
@@ -834,8 +816,6 @@
 
     ;; The field covers its slot and grows with its text, inside the panel. A list opens below its slot, or above it when
     ;; there is no room below.
-    (define char-width 12) ; at scale 2
-    (define field-pad 8)
     (define choice-height 26)
 
     ;; Where the field is, as (x y width height), or #f when no field is open or its line does not show.
@@ -853,10 +833,10 @@
                     (letters (apply max (+ (string-length (field-text field)) 1)
                                     (map (lambda (c) (string-length (choice-label c))) (field-choices field))))
                     (width (min (- (stack-width) 8)
-                                (max 60 (list-ref place 2) (+ (* 2 field-pad) (* char-width letters))))))
+                                (max 60 (list-ref place 2) (qb-text-field-width letters)))))
                (list (max (+ (stack-left) 4) (min (car place) (- end width))) y width line-height)))))
 
-    (define (field-columns rect) (max 1 (exact (floor (/ (- (list-ref rect 2) (* 2 field-pad)) char-width)))))
+    (define (field-columns rect) (qb-text-field-columns (list-ref rect 2)))
 
     ;; How many characters are off to the left, so that the caret shows.
     (define (field-skip field rect) (max 0 (- (field-at field) (field-columns rect))))
@@ -886,7 +866,7 @@
               ((and (eq? action 'field) (null? (field-choices field)))
                (move-in-field! room
                                (+ (field-skip field (field-rect room))
-                                  (exact (round (/ (- mx (car target) field-pad) char-width)))))
+                                  (qb-text-field-column (car target) mx)))
                #t)
               (else
                (when (eq? action 'choose) (move-in-field! room (list-ref target 5)))
@@ -1464,18 +1444,10 @@
                  (text (field-text field))
                  (skip (field-skip field rect))
                  (end (min (string-length text) (+ skip (field-columns rect))))
-                 (left (+ x field-pad))
-                 (text-y (+ y (/ (- h 14) 2))))
+                 (left (+ x 8)))
             (cond
              ((null? (field-choices field))
-              (apply km/rect x y w h paper)
-              (when (field-all? field)
-                (apply km/rect left (- text-y 3) (* char-width (- end skip)) 20
-                       (with-alpha (qb-palette-color 'accent-sky) 90)))
-              (apply km/text (string-copy text skip end) left text-y 2 ink)
-              (apply km/rect (+ left -2 (* char-width (- (field-at field) skip))) (- text-y 3) 2 20
-                     (qb-palette-color 'accent-teal))
-              (apply km/rect-lines x y w h 2 ink))
+              (qb-draw-text-field x y w h (string-copy text skip end) (- (field-at field) skip) (field-all? field)))
              (else
               (for-each
                (lambda (target)
@@ -1483,7 +1455,7 @@
                    (let* ((y (cadr target)) (h (list-ref target 3)) (n (list-ref target 5)) (chosen? (= n (field-at field))))
                      (apply km/rect x y w h (if chosen? border paper))
                      (draw-text (choice-label (list-ref (field-choices field) n)) left (+ y (/ (- h 14) 2))
-                                (- w (* 2 field-pad)) ink)
+                                (- w 16) ink)
                      (apply km/rect-lines x y w h (if chosen? 2 1) (if chosen? ink border)))))
                (field-targets room))))))))
 

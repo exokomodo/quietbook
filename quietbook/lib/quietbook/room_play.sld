@@ -5,15 +5,17 @@
 ;;;   ((kind . math) (value . 6) (expr . "2 * 3") (icon . star) (grid . (2 . 3)) (noun . "stars") (items 2 * 3))
 ;;;   ((kind . math) (value . 5) (expr . "2 + 3") (things (2 dog "dogs") (3 cat "cats")) (items 2 + 3)), for different things
 ;;;   ((kind . pattern) (numbers 2 4 6 8) (step . 2) (next 10 12 14))
-;;;   ((kind . sentence) (text . "the dog") (pictures dog))
+;;;   ((kind . sentence) (text . "the dog") (pictures dog) (close)), or with no pictures, up to three (word . picture) in `close`
 (define-library (quietbook room-play)
   (export room-play-init room-play-update! room-play-draw room-play-state-summary room-play-merge-custom-words!
           room-play-input room-play-result room-play-recent
-          play-vocabulary play-evaluate-input play-detect-pattern play-normalize-math play-spoken-text play-caption)
+          play-pictures play-evaluate-input play-detect-pattern play-normalize-math play-spoken-text play-caption)
   (import (scheme base) (scheme char) (scheme inexact) (summa color) (summa expr) (summa fuzzy)
-          (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input))
+          (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input) (quietbook play-words))
   (begin
     (define strip-height 40)
+    (define box-top 72)
+    (define box-height 92)
     (define max-input 60) ; characters
     (define max-recent 30)
     (define max-digits 15) ; what fits in a double
@@ -117,10 +119,7 @@
 
     (define color-names '(red blue green yellow purple teal orange pink))
 
-    ;; What a kid can type, as (word . picture). Family words go in front of these.
-    (define play-vocabulary
-      (append (map (lambda (entry) (cons (symbol->string (car entry)) (car entry))) drawings)
-              '(("dinosaur" . dino))))
+    (define play-pictures (map car drawings))
 
     ;;; Forgiving words
 
@@ -139,13 +138,18 @@
                (loop (cddr as) (cddr bs)))
               (else (and (> (string-length a) 3) (alike? (car as) (car bs)) (loop (cdr as) (cdr bs)))))))
 
+    (define (two-words? text) (and (memv #\space (string->list text)) #t))
+
     ;; How far `typed` is from `word`, or #f if that is too far to be a slip.
     (define (slip typed word)
       (let ((n (string-length typed)) (m (string-length word)))
         (and (> n 2) (> m 2)
              (<= (abs (- n m)) 2)
              (or (not (= n m)) (same-length-slip? typed word))
-             (let ((distance (fuzzy-damerau typed word))) (and (<= distance (if (< n 6) 1 2)) distance)))))
+             (let ((distance (fuzzy-damerau typed word)))
+               (and (<= distance (if (< (min n m) 6) 1 2))
+                    (eq? (two-words? typed) (two-words? word)) ; red fish is not reddish
+                    distance)))))
 
     (define (closest typed words)
       (let loop ((words words) (best #f) (best-distance 3))
@@ -160,15 +164,10 @@
       (let ((n (- (string-length word) (string-length ending))))
         (and (> n 0) (string=? (string-copy word n) ending) (string-copy word 0 n))))
 
-    (define odd-plurals
-      '(("fish" . "fish") ("music" . "music") ("sheep" . "sheep") ("deer" . "deer") ("moose" . "moose") ("mouse" . "mice") ("goose" . "geese")
-        ("foot" . "feet") ("tooth" . "teeth") ("child" . "children") ("person" . "people") ("man" . "men")
-        ("woman" . "women") ("snowman" . "snowmen") ("leaf" . "leaves") ("wolf" . "wolves")
-        ("potato" . "potatoes") ("tomato" . "tomatoes")))
     (define (plural word)
       (define (ends? . endings)
         (and (pair? endings) (or (without-ending word (car endings)) (apply ends? (cdr endings)))))
-      (cond ((assoc word odd-plurals) => cdr)
+      (cond ((assoc word play-odd-plurals) => cdr)
             ((ends? "fish") word)
             ((ends? "ss" "us" "x" "z" "ch" "sh") (string-append word "es"))
             ((ends? "s") word) ; most likely a plural already, such as a family's "cheerios"
@@ -181,20 +180,58 @@
                  (n 0))
         (if (null? words) '(("a" . 1) ("an" . 1)) (cons (cons (car words) n) (loop (cdr words) (+ n 1))))))
 
-    ;; These take a lowercase word and return its (word . picture) entry, or #f.
+    ;; These take a lowercase word and return its (word . picture) entry, or #f. The picture is #f for a word that is
+    ;; known to have none. Of equally close words the first wins, so family words and pictures come before those.
     (define (known-word typed vocab)
       (define (known word) (and word (assoc word vocab)))
       (or (known typed)
           (known (without-ending typed "s"))
           (known (without-ending typed "es"))
           (let ((stem (without-ending typed "ies"))) (and stem (known (string-append stem "y"))))
-          (let ((odd (keep (lambda (entry) (string=? (cdr entry) typed)) odd-plurals)))
+          (let ((odd (keep (lambda (entry) (string=? (cdr entry) typed)) play-odd-plurals)))
             (and (pair? odd) (known (caar odd))))))
     (define (match-word typed vocab)
       (let ((one (without-ending typed "s")))
         (or (known-word typed vocab)
             (and (not (assoc typed number-words)) ; three is not a tree
                  (or (closest typed vocab) (and one (closest one vocab)))))))
+    (define (match-picture typed vocab) (let ((entry (match-word typed vocab))) (and entry (cdr entry) entry)))
+
+    ;; The longest name of up to three words at the start of `backward`, which has its last word first, as
+    ;; (entry . how many words), or #f. So a hot dog is not a dog, and a kitty cat is one cat.
+    (define (last-name backward vocab)
+      (let loop ((n (min 3 (length backward))))
+        (and (> n 0)
+             ;; Names of three words are rare, and a forgiving match looks at every word we know.
+             (let ((entry ((if (= n 3) known-word match-word) (join (reverse (take backward n)) " ") vocab)))
+               (if entry (cons entry n) (loop (- n 1)))))))
+
+    ;; The pictures of the names in `words`, in order.
+    (define (pictures-in words vocab)
+      (let loop ((backward (reverse words)) (pictures '()))
+        (if (null? backward)
+            pictures
+            (let* ((name (last-name backward vocab)) (picture (and name (cdar name))))
+              (loop (list-tail backward (if name (cdr name) 1)) (if picture (cons picture pictures) pictures))))))
+
+    ;; Up to three words with different pictures to offer for `typed`, closest first. This reaches further than `slip`,
+    ;; since these are only offered.
+    (define (close-words typed vocab)
+      (let* ((n (string-length typed))
+             (reach (min 3 (quotient n 2)))
+             (near (apply append
+                          (map (lambda (entry)
+                                 (if (and (cdr entry) (<= (abs (- n (string-length (car entry)))) reach))
+                                     (let ((distance (fuzzy-damerau typed (car entry))))
+                                       (if (<= distance reach) (list (cons distance entry)) '()))
+                                     '()))
+                               vocab))))
+        (let loop ((distance 0) (rest near) (found '()))
+          (cond ((or (= (length found) 3) (> distance reach)) (reverse found))
+                ((null? rest) (loop (+ distance 1) near found))
+                ((and (= (caar rest) distance) (not (memq (cdr (cdar rest)) (map cdr found))))
+                 (loop distance (cdr rest) (cons (cdar rest) found)))
+                (else (loop distance (cdr rest) found))))))
 
     ;;; Numbers
 
@@ -287,8 +324,8 @@
                        (and (not (known-word word vocab)) (closest word operator-words)))))
         (and entry (cdr entry))))
 
-    ;; A noun is (picture one many), with how to write one of it and many. An unknown one has no picture, and is
-    ;; written as typed. Of several known words the last is the thing, and the others stay around it: 3 red fish.
+    ;; A noun is (picture one many), with how to write one of it and many. One with no picture has #f, and is written as
+    ;; typed if it is not known. Of several known words the last is the thing, and the others stay around it: 3 red fish.
     (define (read-noun words vocab)
       (let ((whole (match-word (join words " ") vocab)))
         (if whole
@@ -296,11 +333,12 @@
             (let loop ((after '()) (before (reverse words)))
               (if (null? before)
                   (list #f (join words " ") (join words " "))
-                  (let ((entry (match-word (car before) vocab)))
-                    (if entry
-                        (let ((phrase (lambda (word) (join (append (reverse (cdr before)) (list word) after) " "))))
+                  (let* ((name (last-name before vocab)) (entry (and name (car name))) (n (if name (cdr name) 1)))
+                    (if (and entry (cdr entry))
+                        (let ((phrase (lambda (word)
+                                        (join (append (reverse (list-tail before n)) (list word) after) " "))))
                           (list (cdr entry) (phrase (car entry)) (phrase (plural (car entry)))))
-                        (loop (cons (car before) after) (cdr before)))))))))
+                        (loop (append (reverse (take before n)) after) (list-tail before n)))))))))
     (define (noun-text noun count) (if (= (abs count) 1) (cadr noun) (list-ref noun 2)))
 
     (define (same-nouns? nouns)
@@ -324,10 +362,11 @@
                  (let* ((after (if number (cdr rest) rest))
                         (words (span after plain?))
                         (noun (and (pair? words) (read-noun words vocab))))
-                   (and (cond ((not number) (match-word (join words " ") vocab))
+                   (and (cond ((not number) (match-picture (join words " ") vocab))
                               ;; "a big dog" is one dog, but "a cat in the hat" is a sentence.
                               ((and noun (member token '("a" "an")))
-                               (or (match-word (join words " ") vocab) (match-word (car (reverse words)) vocab)))
+                               (or (match-picture (join words " ") vocab)
+                                   (let ((name (last-name (reverse words) vocab))) (and name (cdar name)))))
                               (else #t))
                         (loop (list-tail after (length words)) (cons (cons number noun) items)))))))))
 
@@ -415,16 +454,17 @@
 
     (define (play-evaluate-input text vocab)
       (let* ((line (string-downcase (trim text))) (word (known-word line vocab)))
-        (define (picture word)
-          `((kind . ,(if (memq (cdr word) color-names) 'color 'word)) (word . ,(car word)) (picture . ,(cdr word))))
+        (define (show word entry)
+          `((kind . ,(if (memq (cdr entry) color-names) 'color 'word)) (word . ,word) (picture . ,(cdr entry))))
         (cond ((string=? line "") '((kind . empty)))
-              (word (picture word))
+              ((and word (cdr word)) (show line word)) ; as typed: stars, not star
               ((play-detect-pattern line))
               ((evaluate-math line vocab)) ; before the forgiving match, which would take "3 stars" for "star"
-              ((match-word line vocab) => picture)
+              ((match-picture line vocab) => (lambda (entry) (show (car entry) entry)))
               (else
-               `((kind . sentence) (text . ,(trim text))
-                 (pictures . ,(map cdr (keep pair? (map (lambda (word) (match-word (trim word) vocab)) (split line #t))))))))))
+               (let ((pictures (pictures-in (map trim (split line #t)) vocab)))
+                 `((kind . sentence) (text . ,(trim text)) (pictures . ,pictures)
+                   (close . ,(if (null? pictures) (close-words line vocab) '()))))))))
 
     (define (spoken-number n)
       (if (< n 0) (string-append "minus " (number->label (- n))) (number->label n)))
@@ -519,7 +559,7 @@
               (let* ((old (vocab play))
                      (custom (take old (custom-count play)))
                      (others (keep (lambda (entry) (not (string=? (car entry) word))) custom)))
-                (set-vocab! play (cons (cons word (if known (cdr known) 'heart)) (append others play-vocabulary)))
+                (set-vocab! play (cons (cons word (or (and known (cdr known)) 'heart)) (append others play-vocabulary)))
                 (set-custom-count! play (+ 1 (length others))))))
           (loop (cdr entries))))
       (let ((was-done? (done? play)))
@@ -584,6 +624,25 @@
       (set-done! play #t)
       (qb/speak! (play-spoken-text (room-play-result play))))
 
+    ;; Where the answer goes, as (middle-x middle-y width height), between the typing box and the caption.
+    (define (caption-y) (- (km/height) strip-height 44))
+    (define (result-area)
+      (let* ((top (+ box-top box-height 24)) (height (- (caption-y) 36 top)))
+        (list (/ (km/width) 2) (+ top (/ height 2)) (- (km/width) 80) height)))
+
+    ;; The close words to click under an unknown one, as (left top size word picture).
+    (define (close-cards play)
+      (let* ((words (or (field 'close (room-play-result play)) '()))
+             (area (result-area))
+             (space (- (list-ref area 3) 130)) ; below the big word
+             (size (max 1 (min 260 space (/ (list-ref area 2) 3))))
+             (top (+ (- (cadr area) (/ (list-ref area 3) 2)) 130 (/ (- space size) 2))))
+        (let loop ((words words) (left (- (car area) (/ (- (* (+ size 24) (length words)) 24) 2))) (cards '()))
+          (if (null? words)
+              (reverse cards)
+              (loop (cdr words) (+ left size 24)
+                    (cons (list left top size (caar words) (cdar words)) cards))))))
+
     ;; `sticky` must already be updated for this frame. Tests can pass the key codes pressed this frame, the key codes
     ;; that are down, the modifier bits, the typed text, and optionally the mouse as (mx my left-pressed?).
     (define (room-play-update! play dt sticky . input)
@@ -606,7 +665,14 @@
           (when (pressed? key-enter) (enter! play))
           (when (and mouse (list-ref mouse 2))
             (let ((pill (pill-at (recent-pills play) (car mouse) (cadr mouse))))
-              (when pill (select-recent! play (car pill) (list-ref pill 6))))))))
+              (when pill (select-recent! play (car pill) (list-ref pill 6))))
+            (let ((cards (keep (lambda (card)
+                                 (let ((right (- (car mouse) (car card))) (down (- (cadr mouse) (cadr card))))
+                                   (and (<= 0 right) (< right (list-ref card 2)) (<= 0 down) (< down (list-ref card 2)))))
+                               (close-cards play))))
+              (when (pair? cards)
+                (show! play (list-ref (car cards) 3))
+                (enter! play)))))))
 
     (define (room-play-state-summary play)
       (let* ((result (room-play-result play)) (value (field 'value result)))
@@ -640,9 +706,6 @@
     (define (draw-text text x y scale width name)
       (let ((scale (text-scale text scale width)))
         (apply km/text text (- x (* scale (/ (- (* 6 (string-length text)) 1) 2))) (- y (* 7/2 scale)) scale (color name))))
-
-    (define box-top 72)
-    (define box-height 92)
 
     (define (draw-input play)
       (let* ((width (min 960 (- (km/width) 80)))
@@ -750,12 +813,12 @@
 
     (define (draw-result play)
       (let* ((result (room-play-result play))
-             (x (/ (km/width) 2))
-             (width (- (km/width) 80))
-             (top (+ box-top box-height 24))
-             (caption-y (- (km/height) strip-height 44))
-             (height (- caption-y 36 top))
-             (y (+ top (/ height 2))))
+             (area (result-area))
+             (x (car area))
+             (y (cadr area))
+             (width (list-ref area 2))
+             (height (list-ref area 3))
+             (caption-y (caption-y)))
         (case (field 'kind result)
           ((empty)
            (draw-things '(star) 1 x (- y 60) 110 110)
@@ -769,13 +832,22 @@
            (draw-pattern result x y width)
            (draw-caption (string-append "next: " (join (map number->label (field 'next result)) ", ")) caption-y))
           (else
-           (let ((pictures (take (field 'pictures result) 5)))
-             (when (pair? pictures)
+           (let ((pictures (take (field 'pictures result) 5)) (cards (close-cards play)))
+             (if (null? pictures)
+                 (draw-text (field 'text result) x (if (null? cards) y (+ (- y (/ height 2)) 56)) 14 width 'ink)
                (let ((cell (min 300 height (/ width (length pictures)))))
                  (let loop ((rest pictures) (cx (- x (* cell (/ (- (length pictures) 1) 2)))))
                    (when (pair? rest)
                      (draw-picture (car rest) cx y (* 0.85 cell))
                      (loop (cdr rest) (+ cx cell))))))
+             (for-each
+              (lambda (card)
+                (let* ((left (car card)) (top (cadr card)) (size (list-ref card 2)) (middle (+ left (/ size 2))))
+                  (apply km/rect left top size size (color 'paper))
+                  (apply km/rect-lines left top size size 2 (color 'panel-border))
+                  (draw-picture (list-ref card 4) middle (+ top (* 0.43 size)) (* 0.7 size))
+                  (draw-text (list-ref card 3) middle (+ top (* 0.9 size)) 3 (* 0.9 size) 'ink)))
+              cards)
              (draw-caption "Press Enter to hear it" caption-y))))))
 
     ;; Recent lines, newest first, from a little before the recalled one.

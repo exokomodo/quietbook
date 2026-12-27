@@ -689,6 +689,34 @@ static void test_blocks_field(void) {
     }
 }
 
+static void test_logic_names(void) {
+    new_data_dir();
+    WITH_SHELL(host, "logic", false) {
+        frame(host);
+        click_text(host, "NOT A");
+        click_text(host, "Name");
+        SUMMARY(host, "(naming . \\\"NOT A\\\")");
+        press(host, '2'); /* no other circuit */
+        press(host, '`'); /* no room switcher while typing */
+        press(host, 'n');
+        IN_ROOM(host, "logic");
+        SUMMARY(host, "(preset . 1)");
+        SUMMARY(host, "(naming . \\\"2`n\\\")");
+        SUMMA_TEST_ASSERT(!SWITCHER(host) && shows(host, "2`n"));
+        press(host, KM_KEY_ESCAPE); /* closes the field, and only then opens the switcher */
+        SUMMARY(host, "(naming . #f)");
+        SUMMA_TEST_ASSERT(!SWITCHER(host));
+        press(host, 'n'); /* the light is still selected, and the n is not typed */
+        SUMMARY(host, "(naming . \\\"NOT A\\\")");
+        press(host, 'x');
+        press(host, KM_KEY_ENTER);
+        SUMMARY(host, "(naming . #f)");
+        SUMMA_TEST_ASSERT(shows(host, "x"));
+        press(host, KM_KEY_ESCAPE);
+        SUMMA_TEST_ASSERT(SWITCHER(host));
+    }
+}
+
 /* ── One step at a time ──────────────────────────────────────────────────── */
 
 static void open_blocks(QbHost* host, const char* code) {
@@ -1308,6 +1336,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_functions_panel);
     SUMMA_TEST_RUN(test_suggestions);
     SUMMA_TEST_RUN(test_blocks_field);
+    SUMMA_TEST_RUN(test_logic_names);
     SUMMA_TEST_RUN(test_littles);
     SUMMA_TEST_RUN(test_littles_is_remembered);
     SUMMA_TEST_RUN(test_instrument_picker);

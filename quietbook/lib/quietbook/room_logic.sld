@@ -3,8 +3,9 @@
 (define-library (quietbook room-logic)
   (export room-logic-init room-logic-update! room-logic-draw room-logic-state-summary room-logic-circuit
           room-logic-world->screen room-logic-targets room-logic-tool room-logic-selected-node
-          room-logic-selected-wire room-logic-hover-pin room-logic-hover-wire room-logic-hover-handle)
-  (import (scheme base) (quietbook komodo) (quietbook theme) (quietbook input)
+          room-logic-selected-wire room-logic-hover-pin room-logic-hover-wire room-logic-hover-handle
+          room-logic-editing?)
+  (import (scheme base) (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input)
           (simplogic kernel) (simplogic routing) (simplogic canvas))
   (begin
     ;;; Parts. Sizes and pin places match simplogic_canvas.c, which does not share them with Scheme.
@@ -146,6 +147,19 @@
     (define ticks-per-second 4)
     (define max-frame-ticks 4)
     (define max-added 40)
+    (define max-name 16) ; characters
+    (define double-click-seconds 0.4)
+
+    ;; The name being typed for part `id`. `n-held?` is whether the N that opened it is still down. Never changed after
+    ;; it is made.
+    (define-record-type <naming>
+      (make-naming id text at all? n-held?)
+      naming?
+      (id naming-id)
+      (text naming-text)
+      (at naming-at) ; the character that the caret is before
+      (all? naming-all?) ; whether all of the text is selected
+      (n-held? naming-n-held?))
 
     ;; `preset` counts from 1. `focus` is the id of the selected switch, or #f. `beat` is the part of a tick that has
     ;; passed. `first-count` is how many gates the preset came with. The camera is the world point at the
@@ -154,12 +168,15 @@
     ;; `hover-handle` is (wire-id . segment) or #f. While a gate or a wire is dragged, `drag-shapes` has the
     ;; (wire-id . points) of its wires from before the drag, `drag-handle` is the (wire-id segment orientation) being
     ;; dragged, and `drag-saved?` is whether the drag has its undo step yet.
+    ;; `last-click` is the (node-id . state) of the part that was clicked last, from before that click, or #f, and
+    ;; `click-age` is how many seconds ago that was.
     (define-record-type <logic>
       (make-logic preset circuit focus running? beat waveform? first-count cam-x cam-y zoom shown-topology shown-signals
                   tool last-kind sel-node sel-wire hover-pin hover-wire hover-handle pointer-x pointer-y
                   drag-mode drag-kind drag-node drag-start-x drag-start-y drag-orig-x drag-orig-y drag-moved?
                   drag-shapes drag-handle drag-saved?
-                  wire-start-pin rdrag-active? rdrag-moved? rdrag-start-x rdrag-start-y rdrag-acc-dx rdrag-acc-dy)
+                  wire-start-pin rdrag-active? rdrag-moved? rdrag-start-x rdrag-start-y rdrag-acc-dx rdrag-acc-dy
+                  naming last-click click-age)
       logic?
       (preset preset set-preset!)
       (circuit room-logic-circuit set-circuit!)
@@ -199,7 +216,10 @@
       (rdrag-start-x rdrag-start-x set-rdrag-start-x!)
       (rdrag-start-y rdrag-start-y set-rdrag-start-y!)
       (rdrag-acc-dx rdrag-acc-dx set-rdrag-acc-dx!)
-      (rdrag-acc-dy rdrag-acc-dy set-rdrag-acc-dy!))
+      (rdrag-acc-dy rdrag-acc-dy set-rdrag-acc-dy!)
+      (naming room-logic-editing? set-naming!) ; or #f
+      (last-click last-click set-last-click!)
+      (click-age click-age set-click-age!))
 
     (define (cancel-drag! state)
       (set-drag-mode! state 'none)
@@ -228,7 +248,8 @@
                                #f 'AND #f #f #f #f #f 0.0 0.0
                                'none #f #f 0.0 0.0 0.0 0.0 #f
                                '() #f #f
-                               #f #f #f 0.0 0.0 0.0 0.0)))
+                               #f #f #f 0.0 0.0 0.0 0.0
+                               #f #f 0)))
         (load-preset! state 1)
         state))
 
@@ -258,6 +279,8 @@
       (set-hover-pin! state #f)
       (set-hover-wire! state #f)
       (set-hover-handle! state #f)
+      (set-naming! state #f)
+      (set-last-click! state #f)
       (cancel-drag! state)
       (cancel-rdrag! state)
       (let ((ids (switch-ids state))) (set-focus! state (and (pair? ids) (car ids))))
@@ -277,7 +300,8 @@
           (running? . ,(running? state))
           (waveform? . ,(waveform? state))
           (switch . ,(switch-label state))
-          (switch-on? . ,(switch-on? state)))))
+          (switch-on? . ,(switch-on? state))
+          (naming . ,(and (room-logic-editing? state) (naming-text (room-logic-editing? state)))))))
 
     ;;; The view: header (0..48), ribbon (48..88), gate palette (88..128), canvas, and optional waveform.
 
@@ -340,14 +364,15 @@
                     (cons (list (+ 16 (* (- n 1) 34)) 54 30 28 'preset n)
                           (loop (+ n 1))))))
              (action-targets
-              (list (list 264 54 76 28 'toggle-run)
-                    (list 348 54 64 28 'step)
-                    (list 420 54 68 28 'toggle-wave)
-                    (list 496 54 52 28 'fit)
-                    (list 556 54 78 28 'delete)
-                    (list 638 54 60 28 'tidy)
-                    (list 702 54 60 28 'undo)
-                    (list 766 54 60 28 'redo)))
+              (list (list 254 54 72 28 'toggle-run)
+                    (list 330 54 60 28 'step)
+                    (list 394 54 60 28 'toggle-wave)
+                    (list 458 54 48 28 'fit)
+                    (list 510 54 78 28 'delete)
+                    (list 592 54 60 28 'name)
+                    (list 656 54 60 28 'tidy)
+                    (list 720 54 60 28 'undo)
+                    (list 784 54 60 28 'redo)))
              (bw (palette-button-width))
              (step (+ bw 6))
              (palette-targets
@@ -356,7 +381,20 @@
                     '()
                     (cons (list (+ 88 (* idx step)) 94 bw 28 'palette (car kinds))
                           (loop (cdr kinds) (+ idx 1)))))))
-        (append preset-targets action-targets palette-targets)))
+        (append (if (room-logic-editing? state) (list (append (naming-rect state) '(name-field))) '())
+                preset-targets action-targets palette-targets)))
+
+    ;; Where the name field is, as (x y width height): over the top of its part, or as close to it as the canvas goes.
+    (define (naming-rect state)
+      (let* ((field (room-logic-editing? state))
+             (n (circuit-find-node (room-logic-circuit state) (naming-id field)))
+             (corner (room-logic-world->screen state (node-x n) (node-y n)))
+             (w (qb-text-field-width (+ 1 (max max-name (string-length (naming-text field))))))
+             (h 28)
+             (inside (lambda (at low high) (max low (min at high)))))
+        (list (inside (car corner) 4 (- (km/width) w 4))
+              (inside (cdr corner) (+ canvas-top 4) (- (+ canvas-top (canvas-height state)) h 4))
+              w h)))
 
     (define (target-at targets x y)
       (cond ((null? targets) #f)
@@ -653,6 +691,79 @@
           (save-drag! state)
           (circuit-set-wire-points! c id new))))
 
+    ;;; Names
+
+    ;; Opens the field for the selected part, with its whole name selected.
+    (define (open-name! state n-held?)
+      (let ((id (room-logic-selected-node state)))
+        (when id
+          (cancel-drag! state)
+          (let ((name (circuit-node-label (room-logic-circuit state) id)))
+            (set-naming! state (make-naming id name (string-length name) #t n-held?))))))
+
+    ;; The name that Simplogic gives a new part of this kind.
+    (define (default-name kind)
+      (let ((c (make-circuit))) (circuit-node-label c (circuit-add-node! c kind 0.0 0.0))))
+
+    (define (blank? text)
+      (null? (keep (lambda (ch) (not (char=? ch #\space))) (string->list text))))
+
+    ;; Closes the field. A new name is one step to undo.
+    ;; ponytail: Simplogic cannot rename a trace, so the waveform starts again, as it does after Undo.
+    (define (save-name! state)
+      (let* ((field (room-logic-editing? state))
+             (c (room-logic-circuit state))
+             (id (naming-id field))
+             (kind (circuit-node-kind c id))
+             (name (if (blank? (naming-text field)) (default-name kind) (naming-text field))))
+        (set-naming! state #f)
+        (unless (string=? name (circuit-node-label c id))
+          (circuit-push-undo! c)
+          (circuit-set-node-label! c id name)
+          (when (and (waveform? state) (memq kind '(INPUT CLOCK OUTPUT))) (start-waveform! state)))))
+
+    ;; One frame of the keyboard while the field is open. Nothing else in the room gets these keys.
+    (define (use-name-keys! state pressed? n-down? typed sticky)
+      (let* ((field (room-logic-editing? state)) (n-held? (and (naming-n-held? field) n-down?)))
+        (call-with-values
+         (lambda ()
+           (edit-text (naming-text field) (naming-at field) (naming-all? field) pressed?
+                      (if n-held?
+                          (list->string (keep (lambda (ch) (not (memv ch '(#\n #\N)))) (string->list typed)))
+                          typed)
+                      sticky
+                      (lambda (text) (<= (string-length text) max-name))))
+         (lambda (text at all?) (set-naming! state (make-naming (naming-id field) text at all? n-held?)))))
+      (cond ((pressed? key-escape) (set-naming! state #f))
+            ((pressed? key-enter) (save-name! state))))
+
+    ;; Takes a press while the field is open, and returns whether that was all it was for. A press anywhere but in the
+    ;; field saves. One on the part itself or on "Name" does nothing more.
+    (define (press-in-naming! state x y)
+      (let* ((field (room-logic-editing? state))
+             (id (naming-id field))
+             (target (target-at (room-logic-targets state) x y))
+             (action (and target (list-ref target 4))))
+        (cond ((eq? action 'name-field)
+               (let ((at (qb-text-field-column (car target) x)) (text (naming-text field)))
+                 (set-naming! state (make-naming id text (max 0 (min at (string-length text))) #f (naming-n-held? field))))
+               #t)
+              (else
+               (save-name! state)
+               (or (eq? action 'name) (and (in-canvas? state x y) (eqv? (hit-node-at state x y) id)))))))
+
+    ;; Remembers a click on a part. Call before the click does anything.
+    (define (note-click! state id)
+      (set-last-click! state (cons id (circuit-node-state (room-logic-circuit state) id)))
+      (set-click-age! state 0))
+
+    ;; The second click of a double-click. The first one flipped a switch, so this flips it back.
+    (define (use-double-click! state id before)
+      (when (and (eq? (circuit-node-kind (room-logic-circuit state) id) 'INPUT)
+                 (not (eq? (circuit-node-state (room-logic-circuit state) id) before)))
+        (toggle-switch! state))
+      (open-name! state #f))
+
     ;;; Hit testing & pointer helpers
 
     (define (hit-pin-at state x y)
@@ -747,6 +858,7 @@
          (fit-view! state))
         ((fit) (fit-view! state))
         ((delete) (delete-selected! state))
+        ((name) (open-name! state #f))
         ((tidy) (tidy! state))
         ((undo) (time-travel! state circuit-undo!))
         ((redo) (time-travel! state circuit-redo!))
@@ -804,7 +916,9 @@
 
     (define (use-left-press! state x y left-down?)
       (cancel-drag! state)
-      (let ((target (target-at (room-logic-targets state) x y)))
+      (let ((target (target-at (room-logic-targets state) x y))
+            (last (and (<= (click-age state) double-click-seconds) (last-click state))))
+        (set-last-click! state #f)
         (cond (target (run-target! state target left-down? x y))
               ((in-canvas? state x y)
                (let ((hp (hit-pin-at state x y))
@@ -822,17 +936,19 @@
                         (set-sel-node! state hn)
                         (set-sel-wire! state #f)
                         (when (eq? (circuit-node-kind c hn) 'INPUT) (set-focus! state hn))
-                        (if left-down?
-                            (begin
-                              (set-drag-mode! state 'node)
-                              (set-drag-node! state hn)
-                              (set-drag-start-x! state x)
-                              (set-drag-start-y! state y)
-                              (set-drag-orig-x! state (circuit-node-x c hn))
-                              (set-drag-orig-y! state (circuit-node-y c hn))
-                              (set-drag-shapes! state (wire-shapes (circuit-node-connected-wires c hn))))
-                            (when (eq? (circuit-node-kind c hn) 'INPUT)
-                              (toggle-switch! state))))
+                        (cond ((and last (eqv? (car last) hn)) (use-double-click! state hn (cdr last)))
+                              (left-down?
+                               (set-drag-mode! state 'node)
+                               (set-drag-node! state hn)
+                               (set-drag-start-x! state x)
+                               (set-drag-start-y! state y)
+                               (set-drag-orig-x! state (circuit-node-x c hn))
+                               (set-drag-orig-y! state (circuit-node-y c hn))
+                               (set-drag-shapes! state (wire-shapes (circuit-node-connected-wires c hn))))
+                              (else
+                               (note-click! state hn)
+                               (when (eq? (circuit-node-kind c hn) 'INPUT)
+                                 (toggle-switch! state)))))
                        (handle
                         (set-sel-wire! state (car handle))
                         (set-sel-node! state #f)
@@ -878,9 +994,11 @@
                     (when left-released?
                       (if moved?
                           (move-dragged-node! state id x y)
-                          (when (eq? (circuit-node-kind c id) 'INPUT)
-                            (set-focus! state id)
-                            (toggle-switch! state))))
+                          (begin
+                            (note-click! state id)
+                            (when (eq? (circuit-node-kind c id) 'INPUT)
+                              (set-focus! state id)
+                              (toggle-switch! state)))))
                     (cancel-drag! state))))))
         ((wire-segment)
          (when (moved-enough? (- x (drag-start-x state)) (- y (drag-start-y state)))
@@ -902,11 +1020,12 @@
       (set-pointer-x! state x)
       (set-pointer-y! state y)
       (update-hover! state x y)
-      (use-right-button! state x y dx dy pan-drag? right-click?)
-      (when (and (in-canvas? state x y) (not (= wheel 0)))
-        (zoom-at! state x y (if (> wheel 0) 1.12 (/ 1 1.12))))
-      (cond (click? (use-left-press! state x y left-down?))
-            ((not (eq? (drag-mode state) 'none)) (use-left-drag! state x y left-down? left-released?)))
+      (unless (and (room-logic-editing? state) (or click? right-click?) (press-in-naming! state x y))
+        (use-right-button! state x y dx dy pan-drag? right-click?)
+        (when (and (in-canvas? state x y) (not (= wheel 0)))
+          (zoom-at! state x y (if (> wheel 0) 1.12 (/ 1 1.12))))
+        (cond (click? (use-left-press! state x y left-down?))
+              ((not (eq? (drag-mode state) 'none)) (use-left-drag! state x y left-down? left-released?))))
       (unless (= (shown-topology state) (circuit-topology-version (room-logic-circuit state)))
         (update-hover! state x y)))
 
@@ -926,6 +1045,7 @@
       (when (pressed? 103) (add-gate! state)) ; g
       (when (pressed? 114) (fit-view! state)) ; r
       (when (pressed? 116) (tidy! state)) ; t
+      (when (pressed? 110) (open-name! state #t)) ; n
       (when (or (pressed? key-backspace) (pressed? key-delete)) (delete-selected! state))
       (when (pressed? key-escape)
         (set-tool! state #f)
@@ -937,9 +1057,11 @@
       (if (> (length ptr) idx) (list-ref ptr idx) default))
 
     ;; Call after sticky-input-update!. Tests can pass the key codes pressed this frame, the modifier bits, and the
-    ;; pointer as (x y dx dy click? pan-drag? wheel [left-down? left-released? right-click?]).
+    ;; pointer as (x y dx dy click? pan-drag? wheel [left-down? left-released? right-click?]), and
+    ;; then the text typed this frame.
     (define (room-logic-update! state dt sticky . input)
       (let ((pressed? (if (pair? input) (lambda (code) (and (memv code (car input)) #t)) km/key-pressed?))
+            (typed (cond ((null? input) (qb/text-input)) ((pair? (list-tail input 3)) (list-ref input 3)) (else "")))
             (mods (if (pair? input) (cadr input) (km/mods)))
             (ptr (if (pair? input)
                      (list-ref input 2)
@@ -951,11 +1073,14 @@
                            (km/mouse-released? 0)
                            (km/mouse-pressed? 2)))))
         (when (running? state) (advance! state dt))
-        ;; With Ctrl, Alt, or the system key held, a key is a shortcut for something else.
-        (when (<= mods mod-shift) (use-keys! state sticky pressed? (odd? mods)))
-        (when (memv mods (list mod-ctrl mod-gui (+ mod-ctrl mod-shift) (+ mod-gui mod-shift)))
-          (cond ((or (pressed? 121) (and (odd? mods) (pressed? 122))) (time-travel! state circuit-redo!)) ; y, Shift+Z
-                ((pressed? 122) (time-travel! state circuit-undo!)))) ; z
+        (set-click-age! state (+ (click-age state) (max 0 dt)))
+        (cond ((room-logic-editing? state)
+               (use-name-keys! state pressed? (if (pair? input) (pressed? 110) (km/key-down? 110)) typed sticky))
+              ;; With Ctrl, Alt, or the system key held, a key is a shortcut for something else.
+              ((<= mods mod-shift) (use-keys! state sticky pressed? (odd? mods)))
+              ((memv mods (list mod-ctrl mod-gui (+ mod-ctrl mod-shift) (+ mod-gui mod-shift)))
+               (cond ((or (pressed? 121) (and (odd? mods) (pressed? 122))) (time-travel! state circuit-redo!)) ; y, Shift+Z
+                     ((pressed? 122) (time-travel! state circuit-undo!))))) ; z
         (use-pointer! state
                       (list-ref ptr 0) (list-ref ptr 1) (list-ref ptr 2) (list-ref ptr 3)
                       (list-ref ptr 4) (list-ref ptr 5) (list-ref ptr 6)
@@ -1007,7 +1132,7 @@
              (deletable? (or (room-logic-selected-node state) (room-logic-selected-wire state))))
         (qb-draw-room-header (string-append (number->string (preset state)) " " (car (preset-info state)))
                              (string-append "Tick " (number->string (circuit-tick-count (room-logic-circuit state))))
-                             "1-7 circuit  G gate  Del remove  T tidy  R fit")
+                             "1-7 circuit  G gate  N name  Del remove  T tidy  R fit")
         (apply km/rect 0 48 (km/width) 40 (qb-palette-color 'panel-bg))
         (apply km/rect 0 87 (km/width) 1 (qb-palette-color 'panel-border))
         (for-each
@@ -1042,6 +1167,11 @@
                                   (cond ((and deletable? (not hov?)) paper)
                                         (deletable? ink)
                                         (else muted))))
+                   ((name)
+                    (let ((ready? (room-logic-selected-node state)))
+                      (qb-draw-pill tx ty tw th "Name"
+                                    (cond ((and ready? hov?) ochre) (ready? teal) (else paper))
+                                    (cond ((not ready?) muted) (hov? ink) (else paper)))))
                    ((tidy)
                     (qb-draw-pill tx ty tw th "Tidy" (if hov? ochre paper) ink))
                    ((undo redo)
@@ -1050,13 +1180,13 @@
                       (qb-draw-pill tx ty tw th (if (eq? action 'undo) "Undo" "Redo")
                                     (if (and ready? hov?) ochre paper) (if ready? ink muted)))))))))
          (room-logic-targets state))
-        (let ((show-switch? (and label (>= (km/width) 998))))
+        (let ((show-switch? (and label (>= (km/width) 1014))))
           (when show-switch?
-            (qb-draw-pill 832 54 150 28 (string-append label (if on? " = 1" " = 0"))
+            (qb-draw-pill 848 54 150 28 (string-append label (if on? " = 1" " = 0"))
                           (if on? terra sky) paper))
           (let* ((long-hint "Tab switch  Space toggle  P play  . step  W wave")
                  (short-hint "Tab switch  Space flip")
-                 (left-edge (if show-switch? 986 832))
+                 (left-edge (if show-switch? 1000 848))
                  (hint (cond ((> (- (km/width) 16 (text-width long-hint 2)) left-edge) long-hint)
                              ((> (- (km/width) 16 (text-width short-hint 2)) left-edge) short-hint)
                              (else #f))))
@@ -1089,12 +1219,33 @@
                              (cond (active? terra) (hov? ochre) (else paper))
                              (if active? paper ink)))))
          (room-logic-targets state))
-        (let ((hint (cond ((eq? (drag-mode state) 'wire-create) "Drop on pin to wire")
+        (let ((hint (cond ((room-logic-editing? state) "Enter saves  Esc cancels")
+                          ((eq? (drag-mode state) 'wire-create) "Drop on pin to wire")
                           ((eq? (drag-mode state) 'wire-segment) "Drop to place wire")
                           (active-tool (string-append "Place " (symbol->string active-tool) " on canvas"))
                           (else "Click/drag gate  Drag pins to wire"))))
           (when (> (- (km/width) 16 (text-width hint 2)) (+ palette-end 16))
             (apply km/text hint (- (km/width) 16 (text-width hint 2)) 101 2 muted)))))
+
+    ;; Simplogic draws the period of a clock where other parts have their name, so a new name goes below that.
+    (define (draw-clock-names state)
+      (let* ((z (zoom state)) (plain (default-name 'CLOCK)))
+        (when (>= z 0.35) ; as Simplogic does for the other names
+          (km/push-clip 0 canvas-top (km/width) (canvas-height state))
+          (for-each
+           (lambda (n)
+             (when (and (eq? (node-kind n) 'CLOCK) (not (string=? (node-label n) plain)))
+               (let ((corner (room-logic-world->screen state (node-x n) (node-y n))))
+                 (km/text (node-label n) (+ (car corner) (* 10 z)) (+ (cdr corner) (* 28 z)) (max 1.0 (min 2.0 (* 1.35 z)))
+                          232 238 248 255))))
+           (circuit-nodes (room-logic-circuit state)))
+          (km/pop-clip))))
+
+    (define (draw-naming state)
+      (let ((field (room-logic-editing? state)))
+        (when field
+          (apply qb-draw-text-field
+                 (append (naming-rect state) (list (naming-text field) (naming-at field) (naming-all? field)))))))
 
     (define (draw-focus-ring state)
       (let ((n (and (focus state) (circuit-find-node (room-logic-circuit state) (focus state)))))
@@ -1176,8 +1327,10 @@
                                 (if hp (list-ref hp 2) -1)
                                 drag-code (if handle (car handle) -1) (if handle (cdr handle) 0)
                                 (wire-preview-flat state) #f 0 0 0 0))
+      (draw-clock-names state)
       (draw-focus-ring state)
       (draw-ghost-gate state)
+      (draw-naming state)
       (when (waveform? state) (draw-waveform state))
       (draw-ribbon state)
       (draw-palette state))))
