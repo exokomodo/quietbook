@@ -1773,7 +1773,7 @@ static void test_every_live_example(void) {
         SUMMA_TEST_ASSERT(count >= 17u);
         for (size_t i = 0u; i < count; ++i) {
             char id[64]      = {};
-            char source[128] = {};
+            char source[192] = {};
             tap_f1(host);
             snprintf(source, sizeof(source), "(list-ref examples %zu)", i);
             ui(host, source, id, sizeof(id));
