@@ -3,6 +3,8 @@
         (scheme write)
         (quietbook host)
         (quietbook input)
+        (quietbook komodo)
+        (quietbook tooltip)
         (quietbook room-write))
 
 (define (check name got want)
@@ -301,6 +303,32 @@
 (m-scroll! -5)
 (wait! 1.0)
 (check "wheel down on short doc stays at top" (car (room-write-view room)) 0)
+
+;;; Tips
+
+(define (titles) (map tip-title (room-write-tips room)))
+(define (check-clicks-have-tips name)
+  (for-each
+   (lambda (y)
+     (let loop ((x 1))
+       (when (< x (km/width))
+         (press! key-home)
+         (let ((before (cursor)))
+           (m-click! x y)
+           (unless (or (equal? before (cursor)) (tip-at (room-write-tips room) x y))
+             (error (string-append name ": no tip at " (number->string x) "," (number->string y)))))
+         (loop (+ x 31)))))
+   (list 1 24 66 400 (- (km/height) 45) (- (km/height) 20))))
+(reset! "One two three\nfour")
+(check "tips" (map (lambda (tip) (list (tip-title tip) (tip-key tip))) (room-write-tips room))
+       '(("Paper" #f) ("Words" #f) ("Save" "Ctrl+S") ("PDF" "Ctrl+P") ("Time" "Ctrl+[ ]") ("Rooms" "Esc")))
+(check-clicks-have-tips "a story")
+(check "in a row"
+       (map (lambda (x) (let ((tip (tip-at (room-write-tips room) x (- (km/height) 22)))) (and tip (tip-title tip))))
+            '(30 330 500 700 900 1200))
+       '("Words" "Save" "PDF" "Time" "Rooms" #f))
+(reset! "")
+(check-clicks-have-tips "an empty page")
 
 ;; Without extra arguments the room reads the real keyboard, which is idle in a headless run.
 (reset! "The end")

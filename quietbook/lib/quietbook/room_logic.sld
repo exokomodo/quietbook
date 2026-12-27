@@ -7,7 +7,7 @@
           room-logic-selected-wire room-logic-hover-pin room-logic-hover-wire room-logic-hover-handle
           room-logic-editing? room-logic-set-profile!)
   (import (scheme base) (quietbook host) (quietbook komodo) (quietbook theme) (quietbook input)
-          (quietbook logic-programs) (simplogic kernel) (simplogic routing) (simplogic canvas))
+          (quietbook logic-programs) (quietbook tooltip) (simplogic kernel) (simplogic routing) (simplogic canvas))
   (begin
     ;;; Parts. Sizes and pin places match simplogic_canvas.c, which does not share them with Scheme.
 
@@ -133,15 +133,15 @@
         (circuit-reset-tick! c)
         c))
 
-    ;; (name make running?). The ones that start running have a beat of their own.
+    ;; (name make running? about). The ones that start running have a beat of their own.
     (define presets
-      (list (list "Light Switch" light-switch #f)
-            (list "Half Adder" preset-half-adder #f)
-            (list "SR Latch" preset-sr-latch #f)
-            (list "Blinking Oscillator" preset-repeater-oscillator #t)
-            (list "MUX 4:1" preset-mux4 #f)
-            (list "Decoder 2:4" preset-decoder24 #f)
-            (list "16-Bit Computer" preset-16bit-computer #t)))
+      (list (list "Light Switch" light-switch #f "Flip switches to turn on lights.")
+            (list "Half Adder" preset-half-adder #f "Add two switches together.")
+            (list "SR Latch" preset-sr-latch #f "Make a circuit remember.")
+            (list "Blinking Oscillator" preset-repeater-oscillator #t "Watch a light blink by itself.")
+            (list "MUX 4:1" preset-mux4 #f "Choose which of 4 wires gets through.")
+            (list "Decoder 2:4" preset-decoder24 #f "Use two switches to pick one of 4 lights.")
+            (list "16-Bit Computer" preset-16bit-computer #t "See a little computer run a program.")))
 
     ;;; State
 
@@ -338,8 +338,6 @@
 
     (define (switch-label state) (and (focus state) (circuit-node-label (room-logic-circuit state) (focus state))))
     (define (switch-on? state) (and (focus state) (circuit-node-state (room-logic-circuit state) (focus state))))
-
-    (define (room-logic-tips state) '()) ; none yet
 
     (define (room-logic-state-summary state)
       (let ((c (room-logic-circuit state)))
@@ -1391,6 +1389,138 @@
                  (set-drag-start-y! state y)
                  (set-drag-moved?! state #f))
                (set-tool! state (if (eq? (room-logic-tool state) kind) #f kind)))))))
+
+    ;;; Tips
+
+    ;; What each kind of part does. The last item is for the parts with a table: the output, as 0 or 1, for each row. The
+    ;; rows count up in binary, with input A as the high bit.
+    (define part-abouts
+      '((INPUT "A switch to turn on and off.")
+        (CLOCK "Turns on and off all by itself.")
+        (OUTPUT "A light. It is on when its wire is on." 0 1)
+        (DELAY "Passes on what comes in, a little later.")
+        (NOT "Turns on into off, and off into on." 1 0)
+        (BUFFER "Passes on what comes in." 0 1)
+        (AND "On only when both sides are on." 0 0 0 1)
+        (OR "On when one side is on, or both." 0 1 1 1)
+        (NAND "Off only when both sides are on." 1 1 1 0)
+        (NOR "On only when both sides are off." 1 0 0 0)
+        (XOR "On when the two sides are different." 0 1 1 0)
+        (XNOR "On when the two sides are the same." 1 0 0 1)
+        (MUX2 "Picks which of 2 wires gets through.")
+        (MUX4 "Picks which of 4 wires gets through.")
+        (DEC2 "Turns on one of its 4 wires.")
+        (DEC3 "Turns on one of its 8 wires.")
+        (RAM "Remembers a list of numbers.")
+        (DFF "Remembers on or off until the clock ticks.")
+        (IC "A whole circuit in one box.")))
+
+    (define (part-about kind)
+      (let* ((about (cdr (assq kind part-abouts))) (outs (cdr about)))
+        (define (cell on) (if (= on 1) "on  " "off "))
+        (define (rows prefixes)
+          (apply string-append
+                 (map (lambda (prefix out) (string-append "\n" prefix (if (= out 1) "on" "off"))) prefixes outs)))
+        (string-append (car about)
+                       (case (length outs)
+                         ((0) "")
+                         ((2) (string-append "\nin  out" (rows (map cell '(0 1)))))
+                         (else
+                          (string-append "\nA   B   out"
+                                         (rows (map (lambda (a b) (string-append (cell a) (cell b))) '(0 0 1 1) '(0 1 0 1)))))))))
+
+    ;; The tip for what is under the pointer on the canvas. Only that, because the computer has hundreds of parts.
+    (define (canvas-tip state circuit-key)
+      (let* ((x (pointer-x state)) (y (pointer-y state)) (c (room-logic-circuit state)) (pin (room-logic-hover-pin state))
+             (id (and (not pin) (hit-node-at state x y))) (tool (room-logic-tool state)))
+        (define (tip . words) (apply make-tip (list (- x 8) (- y 8) 16 16) words))
+        (cond (pin
+               (if (= (cadr pin) 1)
+                   (tip "Out pin" "Drag from here to an in pin to make a wire." #f)
+                   (tip "In pin" "Drag from here to an out pin to make a wire." #f)))
+              ((and id (eq? (circuit-node-kind c id) 'INPUT))
+               (tip (circuit-node-label c id)
+                    (if (circuit-node-state c id) "Click to turn this switch off." "Click to turn this switch on.")
+                    (and (eqv? id (focus state)) (circuit-key "Space"))))
+              (id (tip (circuit-node-label c id) (part-about (circuit-node-kind c id)) #f))
+              ((or (room-logic-hover-wire state) (room-logic-hover-handle state))
+               (tip "Wire" "Drag it to a new place, or click it to pick it." #f))
+              (tool
+               (tip "Table" (string-append "Click to put the " (symbol->string tool) " here.") #f))
+              (else (tip "Table" "Put parts here. The mouse wheel makes them bigger or smaller." #f)))))
+
+    (define (room-logic-tips state)
+      (define c (room-logic-circuit state))
+      (define typing? (or (naming state) (entry state)))
+      (define (key name) (and (not typing?) name)) ; for the keys that work with the panel open too
+      (define (circuit-key name) (and (not (panel state)) (key name)))
+      (define picked? (or (room-logic-selected-node state) (room-logic-selected-wire state)))
+      (define (about action . args)
+        (case action
+          ((name-field) (list "Name" "Type a name. Enter keeps it, and Esc does not." "Enter"))
+          ((preset)
+           (let ((info (list-ref presets (- (car args) 1))))
+             (list (car info) (list-ref info 3) (circuit-key (number->string (car args))))))
+          ((toggle-run)
+           (if (running? state)
+               (list "Pause" "Make the circuit wait." (circuit-key "P"))
+               (list "Play" "Make the circuit go by itself." (circuit-key "P"))))
+          ((step) (list "Step" "Go one tick ahead." (key ".")))
+          ((toggle-wave)
+           (if (waveform? state)
+               (list "Wave" "Hide the lines at the bottom." (circuit-key "W"))
+               (list "Wave" "Draw lines that go up when something is on." (circuit-key "W"))))
+          ((fit) (list "Fit" "Show the whole circuit." (circuit-key "R")))
+          ((delete)
+           (list "Delete" (if picked? "Take away what you picked." "Click a part or a wire first, then take it away.")
+                 (circuit-key "Del")))
+          ((name)
+           (list "Name" (if (room-logic-selected-node state) "Give this part a new name." "Click a part first, then name it.")
+                 (circuit-key "N")))
+          ((tidy) (list "Tidy" "Make the wires neat." (circuit-key "T")))
+          ((undo) (list "Undo" "Take back the last change." (key "Ctrl+Z")))
+          ((redo) (list "Redo" "Bring back what you took back." (key "Ctrl+Y")))
+          ((palette)
+           (list (symbol->string (car args)) (part-about (car args))
+                 (and (eq? (car args) (or (room-logic-tool state) (last-kind state))) (circuit-key "G"))))
+          ((program) (list "Program" "See the words in this memory." (circuit-key "M")))
+          ((panel-close)
+           (if (loading? state)
+               (list "Back" "Go back to the words." (key "Esc"))
+               (list "Close" "Go back to the whole circuit." (key "Esc"))))
+          ((panel-row)
+           (if (loading? state)
+               (list (list-ref (choices state) (car args)) "Load this program."
+                     (and (= (car args) (selected-row state)) (key "Enter")))
+               (list (string-append "Word " (number->string (car args))) "Pick this word to change it." #f)))
+          ((panel-op)
+           (case (car args)
+             ((add) (list "Add" "Add the number to the answer." #f))
+             ((and) (list "And" "Keep what is on in both numbers." #f))
+             ((or) (list "Or" "Keep what is on in one number, or both." #f))
+             ((xor) (list "Xor" "Keep what is on in only one number." #f))
+             (else (list "Stop" "End the program here." #f))))
+          ((panel-last)
+           (list "Last answer"
+                 (if (word-uses-last? (selected-word state)) "Start again from 0 here." "Go on from the last answer here.")
+                 (key "U")))
+          ((panel-number) (list "Number" "Type a new number for this word." (key "Enter")))
+          ((panel-word) (list "Word" "Type the whole word yourself." (key "W")))
+          ((panel-entry) (list "Typing" "Type here. Enter keeps it, and Esc does not." "Enter"))
+          ((panel-run)
+           (if (playing? state)
+               (list "Pause" "Make the program wait." (key "P"))
+               (list "Run" "Start the program." (key "P"))))
+          ((panel-load) (list "Load" "Choose another program." (key "L")))
+          ((panel-save)
+           (if typing? (list "Save" "Keep the program with this name." "Enter") (list "Save" "Keep this program." "Ctrl+S")))
+          ((panel-clear) (list "Clear" "Turn every word into 0." (key "C")))
+          (else
+           (if (panel-binary? (panel state))
+               (list "Show hex" "Write the words in a short way." (key "H"))
+               (list "Show binary" "Write the words with only 0 and 1." (key "H"))))))
+      (append (if (in-canvas? state (pointer-x state) (pointer-y state)) (list (canvas-tip state circuit-key)) '())
+              (target-tips (room-logic-targets state) about)))
 
     ;;; One frame
 
