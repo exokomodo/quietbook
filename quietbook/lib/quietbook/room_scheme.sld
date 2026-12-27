@@ -67,7 +67,7 @@
                    "    (turn-right 45))"
                    "  '(rose coral gold olive sage teal sky plum))"))
        (cons "Melody"
-             (code "; Notes from one run ring out together."
+             (code "; Notes play one after another."
                    "; Try other notes: d4, a4, or e5."
                    "(say \"Here is a song\")"
                    "(drum 'kick)"

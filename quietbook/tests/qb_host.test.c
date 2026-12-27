@@ -6,11 +6,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <summa/test/test.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef QbHost* HostPtr;
 
 static char g_root[512];
+
+static constexpr double DT = 1.0 / 60.0;
 
 static HostPtr host_make(bool kiosk) {
     QbHostConfig cfg = qb_host_config_default();
@@ -25,7 +29,8 @@ static HostPtr host_make(bool kiosk) {
     const bool ok = qb_host_create(&host, &cfg, err, sizeof(err)) &&
                     km_cartridge_load_cstr(host->ui_cart,
                                            "(import (scheme base) (quietbook host))"
-                                           "(define (result key) (cdr (assq key (qb/sandbox-result))))",
+                                           "(define (result key) (cdr (assq key (qb/sandbox-result))))"
+                                           "(define (playback key) (cdr (assq key (qb/sandbox-playback))))",
                                            err,
                                            sizeof(err));
     SUMMA_TEST_ASSERT_MSG(ok, err);
@@ -122,11 +127,11 @@ static void test_programs_wait_for_the_drain(void) {
         expect(host, "queued", "#t");
         expect(host, "(map result '(seq pending? result))", "(0 #t \"\")");
 
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, DT);
         expect(host, "(map result '(seq pending? ok? result error))", "(1 #f #t \"42\" \"\")");
 
         step(host);
-        qb_host_drain_now_for_test(host);
+        qb_host_drain_now_for_test(host, DT);
         expect(host, "(result 'seq)", "1");
     }
 }
@@ -134,14 +139,14 @@ static void test_programs_wait_for_the_drain(void) {
 static void test_programs_run_in_order(void) {
     WITH_HOST(host, false) {
         expect(host, "(begin (qb/sandbox-run! \"(define a 1)\") (qb/sandbox-run! \"(+ a 1)\"))", "#t");
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, DT);
         expect(host, "(map result '(seq pending?))", "(1 #t)");
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, DT);
         expect(host, "(map result '(seq pending? result))", "(2 #f \"2\")");
 
         /* A fresh run replaces what is waiting and forgets `a`. */
         expect(host, "(begin (qb/sandbox-run! \"(define a 5)\") (qb/sandbox-run! \"a\" #t))", "#t");
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, DT);
         expect(host, "(map result '(seq pending? ok?))", "(3 #f #f)");
         expect(host, "(> (string-length (result 'error)) 0)", "#t");
 
@@ -160,32 +165,27 @@ static void test_drawing_gates_and_reset(void) {
         expect(host,
                "(qb/sandbox-run! \"(fd 10) (dot 4) (circle 5) (gate-add 'input 1 2) (say \\\"hi\\\") (display 7)\")",
                "#t");
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, DT);
         expect(host, "(map result '(ok? stdout error))", "(#t \"7\" \"\")");
         expect(host, "(map car (qb/sandbox-turtle-ops))", "(line dot circle)");
         expect(host, "(map length (qb/sandbox-turtle-ops))", "(11 11 11)");
         expect(host, "(symbol? (car (car (qb/sandbox-turtle-ops))))", "#t");
         expect(host, "(map length (qb/sandbox-logic-state))", "(5)");
         expect(host, "(boolean? (list-ref (car (qb/sandbox-logic-state)) 4))", "#t");
-        size_t audio = 1u;
-        (void)qb_sandbox_audio_ops(host->sandbox, &audio);
-        SUMMA_TEST_ASSERT(audio == 0u);
-
         expect(host, "(begin (qb/sandbox-reset!) (length (qb/sandbox-turtle-ops)))", "3");
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, DT);
         expect(host, "(append (qb/sandbox-turtle-ops) (qb/sandbox-logic-state))", "()");
         expect(host, "(map result '(seq turtle-x turtle-y pen-down?))", "(1 0.0 0.0 #t)");
     }
 }
 
-/* The sounds are thrown away after each program, but the note that some were dropped must survive. */
 static void test_dropped_sounds_are_reported(void) {
     WITH_HOST(host, false) {
         expect(host, "(qb/sandbox-run! \"(do ((i 0 (+ i 1))) ((= i 65)) (note 60))\")", "#t");
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, DT);
         expect(host, "(map result '(ok? truncated-audio? truncated-draw?))", "(#t #t #f)");
         expect(host, "(qb/sandbox-run! \"(note 60)\")", "#t");
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, DT);
         expect(host, "(result 'truncated-audio?)", "#f");
     }
 }
@@ -193,7 +193,7 @@ static void test_dropped_sounds_are_reported(void) {
 static void test_kid_exit_does_not_end_the_ui(void) {
     WITH_HOST(host, false) {
         expect(host, "(qb/sandbox-run! \"(exit 3)\")", "#t");
-        qb_host_drain_sandbox(host);
+        qb_host_drain_sandbox(host, DT);
         step(host);
         SUMMA_TEST_ASSERT(!km_cartridge_exit_requested(host->ui_cart, nullptr));
         SUMMA_TEST_ASSERT(!host->engine.quit_requested);
@@ -273,13 +273,234 @@ static void test_sound_when_not_headless(void) {
     if (ok) {
         expect(host, "(qb/sfx-note! \"bell\" 1e300 0.5 0.5)", "#t");
         SUMMA_TEST_ASSERT(active_voices(host) == 1u);
+        km_audio_stop_all(&host->engine.audio);
+
+        /* One at a time: the drum waits for the note. */
         expect(host, "(qb/sandbox-run! \"(note 'C4 1) (drum 'kick)\")", "#t");
+        SUMMA_TEST_ASSERT(active_voices(host) == 0u);
+        qb_host_drain_sandbox(host, 0.25);
         SUMMA_TEST_ASSERT(active_voices(host) == 1u);
-        qb_host_drain_sandbox(host);
-        SUMMA_TEST_ASSERT(active_voices(host) == 3u);
-        qb_host_drain_sandbox(host);
-        SUMMA_TEST_ASSERT(active_voices(host) == 3u);
+        for (int i = 0; i < 3; ++i)
+            qb_host_drain_sandbox(host, 0.25);
+        SUMMA_TEST_ASSERT(active_voices(host) == 1u);
+        qb_host_drain_sandbox(host, 0.25);
+        SUMMA_TEST_ASSERT(active_voices(host) == 2u);
+
+        /* Stopping silences the note that is ringing, and so does a new run. */
+        km_audio_stop_all(&host->engine.audio);
+        expect(host, "(qb/sandbox-run! \"(note 'C4 4) (note 'e4 4)\")", "#t");
+        qb_host_drain_sandbox(host, DT);
+        SUMMA_TEST_ASSERT(active_voices(host) == 1u);
+        expect(host, "(qb/sandbox-playback-set! 'stop)", "#t");
+        SUMMA_TEST_ASSERT(active_voices(host) == 0u);
+        qb_host_drain_sandbox(host, 5.0);
+        SUMMA_TEST_ASSERT(active_voices(host) == 0u);
+        expect(host, "(qb/sandbox-run! \"(note 'C4 4)\")", "#t");
+        qb_host_drain_sandbox(host, DT);
+        expect(host, "(qb/sandbox-run! \"1\")", "#t");
+        qb_host_drain_sandbox(host, DT);
+        SUMMA_TEST_ASSERT(active_voices(host) == 0u);
     }
+    qb_host_destroy(host);
+}
+
+/* ── Playback ────────────────────────────────────────────────────────────── */
+
+#define PLAYBACK "(map playback '(step count span playing?))"
+
+static void run(QbHost* host, const char* call) {
+    expect(host, call, "#t");
+    qb_host_drain_sandbox(host, DT);
+}
+
+static void test_playback_waits_between_steps(void) {
+    WITH_HOST(host, false) {
+        expect(host,
+               "(qb/sandbox-playback)",
+               "((step . 0) (count . 0) (span . #f) (playing? . #f) (truncated-trace? . #f))");
+        expect(host, "(qb/sandbox-playback-set! 'delay 0.5)", "#t");
+        run(host, "(qb/sandbox-run! \"(dot 1)\\n(clear)\\n(dot 2) (dot 3)\")");
+        expect(host, PLAYBACK, "(1 4 (1 1 1 8) #t)");
+        expect(host, "(length (qb/sandbox-turtle-ops))", "1");
+        qb_host_drain_sandbox(host, 0.25);
+        expect(host, "(playback 'step)", "1");
+        qb_host_drain_sandbox(host, 0.25);
+        expect(host, PLAYBACK, "(2 4 (2 1 2 8) #t)");
+        expect(host, "(length (qb/sandbox-turtle-ops))", "0");
+        qb_host_drain_sandbox(host, 1.0); /* a slow frame catches up */
+        expect(host, PLAYBACK, "(4 4 (3 9 3 16) #f)");
+        expect(host, "(length (qb/sandbox-turtle-ops))", "2");
+
+        /* The delay lasts from run to run, and shortening it takes effect at once. */
+        run(host, "(qb/sandbox-run! \"(dot 1) (dot 2) (dot 3)\" #t)");
+        expect(host, "(playback 'step)", "1");
+        run(host, "(qb/sandbox-playback-set! 'delay 0)");
+        expect(host, "(map playback '(step playing?))", "(3 #f)");
+    }
+}
+
+static void test_playback_commands(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(qb/sandbox-playback-set! 'delay 0.5)", "#t");
+        /* Pausing right after asking for a run starts it paused. */
+        expect(host,
+               "(begin (qb/sandbox-run! \"(dot 1) (dot 2) (dot 3) (dot 4)\") (qb/sandbox-playback-set! 'pause))",
+               "#t");
+        qb_host_drain_sandbox(host, 5.0);
+        expect(host, "(map playback '(step span playing?))", "(0 #f #f)");
+        expect(host, "(qb/sandbox-turtle-ops)", "()");
+        expect(host, "(begin (qb/sandbox-playback-set! 'step) (qb/sandbox-playback-set! 'step))", "#t");
+        qb_host_drain_sandbox(host, 5.0);
+        expect(host, "(map playback '(step playing?))", "(2 #f)");
+        expect(host, "(length (qb/sandbox-turtle-ops))", "2");
+        run(host, "(qb/sandbox-playback-set! 'resume)");
+        expect(host, "(playback 'playing?)", "#t");
+
+        expect(host, "(qb/sandbox-playback-set! 'stop)", "#t");
+        qb_host_drain_sandbox(host, 5.0);
+        expect(host, "(map playback '(step count playing?))", "(2 4 #f)");
+        expect(host, "(length (qb/sandbox-turtle-ops))", "2");
+        expect(host, "(begin (qb/sandbox-playback-set! 'step) (playback 'step))", "2");
+
+        run(host, "(qb/sandbox-run! \"(dot 1) (note 60 4) (note 60 4)\" #t)");
+        expect(host, "(playback 'playing?)", "#t");
+        run(host, "(qb/sandbox-playback-set! 'finish)");
+        expect(host, "(map playback '(step count playing?))", "(3 3 #f)");
+        expect(host, "(length (qb/sandbox-turtle-ops))", "1");
+
+        run(host, "(qb/sandbox-run! \"(dot 1) (dot 2)\")");
+        expect(host, "(playback 'playing?)", "#t");
+        run(host, "(qb/sandbox-reset!)");
+        expect(host, PLAYBACK, "(0 0 #f #f)");
+
+        expect_error(host, "(qb/sandbox-playback-set! 'rewind)");
+        expect_error(host, "(qb/sandbox-playback-set! 'delay)");
+        expect_error(host, "(qb/sandbox-playback-set! 'delay \"fast\")");
+        expect_error(host, "(qb/sandbox-playback-set! 5)");
+        expect_error(host, "(qb/sandbox-playback-set!)");
+    }
+}
+
+static void test_sounds_hold_the_next_step(void) {
+    WITH_HOST(host, false) {
+        /* With no delay the whole drawing shows, while the sounds take their time. */
+        run(host, "(qb/sandbox-run! \"(note 60 1) (dot 1) (drum 'kick) (dot 2) (say \\\"hello\\\") (dot 3)\")");
+        expect(host, "(length (qb/sandbox-turtle-ops))", "3");
+        expect(host, "(map playback '(step playing?))", "(1 #t)");
+        qb_host_drain_sandbox(host, 0.75);
+        expect(host, "(playback 'step)", "1");
+        qb_host_drain_sandbox(host, 0.25);
+        expect(host, "(playback 'step)", "3");
+        qb_host_drain_sandbox(host, 0.25);
+        expect(host, "(playback 'step)", "5");
+        qb_host_drain_sandbox(host, 0.25);
+        expect(host, "(playback 'step)", "5"); /* headless, speech still takes a while */
+        qb_host_drain_sandbox(host, 1.0);
+        expect(host, "(map playback '(step playing?))", "(6 #f)");
+    }
+}
+
+static void test_a_long_trace_ends_all_at_once(void) {
+    WITH_HOST(host, false) {
+        expect(host, "(qb/sandbox-playback-set! 'delay 0.001)", "#t");
+        run(host,
+            "(qb/sandbox-run! \"(do ((i 0 (+ i 1))) ((= i 4096)) (pen-down)) (dot 1) (note 60 1) (note 62 1)\")");
+        expect(host, "(map playback '(count truncated-trace?))", "(4096 #t)");
+        expect(host, "(qb/sandbox-turtle-ops)", "()");
+        qb_host_drain_sandbox(host, 10.0);
+        expect(host, "(map playback '(step playing?))", "(4096 #t)"); /* the notes still take turns */
+        expect(host, "(length (qb/sandbox-turtle-ops))", "1");
+        for (int i = 0; i < 3; ++i)
+            qb_host_drain_sandbox(host, 1.0);
+        expect(host, "(playback 'playing?)", "#f");
+    }
+}
+
+/* A host that really speaks, through a script that notes when it starts and ends. */
+static HostPtr speaking_host_make(const char* script) {
+    char path[600];
+    snprintf(path, sizeof(path), "%s/voice", g_root);
+    FILE* const f = fopen(path, "wb");
+    SUMMA_TEST_ASSERT_NOT_NULL(f);
+    if (f) {
+        fprintf(f, "#!/bin/sh\n%s\n", script);
+        fclose(f);
+    }
+    SUMMA_TEST_ASSERT(chmod(path, 0755) == 0);
+    setenv("QUIETBOOK_TTS_CMD", path, 1);
+    snprintf(path, sizeof(path), "%s/heard", g_root);
+    unlink(path);
+    setenv("QB_TEST_OUT", path, 1);
+
+    QbHostConfig cfg = qb_host_config_default();
+    cfg.data_dir     = g_root;
+    char    err[256] = {};
+    QbHost* host     = nullptr;
+    SUMMA_TEST_ASSERT_MSG(qb_host_create(&host, &cfg, err, sizeof(err)), err);
+
+    static const char setup[] = "(import (scheme base) (quietbook host))"
+                                "(define (playback key) (cdr (assq key (qb/sandbox-playback))))";
+    SUMMA_TEST_ASSERT_MSG(km_cartridge_load_cstr(host->ui_cart, setup, err, sizeof(err)), err);
+    unsetenv("QUIETBOOK_TTS_CMD");
+    return host;
+}
+
+static void read_heard(char* out, size_t cap) {
+    char path[600];
+    snprintf(path, sizeof(path), "%s/heard", g_root);
+    FILE* const f                             = fopen(path, "rb");
+    out[f ? fread(out, 1u, cap - 1u, f) : 0u] = '\0';
+    if (f)
+        fclose(f);
+}
+
+/* Drains in real time until exactly `want` has been heard and playback matches `playing`, for up to ten seconds. */
+static void wait_to_hear(QbHost* host, const char* want, const char* playing) {
+    char heard[512] = {};
+    char now[8]     = {};
+    for (int i = 0; i < 1000; ++i) {
+        qb_host_drain_sandbox(host, 0.01);
+        read_heard(heard, sizeof(heard));
+        (void)km_cartridge_eval(host->ui_cart, "(playback 'playing?)", now, sizeof(now), nullptr, 0u);
+        if (strcmp(heard, want) == 0 && strcmp(now, playing) == 0)
+            return;
+        nanosleep(&(const struct timespec){.tv_nsec = 10'000'000}, nullptr);
+    }
+    SUMMA_TEST_ASSERT_EQ_STR(want, heard);
+    SUMMA_TEST_ASSERT_EQ_STR(playing, now);
+}
+
+static void test_every_say_is_heard_in_full(void) {
+    HostPtr host = speaking_host_make("echo \"<$1\" >> \"$QB_TEST_OUT\"; sleep 0.1; echo \">\" >> \"$QB_TEST_OUT\"");
+    expect(host, "(qb/sandbox-run! \"(repeat 4 (lambda () (say \\\"hello\\\")))\")", "#t");
+    wait_to_hear(host, "<hello\n>\n<hello\n>\n<hello\n>\n<hello\n>\n", "#f");
+    qb_host_destroy(host);
+}
+
+static void test_speech_can_be_cut_off(void) {
+    HostPtr host = speaking_host_make("echo \"$1\" >> \"$QB_TEST_OUT\"; exec sleep 60");
+    expect(host, "(qb/sandbox-run! \"(say 1) (say 2)\")", "#t");
+    wait_to_hear(host, "1\n", "#t");
+    qb_host_drain_sandbox(host, 12.0);
+    SUMMA_TEST_ASSERT(qb_tts_speaking(host->tts));
+    expect(host, "(playback 'step)", "1");
+    qb_host_drain_sandbox(host, 3.0); /* too long: the next one gets its turn */
+    expect(host, "(playback 'step)", "2");
+    wait_to_hear(host, "1\n2\n", "#t");
+    expect(host, "(qb/sandbox-playback-set! 'stop)", "#t");
+    SUMMA_TEST_ASSERT(!qb_tts_speaking(host->tts));
+
+    expect(host, "(qb/sandbox-run! \"(say 3) (say 4)\")", "#t");
+    wait_to_hear(host, "1\n2\n3\n", "#t");
+    expect(host, "(qb/sandbox-run! \"5\")", "#t");
+    wait_to_hear(host, "1\n2\n3\n", "#f");
+    SUMMA_TEST_ASSERT(!qb_tts_speaking(host->tts));
+
+    expect(host, "(qb/sandbox-run! \"(say 6)\")", "#t");
+    wait_to_hear(host, "1\n2\n3\n6\n", "#t");
+    expect(host, "(qb/sandbox-reset!)", "#t");
+    qb_host_drain_sandbox(host, DT);
+    SUMMA_TEST_ASSERT(!qb_tts_speaking(host->tts));
     qb_host_destroy(host);
 }
 
@@ -317,6 +538,12 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_usb_pack);
     SUMMA_TEST_RUN(test_input_sound_and_speech);
     SUMMA_TEST_RUN(test_sound_when_not_headless);
+    SUMMA_TEST_RUN(test_playback_waits_between_steps);
+    SUMMA_TEST_RUN(test_playback_commands);
+    SUMMA_TEST_RUN(test_sounds_hold_the_next_step);
+    SUMMA_TEST_RUN(test_a_long_trace_ends_all_at_once);
+    SUMMA_TEST_RUN(test_every_say_is_heard_in_full);
+    SUMMA_TEST_RUN(test_speech_can_be_cut_off);
     SUMMA_TEST_RUN(test_quit);
     return summa_test_end();
 }

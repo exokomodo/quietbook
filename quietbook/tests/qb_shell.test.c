@@ -55,7 +55,7 @@ static void new_data_dir(void) {
 static void frame(QbHost* host) {
     char err[512] = {};
     SUMMA_TEST_ASSERT_MSG(km_cartridge_step(host->ui_cart, 1.0f / 60.0f, false, err, sizeof(err)), err);
-    qb_host_drain_sandbox(host);
+    qb_host_drain_sandbox(host, 1.0 / 60.0);
 }
 
 static void key_down(QbHost* host, int key) {
@@ -350,7 +350,7 @@ static void test_catalog_examples_run(void) {
             snprintf(
                 source, sizeof(source), "(qb/sandbox-run! (function-example (list-ref function-catalog %zu)) #t)", i);
             expect_ui(host, source, "#t");
-            qb_host_drain_sandbox(host);
+            qb_host_drain_sandbox(host, 1.0 / 60.0);
             const QbSandboxStatus* const st = qb_sandbox_status(host->sandbox);
             if (!st->ok)
                 fprintf(stderr, "example %zu: %s\n", i, st->error_text);

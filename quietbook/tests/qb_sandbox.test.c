@@ -414,6 +414,133 @@ static void test_containment(void) {
     unlink(path);
 }
 
+/* ── The trace ───────────────────────────────────────────────────────────── */
+
+static size_t step_count(const QbSandbox* sb) {
+    size_t n = 0u;
+    (void)qb_sandbox_steps(sb, &n);
+    return n;
+}
+
+/* Runs `source` and requires steps with exactly these spans, written "line:col-line:col" and joined by spaces. */
+static void expect_spans(QbSandbox* sb, const char* source, const char* want) {
+    expect(sb, source, nullptr);
+    size_t                     n        = 0u;
+    const QbSandboxStep* const steps    = qb_sandbox_steps(sb, &n);
+    char                       got[512] = {};
+    size_t                     len      = 0u;
+    for (size_t i = 0u; i < n && len < sizeof(got); ++i) {
+        const QbSandboxStep* const s = &steps[i];
+
+        char span[64] = "none";
+        if (s->has_span)
+            snprintf(span, sizeof(span), "%u:%u-%u:%u", s->start_line, s->start_col, s->end_line, s->end_col);
+        len += (size_t)snprintf(got + len, sizeof(got) - len, "%s%s", i > 0u ? " " : "", span);
+    }
+    if (strcmp(want, got) != 0)
+        fprintf(stderr, "%s\n  -> %s\n", source, got);
+    SUMMA_TEST_ASSERT_EQ_STR(want, got);
+}
+
+static void test_trace_order_and_spans(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect_spans(sb,
+                     "(define side 10)\n"
+                     "(repeat 2\n"
+                     "  (lambda ()\n"
+                     "    (repeat 2 (lambda () (forward side)))\n"
+                     "    (if (> side 5)\n"
+                     "        (note 60)\n"
+                     "        (drum 'kick))))",
+                     "1:1-1:17 "
+                     "4:26-4:40 4:26-4:40 5:5-7:22 6:9-6:18 "
+                     "4:26-4:40 4:26-4:40 5:5-7:22 6:9-6:18");
+
+        /* Each step knows what it made. */
+        size_t                     n     = 0u;
+        const QbSandboxStep* const steps = qb_sandbox_steps(sb, &n);
+        SUMMA_TEST_ASSERT(steps[0].draw_start == 0u && steps[0].draw_end == 0u);
+        SUMMA_TEST_ASSERT(steps[1].draw_start == 0u && steps[1].draw_end == 1u);
+        SUMMA_TEST_ASSERT(steps[2].draw_start == 1u && steps[2].draw_end == 2u);
+        SUMMA_TEST_ASSERT(steps[3].draw_start == steps[3].draw_end && steps[3].audio_start == steps[3].audio_end);
+        SUMMA_TEST_ASSERT(steps[4].audio_start == 0u && steps[4].audio_end == 1u);
+        SUMMA_TEST_ASSERT(steps[8].audio_start == 1u && steps[8].audio_end == 2u);
+
+        expect_spans(sb, "(gate-add \"IN\" 1 2) (gate-count)", "1:1-1:20 1:21-1:33");
+        SUMMA_TEST_ASSERT(steps[0].logic_start == 0u && steps[0].logic_end == 1u);
+        SUMMA_TEST_ASSERT(steps[1].logic_start == 1u && steps[1].logic_end == 1u);
+    }
+}
+
+static void test_trace_forms(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        /* Nothing from the prelude, and nothing for plain arithmetic. */
+        expect_spans(sb, "(import (scheme base)) (repeat 1000 (lambda () 1)) (+ 1 2)", "");
+        expect_spans(sb, "(define x 1)\n(set! x 2)", "1:1-1:13 2:1-2:11");
+        expect_spans(sb, "(cond (#f 1) (else 2))", "1:1-1:23");
+        expect_spans(sb, "(case 1 ((1) 2))", "1:1-1:17");
+        expect_spans(sb, "(when #t 1)\n(unless #t 1)", "1:1-1:12 2:1-2:14");
+        /* An argument happens before the call that needs it. */
+        expect_spans(sb, "(forward (begin (pen-up) 5))", "1:17-1:25 1:1-1:29");
+        /* A definition at the start of a body counts too. */
+        expect_spans(sb, "(define (f)\n  (define y 1)\n  (dot y))\n(f)", "1:1-3:11 2:3-2:15 3:3-3:10");
+        /* With no call of its own on the page, a step belongs to the form that led to it. */
+        expect_spans(sb, "(f)", "1:1-1:4");
+        expect_spans(sb, "(repeat 2 pen-up)", "1:1-1:18 1:1-1:18");
+        expect_spans(sb, "(for-each forward '(1 2))", "1:1-1:26 1:1-1:26");
+        /* A program that stops keeps the steps it reached. */
+        SUMMA_TEST_ASSERT(!qb_sandbox_eval(sb, "(dot 1) (dot 'big) (dot 2)", true));
+        SUMMA_TEST_ASSERT(step_count(sb) == 2u);
+        SUMMA_TEST_ASSERT(qb_sandbox_reset(sb) && step_count(sb) == 0u);
+    }
+}
+
+static size_t shown_after(const QbSandbox* sb, size_t steps, const QbTurtleOp** out) {
+    size_t n = 0u;
+    *out     = qb_sandbox_turtle_ops_at(sb, steps, &n);
+    return n;
+}
+
+static void test_drawing_at_a_step(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        const QbTurtleOp* ops = nullptr;
+        expect(sb, "(dot 1)", nullptr);
+        expect(sb, "(dot 2) (clear) (dot 3) (dot 4)", nullptr);
+        SUMMA_TEST_ASSERT(shown_after(sb, 0u, &ops) == 1u && near(ops[0].radius, 1.0));
+        SUMMA_TEST_ASSERT(shown_after(sb, 1u, &ops) == 2u && near(ops[1].radius, 2.0));
+        SUMMA_TEST_ASSERT(shown_after(sb, 2u, &ops) == 0u);
+        SUMMA_TEST_ASSERT(shown_after(sb, 3u, &ops) == 1u && near(ops[0].radius, 3.0));
+        SUMMA_TEST_ASSERT(shown_after(sb, 4u, &ops) == 2u && turtle_count(sb) == 2u);
+        SUMMA_TEST_ASSERT(shown_after(sb, 99u, &ops) == 2u);
+        expect(sb, "(dot 5)", nullptr);
+        SUMMA_TEST_ASSERT(shown_after(sb, 0u, &ops) == 2u && near(ops[0].radius, 3.0));
+    }
+}
+
+static void test_trace_limit(void) {
+    SUMMA_TEST_SCOPED_VALUE(SandboxPtr, sb, sandbox_make(), qb_sandbox_destroy) {
+        expect(sb, "(do ((i 0 (+ i 1))) ((= i 4096)) (pen-down))", nullptr);
+        SUMMA_TEST_ASSERT(step_count(sb) == QB_SANDBOX_MAX_STEPS && !qb_sandbox_status(sb)->truncated_trace);
+        expect(sb, "(do ((i 0 (+ i 1))) ((= i 4097)) (pen-down)) (dot 1) (note 60)", nullptr);
+        SUMMA_TEST_ASSERT(step_count(sb) == QB_SANDBOX_MAX_STEPS && qb_sandbox_status(sb)->truncated_trace);
+        SUMMA_TEST_ASSERT(turtle_count(sb) == 1u);
+
+        /* The most drawing that can be kept: a full page, a full trace, and full pages after it. */
+        expect(sb, "(clear) (do ((i 0 (+ i 1))) ((= i 5000)) (dot 1))", nullptr);
+        expect(sb,
+               "(define (fill n) (do ((i 0 (+ i 1))) ((= i n)) (dot 2)))"
+               "(clear) (fill 5000) (clear) (fill 5000) (clear) (fill 5000) (clear) (fill 4096)",
+               nullptr);
+        SUMMA_TEST_ASSERT(turtle_count(sb) == QB_SANDBOX_MAX_DRAW_OPS && !qb_sandbox_status(sb)->truncated_draw);
+        const QbTurtleOp* ops = nullptr;
+        SUMMA_TEST_ASSERT(shown_after(sb, 0u, &ops) == QB_SANDBOX_MAX_DRAW_OPS && near(ops[4095].radius, 1.0));
+
+        expect(sb, "(clear) (dot 1)", nullptr);
+        SUMMA_TEST_ASSERT(!qb_sandbox_status(sb)->truncated_trace && turtle_count(sb) == 1u);
+        expect_error(sb, "(let loop () (pen-up) (loop))", "This program ran for too long, so I stopped it");
+    }
+}
+
 int main(int argc, char** argv) {
     summa_test_begin("qb_sandbox", argc, argv);
     SUMMA_TEST_RUN(test_scheme_programs);
@@ -426,5 +553,9 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_error_recovery);
     SUMMA_TEST_RUN(test_reset);
     SUMMA_TEST_RUN(test_containment);
+    SUMMA_TEST_RUN(test_trace_order_and_spans);
+    SUMMA_TEST_RUN(test_trace_forms);
+    SUMMA_TEST_RUN(test_drawing_at_a_step);
+    SUMMA_TEST_RUN(test_trace_limit);
     return summa_test_end();
 }
