@@ -581,18 +581,44 @@
      "(display (list (list \"one\" 1 (+ 1 2 3)) (list \"two\" 2 (+ 4 5 6)) (list \"three\" 3 (if (> 1 2) \"never happens\" (repeat 2 (lambda () (fd 1)))))))"
      "[a b] {c} a'b (λ x)")))
 
-;; Where each block starts in the text.
-(let ((text "; a\n(define x 1)\n(if x ; b\n  (begin (fd 1) (rt 2))\n  '(3))\n#| c |# x  "))
-  (define (from i) (string-copy text i (+ i 3)))
-  (check "starts" '("; a" "(de" "; b" "(if" "(fd" "(rt" "'(3" "#| " "x  ") (map from (blocks-starts text)))
-  (check "one for each block" (length (block-flatten (scheme-string->blocks text))) (length (blocks-starts text)))
+;; Which part of the text each block is.
+(let* ((text "; a\n(define x 1)\n(if x ; b\n  (begin (fd 1) (rt 2))\n  '(3))\n#| c |# x  ")
+       (blocks (scheme-string->blocks text))
+       (spans (text-spans text blocks)))
+  (check "spans" '(((0) "; a") ((1) "(define x 1)") ((2) "; b") ((3) "(if x ; b\n  (begin (fd 1) (rt 2))\n  '(3))")
+                   ((3 0 0) "(fd 1)") ((3 0 1) "(rt 2)") ((3 1 0) "'(3)") ((4) "#| c |#") ((5) "x"))
+         (map (lambda (span) (list (car span) (string-copy text (cadr span) (list-ref span 2)))) spans))
   (check "the block at a place" '(0 0 1 3 2 4 8 6)
-         (map (lambda (i) (blocks-row-at (blocks-starts text) i)) '(0 3 5 17 24 40 200 58))))
-(check "no starts" '(() ()) (list (blocks-starts "(") (blocks-starts "")))
+         (map (lambda (i) (spans-row-at spans i)) '(0 3 5 17 24 40 200 58)))
+  (check "the block around some text" '((3 0 0) (3) (3) #f)
+         (map (lambda (place) (apply spans-path-at spans place)) '((36 42) (22 23) (29 50) (0 30)))))
+(check "no spans" '(() ()) (list (text-spans "(" '()) (text-spans "" '())))
 (for-each
  (lambda (code)
-   (check (string-append "starts: " code) (length (block-flatten (scheme-string->blocks code))) (length (blocks-starts code))))
+   (let ((blocks (scheme-string->blocks code)))
+     (check (string-append "spans: " code) (map car (block-flatten blocks)) (map car (text-spans code blocks)))))
  corpus)
+
+;; The compiler returns them with the code, past any lines it adds.
+(call-with-values
+ (lambda ()
+   (compile-blocks '((repeat 2 ((if (form > step 1) ((dot 1)) ((begin ((dot 2) (dot 3))))) (change-by step 5) (say "é"))) (dot 4))))
+ (lambda (code spans)
+   (check "compiled code" (substring code 0 18) "(define step 0)\n(r")
+   (check "compiled spans"
+          '(((0 0 0 0 0) "(dot 1)") ((0 0 0 1 0) "(begin (dot 2) (dot 3))") ((0 0 0 1 0 0 0) "(dot 2)")
+            ((0 0 0 1 0 0 1) "(dot 3)") ((0 0 1) "(set! step (+ step 5))") ((0 0 2) "(say \"é\")") ((1) "(dot 4)"))
+          (map (lambda (span)
+                 (let ((text (string-copy code (cadr span) (list-ref span 2))))
+                   (list (car span)
+                         (apply string-append
+                                (let loop ((chars (string->list text)) (space? #f)) ; without its indentation
+                                  (cond ((null? chars) '())
+                                        ((memv (car chars) '(#\space #\newline)) (loop (cdr chars) #t))
+                                        (else (cons (if space? (string #\space (car chars)) (string (car chars)))
+                                                    (loop (cdr chars) #f)))))))))
+               (list-tail spans 2)))))
+(call-with-values (lambda () (compile-blocks '())) (lambda (code spans) (check "no blocks, no spans" spans '())))
 
 ;; The same data with every alias turned into its canonical name, for programs that bind none of them.
 (define alias-names

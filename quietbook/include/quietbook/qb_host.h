@@ -26,15 +26,18 @@
  *   (qb/sandbox-playback)                           alist about showing the last program: step (how many have been
  *                                                   released), count, span (of the last one released: start line,
  *                                                   start column, end line, end column, all from 1 with the end
- *                                                   column just past the form; or #f), playing? truncated-trace?
+ *                                                   column just past the form; or #f), playing? paused? (never both),
+ *                                                   failed? (the last one released is what went wrong), pass (of the
+ *                                                   innermost repeat, as (number of-how-many), or #f), answer (to the
+ *                                                   question in it: yes, no, or #f), turtle (x y heading),
+ *                                                   truncated-trace?
  *   (qb/sandbox-playback-set! command [value])      delay seconds: between steps, for this and later programs; 0, the
  *                                                   default, shows the whole drawing at once
  *                                                   pause, resume
- *                                                   step: releases the next step now and pauses
- *                                                   finish: releases every step and drops the sounds still waiting
- *                                                   stop: releases nothing more and silences the program
- *   (qb/sandbox-turtle-ops)                         the drawing so far: list of (kind x0 y0 x1 y1 radius thickness
- *                                                   r g b a), where kind is line, dot, or circle
+ *                                                   step: releases the next step now and pauses, or after the last
+ * step, ends the program; right after qb/sandbox-run!, starts it paused at its first step finish: releases every step
+ * and drops the sounds still waiting stop: releases nothing more and silences the program (qb/sandbox-turtle-ops) the
+ * drawing so far: list of (kind x0 y0 x1 y1 radius thickness r g b a), where kind is line, dot, or circle
  *   (qb/sandbox-logic-state)                        list of (id kind x y value)
  *   (qb/storage-save! profile filename content)     #f on failure
  *   (qb/storage-load profile filename)              #f if missing or not allowed
@@ -79,6 +82,7 @@ typedef struct {
 typedef struct {
     double    delay; /* seconds per step; outlives the program */
     bool      paused;
+    bool      step_first; /* the waiting program starts paused at its first step */
     bool      playing;    /* paused or not */
     bool      all_shown;  /* the whole drawing, wherever `step` is */
     bool      speaking;   /* one of its utterances */

@@ -14,6 +14,8 @@ QuietBook is built with **Bazel 9** on top of **[exokomodo/summa](https://github
 6. **Logic** — Interactive digital logic gate simulator powered directly by `summa`'s `simplogic` kernel, presets (Light Switch, Half Adder, SR Latch, Oscillator, MUX 4:1, Decoder 2:4, 16-Bit Computer), keyboard switch control, and live waveform traces.
 7. **Write** *(optional, toggled in Parent Menu)* — Distraction-free plain-text notebook for stories and school writing with auto-save and PDF export.
 
+Blocks and Code show a program run one step at a time. `F5` runs and stops it (`R` also runs it in Blocks), `F6` pauses it and goes on, and `F7` does the next step; on a stopped program, `F7` starts it paused at its first step. A turtle, a rabbit, and a lightning bolt beside Run set the speed: Slow (0.8 seconds a step), Medium (0.3), or Instant. `F8` changes it too. Blocks starts at Medium and Code at Instant, and each kid's choice in each room lasts until QuietBook closes. The block and the code that are running are highlighted, with the pass of a `repeat` ("2 of 4") and the answer to a question (yes or no), and an arrowhead shows the turtle's place and heading. If a step fails, the highlight stays on it with a friendly message beside it. Editing the program stops it.
+
 `Esc` or `~` opens the room switcher. `F10` or `Ctrl+Shift+P` opens the Parent Menu, which has kid profiles, Littles Mode (locked to Art or Music), No-Screen Music, the Write room setting, and USB packs.
 
 In Music, letters play notes and the number keys `1` to `0` play the drums. `F2` opens the instrument picker: arrows look around, `Enter` or a click chooses an instrument and plays a sample, and `Esc` closes it. The loop keeps playing meanwhile.
