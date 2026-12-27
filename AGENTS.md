@@ -82,6 +82,7 @@ flake.nix                     # Nix flake exports
 
 - `function-catalog.sld` is the only list of the functions kids can use. A new sandbox native needs an entry there.
 - `qb_sfx.c` holds the only list of instruments and drums. The sandbox reads it from `qb_sfx.h`, and libraries call `(qb/instruments)` and `(qb/drums)` from `(quietbook host)`. A new instrument needs a picture in `instrument-pictures.sld`.
+- Play's pictures are in `play-pictures.sld` and its words in `play-words.sld`. A new picture needs at least three words, and must be clear at 420 and at 60 pixels.
 - A `define-library` body sees only its imports. Libraries get the `km/*` natives from `(quietbook komodo)` and the `simplogic/*` canvas natives from `(simplogic canvas)`.
 
 ### Uniform Room Contract

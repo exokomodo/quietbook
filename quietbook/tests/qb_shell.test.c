@@ -241,6 +241,8 @@ static void test_no_library_draws_scheme(void) {
                                             "room_music",
                                             "instrument-pictures",
                                             "room_play",
+                                            "play-pictures",
+                                            "play-words",
                                             "room_blocks",
                                             "room_scheme",
                                             "function-catalog",
@@ -1296,6 +1298,24 @@ static void test_usb_pack(void) {
     }
 }
 
+#define SUGGESTIONS "(room-play-suggestions (shell-room-state shell 'play))"
+
+/* The seed chooses the words on the start screen, and there are others each time the room opens. */
+static void test_play_suggests_words(void) {
+    new_data_dir();
+    WITH_SHELL(host, "play", false) {
+        expect_ui(host, "(begin (import (quietbook room-play)) (define first " SUGGESTIONS ") (length first))", "3");
+        press(host, '`');
+        press(host, '1');
+        IN_ROOM(host, "art");
+        press(host, '`');
+        press(host, '3');
+        IN_ROOM(host, "play");
+        expect_ui(host, "(length " SUGGESTIONS ")", "3");
+        expect_ui(host, "(map (lambda (entry) (assoc (car entry) first)) " SUGGESTIONS ")", "(#f #f #f)");
+    }
+}
+
 static void test_sticky_shift_badge(void) {
     new_data_dir();
     WITH_SHELL(host, "play", false) {
@@ -1393,6 +1413,7 @@ int main(int argc, char** argv) {
     SUMMA_TEST_RUN(test_write_room_setting);
     SUMMA_TEST_RUN(test_kids);
     SUMMA_TEST_RUN(test_usb_pack);
+    SUMMA_TEST_RUN(test_play_suggests_words);
     SUMMA_TEST_RUN(test_sticky_shift_badge);
     SUMMA_TEST_RUN(test_quit_saves_the_story);
     SUMMA_TEST_RUN(test_menu_closes);
